@@ -1,3 +1,13 @@
+# Handoff — 2026-11-24 (addendum)
+
+No code changes; `main` is still `5f1f522` and the 2026-11-10 open list below still stands (first:
+check renderer RSS on 0.29.0). On 2026-11-17 this session started the Electron dev app on 1420 (CDP
+9340, isolated `OPERATOR_DIR` in the session scratchpad); it quit cleanly (exit 0) and is not running.
+2026-11-21, asked to clear all worktrees: this repo has none besides the main checkout (no prunable
+entries, no `operator/*` branches), so nothing was removed. `~/.operator/worktrees/` holds five
+`mantel-*` folders (1c51c0, 48f9c0, 4c3000, 8c6440, e6b280) that belong to the mantel project; left
+untouched. Check them for uncommitted or unmerged work before anyone removes them.
+
 # Handoff — 2026-11-17 (addendum)
 
 No code changes since the 2026-11-10 handoff below; `main` is still `3368460` and everything listed
