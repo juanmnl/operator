@@ -81,7 +81,7 @@ export function AccentPicker({ top, left, value, title, onPick, onClose }: {
     >
       {title && (
         <div style={{
-          fontSize: 8.5, letterSpacing: '0.1em', textTransform: 'uppercase',
+          fontSize: 9, letterSpacing: '0.1em', textTransform: 'uppercase',
           color: 'var(--fg-muted)', marginBottom: 6,
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
@@ -130,7 +130,7 @@ export function AccentPicker({ top, left, value, title, onPick, onClose }: {
           style={{
             flex: 1, minWidth: 0, background: 'transparent',
             border: '1px solid var(--border)', borderRadius: 4,
-            color: 'var(--fg)', fontFamily: 'inherit', fontSize: 9.5,
+            color: 'var(--fg)', fontFamily: 'inherit', fontSize: 10,
             padding: '2px 5px', outline: 'none',
           }}
         />
@@ -139,7 +139,7 @@ export function AccentPicker({ top, left, value, title, onPick, onClose }: {
           disabled={!normalizeHex(hex)}
           title="Use this hex"
           style={{
-            flexShrink: 0, fontSize: 9.5, fontFamily: 'inherit',
+            flexShrink: 0, fontSize: 10, fontFamily: 'inherit',
             padding: '2px 6px', borderRadius: 4,
             border: '1px solid var(--border)', background: 'transparent',
             // Disabled reads as muted TEXT, not a filled/greyed block.

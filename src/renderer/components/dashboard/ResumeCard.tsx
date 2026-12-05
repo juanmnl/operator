@@ -44,7 +44,7 @@ export function ResumeCard({ offer, progress, onResume, onDismiss }: ResumeCardP
       borderRadius: 'var(--radius-sm)', background: 'var(--overlay-subtle)',
     }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--fg)', minWidth: 0 }}>{bindLast(title)}</span>
+        <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--fg)', minWidth: 0 }}>{bindLast(title)}</span>
         {n > 0 && (
           <button
             data-resume-all
@@ -93,14 +93,14 @@ export function ResumeCard({ offer, progress, onResume, onDismiss }: ResumeCardP
               fontSize: 11, whiteSpace: 'nowrap', maxWidth: 240,
             }}>
               <span style={{ color: 'var(--fg)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.name}</span>
-              <span style={{ color: 'var(--fg-muted)', fontFamily: 'var(--font-mono)', fontSize: 10.5, fontVariantNumeric: 'tabular-nums' }}>{p.lanes}</span>
+              <span style={{ color: 'var(--fg-muted)', fontFamily: 'var(--font-mono)', fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{p.lanes}</span>
             </span>
           ))}
         </div>
       )}
 
       {offer.blocked.length > 0 && (
-        <span data-resume-blocked style={{ fontSize: 11.5, color: 'var(--fg-muted)' }}>
+        <span data-resume-blocked style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
           {bindLast(`${n ? 'Left out: ' : ''}${offer.blocked.map((b) => `${b.name} (${BLOCKER_TEXT[b.blocker]})`).join(', ')}`)}
         </span>
       )}

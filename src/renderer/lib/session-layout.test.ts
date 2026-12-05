@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  applyLayout, coerceLayouts, previewInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
+  applyLayout, coerceLayouts, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
   DEFAULT_LAYOUT, PANEL_MIN_W, PANEL_MAX_W, PREVIEW_PANEL_MIN_W, MIN_CONSOLE_W,
   type SessionLayout, type MainView, type PanelTab, type ReadingTab,
 } from './session-layout'
@@ -109,6 +109,30 @@ describe('applyLayout — one preview surface per session', () => {
   it('carries tools through untouched', () => {
     const prev = layout({ tools: { grid: true, redlines: false } })
     expect(applyLayout(prev, { panelTab: 'preview', panelOpen: true }).tools).toEqual({ grid: true, redlines: false })
+  })
+})
+
+describe('applyLayout — the Design board follows the same one-surface rule', () => {
+  it('choosing Design in the panel while it is the main view returns the main view to the Console', () => {
+    const next = applyLayout(layout({ mainView: 'design', panelOpen: true, panelTab: 'plan' }), { panelTab: 'design' })
+    expect(next).toMatchObject({ mainView: 'terminal', panelTab: 'design', readingTab: 'plan' })
+  })
+
+  it('choosing Design as the main view while the panel shows it sends the panel to its reading tab', () => {
+    const next = applyLayout(layout({ mainView: 'terminal', panelOpen: true, panelTab: 'design', readingTab: 'diff' }), { mainView: 'design' })
+    expect(next).toMatchObject({ mainView: 'design', panelTab: 'diff', panelOpen: true })
+  })
+
+  it('Design in the panel and Preview in the main view can be shown together', () => {
+    const next = applyLayout(layout({ mainView: 'preview', panelOpen: true, panelTab: 'plan' }), { panelTab: 'design' })
+    expect(next).toMatchObject({ mainView: 'preview', panelTab: 'design' })
+    expect(surfaceInBothSlots(next)).toBe(false)
+  })
+
+  it('a stored layout with Design in both slots is resolved to the Console, and Design drags like Preview', () => {
+    const got = coerceLayouts({ a: { mainView: 'design', panelOpen: true, panelTab: 'design', readingTab: 'plan' } })
+    expect(got.a).toMatchObject({ mainView: 'terminal', panelTab: 'design', readingTab: 'plan' })
+    expect(panelDragBounds('design', 1400)).toEqual(panelDragBounds('preview', 1400))
   })
 })
 

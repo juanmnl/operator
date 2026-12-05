@@ -79,6 +79,11 @@ export const loadSessions = () => readJson<unknown[]>(sessionsFile(), [])
 export const saveProjects = (projects: unknown[]) => writeAtomic(projectsFile(), projects)
 export const loadProjects = () => readJson<unknown[]>(projectsFile(), [])
 
+/** The app's team: one definition of each role, used by every project (renderer `lib/team`). */
+const teamFile = () => join(operatorDir(), 'team.json')
+export const saveTeam = (team: unknown) => writeAtomic(teamFile(), team)
+export const loadTeam = () => readJson<Record<string, unknown>>(teamFile(), {})
+
 export const saveRoleDefaults = (defaults: unknown) => writeAtomic(roleDefaultsFile(), defaults)
 /** An OBJECT, not an array: keyed by role id. Empty means "inherit everything", which is
  *  exactly the state before the user has configured anything. */

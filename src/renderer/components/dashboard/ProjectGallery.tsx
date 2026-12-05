@@ -211,7 +211,7 @@ export function ProjectGallery({
               marginLeft: 'auto', width: 170, boxSizing: 'border-box', padding: '5px 9px',
               borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)',
               background: 'transparent', color: 'var(--fg)', outline: 'none',
-              fontFamily: 'var(--font-body)', fontSize: 11.5,
+              fontFamily: 'var(--font-body)', fontSize: 12,
             }}
           />
         )}
@@ -579,7 +579,7 @@ function ProjectCard({
           placeholder="What is this project? Who's it for? Anything you'd want to remember next time."
           style={{
             width: '100%', boxSizing: 'border-box', padding: '6px 8px', resize: 'none',
-            fontFamily: 'var(--font-body)', fontSize: 11.5, lineHeight: 1.5, color: 'var(--fg)',
+            fontFamily: 'var(--font-body)', fontSize: 12, lineHeight: 1.5, color: 'var(--fg)',
             background: 'var(--bg-terminal)', border: '1px solid var(--border)',
             borderRadius: 'var(--radius-sm)', outline: 'none',
           }}
@@ -596,7 +596,7 @@ function ProjectCard({
           style={{
             alignSelf: 'flex-start', padding: 0, background: 'transparent', border: 'none',
             outline: 'none', cursor: 'pointer', textAlign: 'left',
-            fontFamily: 'var(--font-body)', fontSize: 11.5, color: 'var(--fg-muted)',
+            fontFamily: 'var(--font-body)', fontSize: 12, color: 'var(--fg-muted)',
             opacity: hover ? 1 : 0, transition: 'opacity 120ms ease',
           }}
         >
@@ -607,7 +607,7 @@ function ProjectCard({
           // Prose, so it's held to the 4.5:1 body bar, not the 3:1 meta one — and plain
           // --fg-muted measured 3.7–4.1:1 on the light palettes. Stepping down from --fg
           // instead keeps it clearly secondary to the name while staying readable.
-          fontSize: 11.5, lineHeight: 1.5, color: 'color-mix(in srgb, var(--fg) 72%, transparent)',
+          fontSize: 12, lineHeight: 1.5, color: 'color-mix(in srgb, var(--fg) 72%, transparent)',
           display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2,
           overflow: 'hidden',
         }}>
@@ -659,7 +659,7 @@ function ProjectCard({
           <span data-card-queued style={{
             // marginLeft:auto rather than space-between alone: with the orbs suppressed this
             // is the row's only child and would otherwise jump to the left edge.
-            flexShrink: 0, marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)',
+            flexShrink: 0, marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)',
           }}>
             {queued} queued
           </span>
@@ -672,7 +672,7 @@ function ProjectCard({
           (fading the whole thing read as "slightly faded", not "can't find this"). */}
       <div data-card-meta style={{
         display: 'flex', alignItems: 'center', gap: 6, minWidth: 0,
-        fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)',
+        fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)',
       }}>
         {lost ? (
           <span data-card-chip style={{
@@ -780,7 +780,7 @@ function TidyBar({ count, onReview, onDismiss }: { count: number; onReview: () =
       display: 'flex', alignItems: 'center', gap: 8,
       margin: '0 0 14px', padding: '7px 8px 7px 10px', boxSizing: 'border-box',
       borderRadius: 'var(--radius-sm)', background: 'var(--overlay-subtle)',
-      fontSize: 11.5, color: 'var(--fg-muted)',
+      fontSize: 12, color: 'var(--fg-muted)',
     }}>
       {/* "two weeks" is STALE_DAYS in words — change one and change the other, here and in
           the review sheet's subtitle. */}
@@ -799,7 +799,7 @@ function TidyBar({ count, onReview, onDismiss }: { count: number; onReview: () =
           padding: '2px 7px', borderRadius: 'var(--radius-sm)',
           background: hover ? 'var(--overlay-medium)' : 'transparent',
           border: 'none', outline: 'none', cursor: 'pointer',
-          fontFamily: 'inherit', fontSize: 11.5, color: 'var(--fg)',
+          fontFamily: 'inherit', fontSize: 12, color: 'var(--fg)',
         }}
       >
         Review →
@@ -871,7 +871,7 @@ function TidyReview({ projects, onCancel, onShelve }: {
           <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--fg)', letterSpacing: '-0.01em' }}>
             Shelve the quiet ones
           </div>
-          <p style={{ margin: '5px 0 0', fontSize: 11.5, lineHeight: 1.5, color: 'var(--fg-muted)' }}>
+          <p style={{ margin: '5px 0 0', fontSize: 12, lineHeight: 1.5, color: 'var(--fg-muted)' }}>
             Nothing has run in these for over two weeks. Shelving keeps everything — roster,
             tasks, notes — and launching an agent brings one straight back. Uncheck any you'd
             rather keep out here.
@@ -904,19 +904,19 @@ function TidyReview({ projects, onCancel, onShelve }: {
                   {on && <svg width="8" height="8" viewBox="0 0 10 10" fill="none"><path d="M2 5l2 2 4-4" stroke="var(--fg-on-accent)" strokeWidth="2" /></svg>}
                 </span>
                 <span style={{
-                  flexShrink: 0, maxWidth: 190, fontSize: 11.5,
+                  flexShrink: 0, maxWidth: 190, fontSize: 12,
                   color: 'color-mix(in srgb, var(--fg) 80%, transparent)',
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                 }}>
                   {p.name}
                 </span>
                 <span style={{
-                  flex: 1, minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)',
+                  flex: 1, minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)',
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                 }}>
                   {p.path ? tildePath(p.path) : 'folder not on record'}
                 </span>
-                <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)' }}>
+                <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)' }}>
                   last ran {relativeTime(p.lastActiveAt)}
                 </span>
               </button>
@@ -929,7 +929,7 @@ function TidyReview({ projects, onCancel, onShelve }: {
           padding: '10px 16px', borderTop: '1px solid var(--border)',
         }}>
           <span data-tidy-count style={{
-            fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)',
+            fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)',
             fontVariantNumeric: 'tabular-nums',
           }}>
             {n} of {projects.length} selected
@@ -947,7 +947,7 @@ function TidyReview({ projects, onCancel, onShelve }: {
               background: 'var(--btn-bg)', border: '1px solid var(--border)',
               color: 'var(--fg)', cursor: n === 0 ? 'default' : 'pointer', outline: 'none',
               opacity: n === 0 ? 0.4 : 1,
-              fontFamily: 'var(--font-body)', fontSize: 11.5,
+              fontFamily: 'var(--font-body)', fontSize: 12,
             }}
           >
             Shelve {n}
@@ -961,7 +961,7 @@ function TidyReview({ projects, onCancel, onShelve }: {
 /** The shared type treatment for a shelf header: mono, uppercase, quiet. Same vocabulary as
  *  the sidebar's AGENTS header, so a section reads as structure rather than as content. */
 const SECTION_TYPE: React.CSSProperties = {
-  fontFamily: 'var(--font-mono)', fontSize: 9.5, textTransform: 'uppercase',
+  fontFamily: 'var(--font-mono)', fontSize: 10, textTransform: 'uppercase',
   letterSpacing: '0.1em', color: 'var(--fg-muted)',
 }
 
@@ -1037,20 +1037,20 @@ function PreviousRow({ project, liveCount, menuOpen, onMenu, onOpen, onRestore, 
       <span data-previous-name style={{
         // The LaneRow treatment: a title that is present but not competing with the cards
         // above it. 80% of --fg, never --fg-muted — this is a name, not metadata.
-        flexShrink: 0, maxWidth: 210, fontSize: 11.5,
+        flexShrink: 0, maxWidth: 210, fontSize: 12,
         color: 'color-mix(in srgb, var(--fg) 80%, transparent)',
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
       }}>
         {project.name}
       </span>
       <span data-previous-path style={{
-        flex: 1, minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)',
+        flex: 1, minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)',
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
       }}>
         {lost ? 'folder not on record' : tildePath(project.path)}
       </span>
       <span data-previous-ran style={{
-        flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)',
+        flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)',
       }}>
         {project.lastActiveAt ? `last ran ${relativeTime(project.lastActiveAt)}` : 'never opened'}
       </span>
@@ -1064,7 +1064,7 @@ function PreviousRow({ project, liveCount, menuOpen, onMenu, onOpen, onRestore, 
           flexShrink: 0, padding: '2px 7px', borderRadius: 'var(--radius-sm)',
           background: 'transparent', border: '1px solid var(--border)', outline: 'none',
           color: 'var(--fg)', cursor: 'pointer',
-          fontFamily: 'var(--font-body)', fontSize: 10.5,
+          fontFamily: 'var(--font-body)', fontSize: 11,
           opacity: revealed ? 1 : 0, transition: 'opacity 120ms ease',
         }}
       >
@@ -1193,7 +1193,7 @@ function RollupChip({ n, label, active, onClick }: { n: number; label: string; a
       }}
     >
       <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--fg)', fontVariantNumeric: 'tabular-nums' }}>{n}</span>
-      <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{label}</span>
+      <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{label}</span>
     </button>
   )
 }

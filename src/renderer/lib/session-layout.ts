@@ -3,11 +3,16 @@
 // DashboardView, which owns the state and persists it under `operator.sessionLayouts`.
 
 /** The main content area. Console = the raw terminal, always mounted underneath. */
-export type MainView = 'terminal' | 'preview'
+export type MainView = 'terminal' | 'design' | 'preview'
 /** The right side panel's tabs. */
-export type PanelTab = 'plan' | 'diff' | 'preview'
+export type PanelTab = 'plan' | 'diff' | 'design' | 'preview'
 /** A panel tab that reads the session rather than showing its app. */
-export type ReadingTab = Exclude<PanelTab, 'preview'>
+export type ReadingTab = Exclude<PanelTab, 'preview' | 'design'>
+/** The two tabs that show the project's app (Preview, and the Design board's frames of it). Each
+ *  exists once per session: in the main view or in the side panel. */
+export type AppSurface = 'preview' | 'design'
+const APP_SURFACES: AppSurface[] = ['preview', 'design']
+const isAppSurface = (t: string): t is AppSurface => (APP_SURFACES as string[]).includes(t)
 
 export type SessionLayout = {
   mainView: MainView
@@ -35,6 +40,12 @@ export function previewInBothSlots(l: SessionLayout): boolean {
   return l.mainView === 'preview' && l.panelOpen && l.panelTab === 'preview'
 }
 
+/** The same rule for either app surface. The Design board follows it for the second reason above:
+ *  its frames are running copies of the app, and two boards would double them. */
+export function surfaceInBothSlots(l: SessionLayout): boolean {
+  return isAppSurface(l.mainView) && l.panelOpen && l.panelTab === l.mainView
+}
+
 /** Apply a layout patch and keep the one-surface rule. Choosing the preview in one slot moves it
  *  out of the other:
  *
@@ -50,17 +61,19 @@ export type LayoutPatch = Partial<Omit<SessionLayout, 'tools'>> & { tools?: Part
 
 export function applyLayout(prev: SessionLayout, patch: LayoutPatch): SessionLayout {
   const next: SessionLayout = { ...prev, ...patch, tools: { ...prev.tools, ...patch.tools } }
-  if (next.panelTab !== 'preview') next.readingTab = next.panelTab
-  if (patch.mainView === 'preview' && next.panelTab === 'preview') {
-    next.panelTab = next.readingTab
-  } else if (next.mainView === 'preview' && next.panelTab === 'preview' && (next.panelOpen || patch.panelTab === 'preview')) {
-    next.mainView = 'terminal'
+  if (!isAppSurface(next.panelTab)) next.readingTab = next.panelTab
+  for (const surface of APP_SURFACES) {
+    if (patch.mainView === surface && next.panelTab === surface) {
+      next.panelTab = next.readingTab
+    } else if (next.mainView === surface && next.panelTab === surface && (next.panelOpen || patch.panelTab === surface)) {
+      next.mainView = 'terminal'
+    }
   }
   return next
 }
 
-const MAIN_VIEWS: MainView[] = ['terminal', 'preview']
-const PANEL_TABS: PanelTab[] = ['plan', 'diff', 'preview']
+const MAIN_VIEWS: MainView[] = ['terminal', 'design', 'preview']
+const PANEL_TABS: PanelTab[] = ['plan', 'diff', 'design', 'preview']
 const READING_TABS: ReadingTab[] = ['plan', 'diff']
 
 /** Persisted layouts, COERCED to values this build still has.
@@ -88,8 +101,8 @@ export function coerceLayouts(raw: unknown): Record<string, SessionLayout> {
       readingTab: READING_TABS.includes(l.readingTab as ReadingTab) ? l.readingTab as ReadingTab : DEFAULT_LAYOUT.readingTab,
       tools: { grid: tools.grid === true, redlines: tools.redlines === true },
     }
-    if (layout.panelTab !== 'preview') layout.readingTab = layout.panelTab
-    if (previewInBothSlots(layout)) layout.mainView = 'terminal'
+    if (!isAppSurface(layout.panelTab)) layout.readingTab = layout.panelTab
+    if (surfaceInBothSlots(layout)) layout.mainView = 'terminal'
     out[id] = layout
   }
   return out
@@ -116,7 +129,7 @@ export const MIN_CONSOLE_W = 480
  *  share. On Preview the panel may grow until the card is `MIN_CONSOLE_W` wide, but never below
  *  its own minimum, which wins in a window too narrow for both. */
 export function panelDragBounds(tab: PanelTab, rowW: number): { min: number; max: number } {
-  if (tab !== 'preview') return { min: PANEL_MIN_W, max: PANEL_MAX_W }
+  if (!isAppSurface(tab)) return { min: PANEL_MIN_W, max: PANEL_MAX_W }
   return { min: PREVIEW_PANEL_MIN_W, max: Math.max(PREVIEW_PANEL_MIN_W, Math.round(rowW - MIN_CONSOLE_W)) }
 }
 

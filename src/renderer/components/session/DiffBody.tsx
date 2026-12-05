@@ -176,8 +176,8 @@ export function DiffBody({ diff, compact }: { diff: WorktreeDiff; compact?: bool
                     folded into this one — `??` (untracked) vs `M` is not derivable from the
                     hunks, and dropping it would have been an information regression. */}
                 {status && <span data-file-status style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--fg-muted)' }}>{status}</span>}
-                {fc && fc.added > 0 && <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10.5, fontVariantNumeric: 'tabular-nums', color: 'var(--add-fg)' }}>+{fc.added}</span>}
-                {fc && fc.removed > 0 && <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10.5, fontVariantNumeric: 'tabular-nums', color: 'var(--del-fg)' }}>−{fc.removed}</span>}
+                {fc && fc.added > 0 && <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 11, fontVariantNumeric: 'tabular-nums', color: 'var(--add-fg)' }}>+{fc.added}</span>}
+                {fc && fc.removed > 0 && <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 11, fontVariantNumeric: 'tabular-nums', color: 'var(--del-fg)' }}>−{fc.removed}</span>}
               </button>
               {!isCollapsed && (
                 <div style={{ fontFamily: "'SF Mono', 'Fira Code', Menlo, monospace", fontSize: 11, lineHeight: 1.55 }}>
@@ -208,7 +208,7 @@ function FilePath({ path }: { path: string }) {
   const dir = slash >= 0 ? path.slice(0, slash) : '' // directory WITHOUT the trailing slash
   const name = slash >= 0 ? path.slice(slash + 1) : path
   return (
-    <span style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'baseline', fontFamily: "'SF Mono', Menlo, monospace", fontSize: 11.5 }}>
+    <span style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'baseline', fontFamily: "'SF Mono', Menlo, monospace", fontSize: 12 }}>
       {dir && (
         // direction:rtl truncates the path from the LEFT (ellipsis at the start). Keep
         // the separating "/" OUT of this span — as a neutral char, rtl bidi reorders it

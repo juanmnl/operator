@@ -288,7 +288,7 @@ function Toast({ message, count, actionIsLatestOnly, exiting, onDismiss }: {
       }} />
 
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 12.5, lineHeight: 1.35, color: 'var(--fg)', fontWeight: 550 }}>
+        <div style={{ fontSize: 13, lineHeight: 1.35, color: 'var(--fg)', fontWeight: 550 }}>
           {message.text}
           {count > 1 && (
             // Transparent chip with a hairline, no fill. An --overlay-subtle wash
@@ -305,7 +305,7 @@ function Toast({ message, count, actionIsLatestOnly, exiting, onDismiss }: {
                 padding: '0 4px', whiteSpace: 'nowrap',
                 background: 'transparent',
                 border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)',
-                fontFamily: 'var(--font-mono)', fontSize: 9.5, fontWeight: 700,
+                fontFamily: 'var(--font-mono)', fontSize: 10, fontWeight: 700,
                 color: 'var(--fg-muted)', letterSpacing: '0.02em',
               }}
             >
@@ -315,7 +315,7 @@ function Toast({ message, count, actionIsLatestOnly, exiting, onDismiss }: {
         </div>
         {message.detail && (
           <div style={{
-            fontSize: 10.5, lineHeight: 1.4, color: 'var(--fg-muted)', marginTop: 3,
+            fontSize: 11, lineHeight: 1.4, color: 'var(--fg-muted)', marginTop: 3,
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
             fontFamily: 'var(--font-mono)',
           }}>

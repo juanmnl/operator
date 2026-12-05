@@ -140,9 +140,9 @@ function CommsRowView({ row, fromName, fromAccent, toName, toAccent, expanded, o
         borderRadius: pending ? 4 : 0,
       }}>
         <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--fg-muted)', fontVariantNumeric: 'tabular-nums' }}>{time}</span>
-        <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: fromAccent || 'var(--fg-muted)' }}>{fromName ?? row.from}</span>
+        <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: fromAccent || 'var(--fg-muted)' }}>{fromName ?? row.from}</span>
         <span style={{ flexShrink: 0, color: 'var(--fg-muted)', fontSize: 10 }}>→</span>
-        <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: toAccent || 'var(--fg-muted)' }}>{toName ?? row.to}</span>
+        <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: toAccent || 'var(--fg-muted)' }}>{toName ?? row.to}</span>
         {/* A REPORT IS THE ONLY EXPANDABLE ROW, and that is its kind marker: it is the only half
             of this list that has a body to open. A dispatch's text is already the whole of it. */}
         {row.kind === 'report' ? (
@@ -157,14 +157,14 @@ function CommsRowView({ row, fromName, fromAccent, toName, toAccent, expanded, o
               fontSize: 11, fontFamily: 'inherit', color: 'var(--fg)',
             }}
           >
-            <span style={{ flexShrink: 0, fontSize: 8, color: 'var(--fg-muted)', display: 'inline-block', transform: expanded ? 'rotate(90deg)' : 'none' }}>▸</span>
+            <span style={{ flexShrink: 0, fontSize: 9, color: 'var(--fg-muted)', display: 'inline-block', transform: expanded ? 'rotate(90deg)' : 'none' }}>▸</span>
             {/* The tooltip is the headline plus a taste, never the whole report — a native title
                 on a 4000-word summary renders as a screen-tall tooltip you cannot dismiss. */}
             <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.summary.slice(0, 400)}>
               {row.title || '(no summary)'}
             </span>
             {row.artifacts.length > 0 && (
-              <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 8.5, color: 'var(--fg-muted)' }}>
+              <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--fg-muted)' }}>
                 {row.artifacts.length} file{row.artifacts.length > 1 ? 's' : ''}
               </span>
             )}
@@ -173,7 +173,7 @@ function CommsRowView({ row, fromName, fromAccent, toName, toAccent, expanded, o
           <span style={{ flex: 1, minWidth: 0, color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.task}>{row.task}</span>
         )}
         <span data-dispatch-outcome title={stateLabel} style={{
-          flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 8.5, letterSpacing: '0.06em',
+          flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.06em',
           textTransform: 'uppercase',
           // `--color-warning`, NOT `--status-waiting`: the latter is #2fe39a on Mission Control —
           // the same green as --accent — so a HELD row rendered identically to a delivered one.
@@ -195,7 +195,7 @@ function CommsRowView({ row, fromName, fromAccent, toName, toAccent, expanded, o
             data-dispatch-approve={row.id}
             onClick={() => onApprove(String(row.id))}
             title={`Deliver this task to ${toName ?? 'the target lane'} now`}
-            style={{ flexShrink: 0, padding: '1px 7px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--btn-bg)', color: 'var(--fg)', cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: 8.5, textTransform: 'uppercase', letterSpacing: '0.06em' }}
+            style={{ flexShrink: 0, padding: '1px 7px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--btn-bg)', color: 'var(--fg)', cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.06em' }}
           >approve</button>
         )}
         {pending && onReject && (
@@ -203,7 +203,7 @@ function CommsRowView({ row, fromName, fromAccent, toName, toAccent, expanded, o
             data-dispatch-reject={row.id}
             onClick={() => onReject(String(row.id))}
             title="Decline — this task is never delivered"
-            style={{ flexShrink: 0, padding: '1px 5px', borderRadius: 'var(--radius-sm)', border: 'none', background: 'transparent', color: 'var(--fg-muted)', cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: 8.5, textTransform: 'uppercase', letterSpacing: '0.06em' }}
+            style={{ flexShrink: 0, padding: '1px 5px', borderRadius: 'var(--radius-sm)', border: 'none', background: 'transparent', color: 'var(--fg-muted)', cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.06em' }}
           >reject</button>
         )}
       </div>

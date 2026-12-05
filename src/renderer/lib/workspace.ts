@@ -25,7 +25,7 @@ import type { PreviousRunInfo, SavedSession } from '../../shared/types'
  *  for "a lane was focused" — which is the one value that cannot be restored as-is. */
 export type WorkspaceMode = 'gallery' | 'project' | 'agents' | 'tuning' | 'prefs' | 'globalPrefs' | 'session'
 
-export type WorkspaceProjectTab = 'board' | 'team' | 'moodboard'
+export type WorkspaceProjectTab = 'board' | 'team' | 'memory' | 'moodboard'
 
 /** The snapshot, written on change (never only at quit — an app that records where you were
  *  solely on a clean exit loses exactly the case this feature exists for). */

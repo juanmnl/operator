@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { loginShell } from './login-shell'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 import { buildArgs, mcpConfigArg } from '../../../src/renderer/lib/launch-args'
 import { app } from 'electron'
 import {
@@ -27,7 +28,7 @@ import { isPortLive, isPortFree, retryScanWithoutV6, beginPortScan } from './por
 import { allocateCdpPort, cdpLaunchNote, isElectronProject } from './preview-cdp-port'
 import { attributePort, evidenceSnapshot, ownDeepPids, type SessionPort } from './port-attribution'
 import { allocatePort, shouldReleaseCwdPort, provesOwnServer, DEV_SERVER_RE, OPERATOR_BINARY_RE } from './port-alloc'
-import { writeSessionSettings, type SkillMode } from './session-settings'
+import { writeSessionSettings, writeSessionNote, type SkillMode } from './session-settings'
 import { OutputBatcher } from './pty-batch'
 import { portRangesFor, type PortRanges } from './port-ranges'
 import { operatorDir } from './store'
@@ -107,6 +108,8 @@ interface Managed {
   roleId?: string
   /** ms of the last pty chunk, for `activeWithin`. */
   lastActivityAt?: number
+  /** ms of the last write that carried a Return, for `submittedWithin`. */
+  lastSubmitAt?: number
   /** Output waiting to be sent to the renderer — see `pty-batch.ts`. `history` is fed from the
    *  same flush, so it always equals what has been sent and a re-attach cannot replay bytes that
    *  are about to arrive live. */
@@ -285,6 +288,8 @@ export class TerminalManager {
     if (cdpPort) notes.push(cdpLaunchNote(cdpPort))
     if (o.orchestrationNote?.trim()) notes.push(o.orchestrationNote.trim())
     if (notes.length) prefix.push('--append-system-prompt', notes.join('\n\n'))
+    // Kept beside the settings file so the lane's instructions can be read from the app.
+    if (o.sessionId) writeSessionNote(o.sessionId, notes.join('\n\n'))
 
     // THE ARTIFACT PLANE, wired for real this time.
     //
@@ -300,7 +305,12 @@ export class TerminalManager {
     // which needs the app directory as argv[1] or it opens an empty shell and answers nothing.
     // `app.isPackaged` is the only thing that can tell those apart, so the branch lives here
     // rather than inside the pure arg builder.
-    prefix.push('--mcp-config', mcpConfigArg(process.execPath, app.isPackaged ? undefined : app.getAppPath()))
+    //
+    // AS PLAIN NODE when the server's own bundle is there (it is in every build since
+    // 2026-12-04). The same path works packaged and in dev: `getAppPath()` is `app.asar` in one
+    // and the `electron/` directory in the other. A build without the bundle keeps the old form.
+    const mcpScript = join(app.getAppPath(), 'out', 'main', 'mcp-serve.cjs')
+    prefix.push('--mcp-config', mcpConfigArg(process.execPath, app.isPackaged ? undefined : app.getAppPath(), existsSync(mcpScript) ? mcpScript : undefined))
 
     const inner = [...prefix, ...o.args].map(shellQuote).join(' ')
     const shell = loginShell()
@@ -431,7 +441,20 @@ export class TerminalManager {
   }
 
   write(id: string, data: string): void {
-    this.terminals.get(id)?.pty?.write(data)
+    const t = this.terminals.get(id)
+    if (!t?.pty) return
+    // A Return is what submits a prompt: a person's Enter, or the CR that ends Operator's own
+    // submit sequence. xterm's replies to terminal queries and its focus reports carry none.
+    if (data.includes('\r')) t.lastSubmitAt = Date.now()
+    t.pty.write(data)
+  }
+
+  /** Was a Return written into this terminal within `ms`? The tailer asks this for a lane whose
+   *  transcript says its turn is over: pty output then counts as a turn only while a prompt just
+   *  submitted may not have reached the transcript yet (see `Transcript.tick`). */
+  submittedWithin(id: string, ms: number): boolean {
+    const at = this.terminals.get(id)?.lastSubmitAt
+    return at != null && Date.now() - at < ms
   }
 
   resize(id: string, cols: number, rows: number): void {

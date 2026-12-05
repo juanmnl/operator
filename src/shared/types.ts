@@ -667,6 +667,9 @@ export interface Project {
    *  project's layout system and every lane should see the same one; whether it is SHOWN is per
    *  session (`SessionLayout.tools.grid`). Absent = Auto. Read through `coerceGridSpec`. */
   previewGrid?: GridSpec
+  /** The Design view's board: this project's screens, grouped into flows. Per PROJECT, so every
+   *  lane sees the same board. Read through `coerceDesignBoard` (lib/design-board). */
+  design?: DesignBoard
   // The moodboard is BUILT — it just isn't a field here: its images live on disk under the
   // project's asset dir, reached by id via moodboardAdd/moodboardList, so nothing about it
   // needs to ride in projects.json. Remaining deferred seam: chatThreadId.
@@ -676,6 +679,23 @@ export interface Project {
  *  RIGHT NOW. Surfaces that derive their next state from a rendered snapshot (the roster
  *  board) must use the function form — otherwise two edits landing in the same tick both
  *  build on the same stale copy and the first is lost. */
+/** One screen on the Design view: a route of the project's running app at a fixed viewport. */
+export interface DesignFrame {
+  id: string
+  label: string
+  /** Path and query under the board's origin, starting with `/`. */
+  path: string
+  width: number
+  height: number
+}
+/** Screens in the order a person meets them; drawn left to right with an arrow between each pair. */
+export interface DesignFlow { id: string; name: string; frames: DesignFrame[] }
+export interface DesignBoard {
+  /** Where the screens are served, e.g. `http://localhost:5173`. Absent = the lane's own dev server. */
+  origin?: string
+  flows: DesignFlow[]
+}
+
 export type ProjectPatch = Partial<Project> | ((current: Project) => Partial<Project>)
 
 /** One routed `OPERATOR-DISPATCH` directive, kept as a project activity log. */
@@ -1332,3 +1352,58 @@ export type LaneHoldOp =
   | { kind: 'owe'; entry: OwedSubmission }
   | { kind: 'settle'; key: string }
   | { kind: 'held'; key: string; on: boolean }
+
+/** One instruction source for a lane (electron `lane-instructions.ts`). */
+export interface InstructionFile {
+  source: 'operator' | 'claude'
+  label: string
+  path: string
+  bytes: number
+  /** Loaded into the lane's context in full, as opposed to settings Claude Code reads. */
+  inContext: boolean
+}
+export interface LaneInstructions {
+  /** The text Operator appended to the system prompt; null when no copy was kept. */
+  note: string | null
+  files: InstructionFile[]
+  folders: Array<{ label: string; path: string; entries: string[] }>
+  plugins: string[]
+}
+
+/** One file of a project's standing instructions (electron `project-memory.ts`). */
+export interface ProjectDoc {
+  /** The project's CLAUDE.md, the memory index loaded into every session, or one memory file. */
+  kind: 'instructions' | 'index' | 'memory'
+  name: string
+  path: string
+  bytes: number
+  modified: string
+  description?: string
+  /** A memory file's type: user, feedback, project or reference. */
+  type?: string
+}
+export interface ProjectMemory {
+  instructionsPath: string
+  memoryDir: string
+  memoryDirExists: boolean
+  docs: ProjectDoc[]
+}
+
+/** A process a lane started under its CLI (a dev server, a test runner). */
+export interface LaneProcess { pid: number; mb: number; elapsedSec: number; command: string }
+/** What one lane's processes hold. `cliMb` is the pty shell and the Claude CLI, `serverMb` is
+ *  Operator's MCP server for the lane, `processes` is everything else under it, largest first. */
+export interface LaneMemory {
+  terminalId: string
+  cliMb: number
+  serverMb: number
+  processesMb: number
+  processes: LaneProcess[]
+  totalMb: number
+}
+/** One reading of the app's and every lane's memory (electron/src/main/lane-memory.ts). */
+export interface MemorySnapshot {
+  at: string
+  app: { mainMb: number; rendererMb: number; helpersMb: number }
+  lanes: LaneMemory[]
+}

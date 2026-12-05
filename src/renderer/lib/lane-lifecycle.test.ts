@@ -361,3 +361,28 @@ describe('what is still on its way to a lane holds its close', () => {
     expect(planLaneCloses(cleared, NOW, POLICY).close.map((c) => c.lane.terminalId).sort()).toEqual(['a', 'b', 'c'])
   })
 })
+
+describe('a released lane, live and between turns', () => {
+  const released = (over: Partial<LaneSnapshot> = {}) => lane({ phase: 'waiting', released: true, ...over })
+
+  it('closes from `waiting`, which holds every other live lane', () => {
+    expect(laneCloseDecision(lane({ phase: 'waiting' }), NOW, POLICY).close).toBe(false)
+    const d = laneCloseDecision(released(), NOW, POLICY)
+    expect(d.close && d.reason).toBe('reported-done')
+  })
+
+  it('closes on the quiet backstop when it never reported', () => {
+    expect(laneCloseDecision(released({ reportedDoneAt: undefined, lastActivityAt: ago(119) }), NOW, POLICY).close).toBe(false)
+    const d = laneCloseDecision(released({ reportedDoneAt: undefined, lastActivityAt: ago(120) }), NOW, POLICY)
+    expect(d.close && d.reason).toBe('went-quiet')
+  })
+
+  it('stays up while its CLI still runs something, or while it is busy, asking or focused', () => {
+    expect(laneCloseDecision(released({ backgroundTasks: 1 }), NOW, POLICY)).toEqual({ close: false, why: 'it has background tasks running' })
+    expect(laneCloseDecision(released({ activeSubagents: 2 }), NOW, POLICY)).toEqual({ close: false, why: 'it has subagents running' })
+    expect(laneCloseDecision(released({ phase: 'running' }), NOW, POLICY).close).toBe(false)
+    expect(laneCloseDecision(released({ phase: 'asking' }), NOW, POLICY).close).toBe(false)
+    expect(laneCloseDecision(released({ focused: true }), NOW, POLICY).close).toBe(false)
+    expect(laneCloseDecision(released({ unsentInput: true }), NOW, POLICY).close).toBe(false)
+  })
+})

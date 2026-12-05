@@ -7,7 +7,7 @@ import { modelFamilyLabel } from '../../lib/roster'
 import { resolveAgentConfig } from '../../lib/model-config'
 import { queuedCountsByRole } from '../../lib/task-lifecycle'
 import { laneTextColor } from '../../lib/lane-color'
-import { AgentLibraryView } from './AgentLibraryView'
+import { TeamView } from './TeamView'
 import { PageShell } from '../settings/PageShell'
 
 interface AgentsHubProps {
@@ -29,9 +29,9 @@ const PHASE_LABEL: Record<string, string> = {
 type Group = { project: Project; active: AgentSession[]; passive: Role[]; queued: Record<string, number> }
 
 export function AgentsHubView({ projects, sessions, accentOf, customNames, onFocusSession, onLaunchRole, onOpenProject }: AgentsHubProps) {
-  // The Defaults tab is gone with the global tier it edited: a lane's model, effort and worktree
-  // are now set on the lane, and nowhere else.
-  const [tab, setTab] = useState<'fleet' | 'library'>('fleet')
+  // Fleet is what is running; Team is the app's one definition of each role (lib/team), which
+  // every project's lanes read.
+  const [tab, setTab] = useState<'fleet' | 'team'>('fleet')
 
   const { groups, liveCount, queuedTotal, queuedLanes } = useMemo(() => {
     // A launched session counts as "active"; an ended one falls back to its lane being idle.
@@ -83,17 +83,16 @@ export function AgentsHubView({ projects, sessions, accentOf, customNames, onFoc
   return (
     <PageShell
       title="Agents"
-      subtitle="What is running right now, across every project — plus any agent with work queued against it."
+      subtitle={tab === 'team'
+        ? 'One team for the whole app. Each role is defined here once; a project only records what it does differently.'
+        : 'What is running right now, across every project — plus any agent with work queued against it.'}
       measure="grid"
       tabs={[
         { id: 'fleet', label: 'Fleet' },
-        { id: 'library', label: 'Subagent library' },
+        { id: 'team', label: 'Team' },
       ]}
       active={tab}
-      onSelectTab={(id) => setTab(id as 'fleet' | 'library')}
-      // The library is a split pane that scrolls its own two columns; the fleet is a card
-      // grid that wants the page scroller. See PageShell's `scroll` prop.
-      scroll={tab === 'library' ? 'child' : 'page'}
+      onSelectTab={(id) => setTab(id as 'fleet' | 'team')}
     >
       {tab === 'fleet' ? (
         // PageShell owns the scroller and the measure (grid = 1100), so this is content only.
@@ -148,7 +147,7 @@ export function AgentsHubView({ projects, sessions, accentOf, customNames, onFoc
                   title={g.project.path ? 'Open project workspace' : undefined}
                 >
                   <span style={{ fontSize: 13, fontWeight: 600 }}>{g.project.name}</span>
-                  <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)' }}>
+                  <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)' }}>
                     {g.active.length ? `${g.active.length} in play` : ''}
                     {g.active.length && g.passive.length ? ' · ' : ''}
                     {g.passive.length ? `${g.passive.length} waiting` : ''}
@@ -212,7 +211,7 @@ export function AgentsHubView({ projects, sessions, accentOf, customNames, onFoc
           )}
         </>
       ) : (
-        <AgentLibraryView embedded />
+        <TeamView projects={projects} />
       )}
     </PageShell>
   )
@@ -227,9 +226,9 @@ function RollupChip({ n, label, hint }: { n: number; label: string; hint?: strin
       borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--overlay-subtle)',
     }}>
       <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--fg)', fontVariantNumeric: 'tabular-nums' }}>{n}</span>
-      <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{label}</span>
+      <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{label}</span>
       {hint && (
-        <span style={{ fontSize: 9.5, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)' }}>{hint}</span>
+        <span style={{ fontSize: 10, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)' }}>{hint}</span>
       )}
     </span>
   )
@@ -314,7 +313,7 @@ function AgentCard({ name, accent, seed, status, phase, model, effort, worktree,
           <StatusWave status={status} seed={seed} size={20} accent={accent} />
         </span>
         <span style={{
-          flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 600,
+          flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600,
           color: accent ? laneTextColor(accent) : 'var(--fg)',
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
@@ -344,7 +343,7 @@ function AgentCard({ name, accent, seed, status, phase, model, effort, worktree,
       {/* The loadout — class and stats, at rest. This is what makes an idle card worth reading;
           it used to be a lone em dash, which read as missing data rather than as a roster entry. */}
       <div style={{
-        width: '100%', fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.03em',
+        width: '100%', fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.03em',
         color: 'var(--fg-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
       }}>
         {loadout}

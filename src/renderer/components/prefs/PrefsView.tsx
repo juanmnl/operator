@@ -86,7 +86,7 @@ function ThemeCard({ name, variant, active, onSelect }: {
 }) {
   const v = variant.vars
   const x = variant.xterm
-  const line: React.CSSProperties = { display: 'flex', gap: 5, fontFamily: MONO, fontSize: 8.5, lineHeight: '12px', whiteSpace: 'nowrap' }
+  const line: React.CSSProperties = { display: 'flex', gap: 5, fontFamily: MONO, fontSize: 9, lineHeight: '12px', whiteSpace: 'nowrap' }
   return (
     <button
       onClick={onSelect}

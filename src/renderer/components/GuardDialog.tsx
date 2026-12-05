@@ -142,7 +142,7 @@ export function GuardDialog({ id, title, body, rows, overflow, note, hint, safeV
         )}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 16 }}>
-          <span style={{ flex: 1, minWidth: 0, fontSize: 10.5, color: 'var(--fg-muted)' }}>{hint}</span>
+          <span style={{ flex: 1, minWidth: 0, fontSize: 11, color: 'var(--fg-muted)' }}>{hint}</span>
           {/* Destructive: borderless, error-coloured, LEFT of the safe verb, no keyboard path. */}
           <button
             ref={dangerRef}
@@ -152,7 +152,7 @@ export function GuardDialog({ id, title, body, rows, overflow, note, hint, safeV
             onFocus={(e) => { e.currentTarget.style.boxShadow = 'inset 0 0 0 1px var(--color-error)' }}
             onBlur={(e) => { e.currentTarget.style.boxShadow = 'none' }}
             style={{
-              padding: '6px 10px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 11.5, fontWeight: 500,
+              padding: '6px 10px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, fontWeight: 500,
               color: 'var(--color-error)', background: 'transparent', border: 'none',
               borderRadius: 7, outline: 'none',
             }}
@@ -163,7 +163,7 @@ export function GuardDialog({ id, title, body, rows, overflow, note, hint, safeV
             onFocus={(e) => { e.currentTarget.style.boxShadow = 'inset 0 0 0 1px var(--accent)' }}
             onBlur={(e) => { e.currentTarget.style.boxShadow = 'none' }}
             style={{
-              padding: '6px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 11.5, fontWeight: 600,
+              padding: '6px 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, fontWeight: 600,
               color: 'var(--fg)', background: 'var(--btn-bg)', border: '1px solid var(--border)',
               borderRadius: 7, outline: 'none',
             }}

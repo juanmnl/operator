@@ -1,4 +1,5 @@
 import type { ArtifactReport, Project, ProjectPatch, Role, ProjectTask } from '../../../shared/types'
+import { ToolbarTabs } from '../ToolbarTabs'
 import { useEffect, useState } from 'react'
 import type { ProjectIdentity } from '../../../shared/types'
 import { describeProject } from '../../lib/project-description'
@@ -6,6 +7,7 @@ import { laneTextColor } from '../../lib/lane-color'
 import { DragRegion } from '../DragRegion'
 import { SidebarToggle } from '../SidebarToggle'
 import { RosterPanel, type LaneSession } from './RosterPanel'
+import { ProjectMemoryPanel } from './ProjectMemoryPanel'
 import { MoodboardPanel } from './MoodboardPanel'
 import { TaskBoard, type LaneSignal } from './TaskBoard'
 import { CommsLog } from './CommsLog'
@@ -22,8 +24,8 @@ import { TOOLBAR_BAND_H } from '../../lib/chrome'
 // The roster keeps everything it had, one tab across, as Team. Six lanes, same names, same
 // charters — this is a demotion of the roster's PROMINENCE, never of its cast.
 
-type ProjectTab = 'board' | 'team' | 'moodboard'
-const LABELS: Record<ProjectTab, string> = { board: 'Board', team: 'Team', moodboard: 'Moodboard' }
+type ProjectTab = 'board' | 'team' | 'memory' | 'moodboard'
+const LABELS: Record<ProjectTab, string> = { board: 'Board', team: 'Team', memory: 'Memory', moodboard: 'Moodboard' }
 
 export function ProjectView({
   project, tab, onSelectTab, onBack, onToggleSidebar, sidebarCollapsed,
@@ -95,7 +97,7 @@ export function ProjectView({
   addLaneRequest?: boolean
   onAddLaneRequestHandled?: () => void
 }) {
-  const tabs: ProjectTab[] = ['board', 'team', 'moodboard']
+  const tabs: ProjectTab[] = ['board', 'team', 'memory', 'moodboard']
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, background: 'var(--bg-terminal)' }}>
       <DragRegion data-toolbar-header="project" style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 12, height: TOOLBAR_BAND_H, padding: '0 16px', boxSizing: 'border-box', borderBottom: '1px solid var(--border)' }}>
@@ -121,27 +123,14 @@ export function ProjectView({
         <span style={{ fontFamily: 'var(--font-body)', fontSize: 13, fontWeight: 600, color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {project.name}
         </span>
-        <span style={{ display: 'flex', gap: 2 }}>
-          {tabs.map((id) => (
-            <button
-              key={id}
-              // Test hooks: which tab you LAND on is the whole point of several navigation
-              // verbs (the sidebar's `+` says roster and must reach TEAM), and the only other
-              // signal is the accent colour — which a driver can't read as intent.
-              data-project-tab={id}
-              data-project-tab-active={tab === id ? 'true' : undefined}
-              onClick={() => onSelectTab(id)}
-              style={{
-                fontFamily: 'var(--font-mono)', fontSize: 10, fontWeight: 500,
-                textTransform: 'uppercase', letterSpacing: '0.14em', cursor: 'pointer', outline: 'none',
-                padding: '3px 10px', borderRadius: 6, border: 'none', background: 'transparent',
-                color: tab === id ? 'var(--accent)' : 'var(--fg-muted)',
-              }}
-            >
-              {LABELS[id]}
-            </button>
-          ))}
-        </span>
+        <ToolbarTabs
+          // Test hooks: which tab you land on is the point of several navigation verbs (the
+          // sidebar's `+` says roster and must reach Team), and a driver cannot read the accent.
+          tabs={tabs.map((id) => ({ id, label: LABELS[id] }))}
+          active={tab}
+          onSelect={onSelectTab}
+          dataAttr="data-project-tab"
+        />
         <span style={{ flex: 1 }} />
         {/* Group resume: bring back every previously open agent of this project. */}
         {(resumableCount ?? 0) > 0 && onResumeProject && (
@@ -173,7 +162,7 @@ export function ProjectView({
             onBlur={(e) => { e.currentTarget.style.color = 'var(--fg-muted)' }}
             style={{
               flexShrink: 0, cursor: 'pointer', outline: 'none', padding: '3px 2px',
-              fontFamily: 'var(--font-body)', fontSize: 11.5,
+              fontFamily: 'var(--font-body)', fontSize: 12,
               border: 'none', background: 'transparent', color: 'var(--fg-muted)',
             }}
           >
@@ -197,7 +186,7 @@ export function ProjectView({
           nothing about it is visible.
           The toolbar header above is full-width and NOT centred, so it never moved: this view
           needs the reservation, not PageShell's move-the-header-inside restructure. */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: tab === 'team' ? 'scroll' : undefined }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: tab === 'team' || tab === 'memory' ? 'scroll' : undefined }}>
         {/* THE BOARD gets a BOUNDED box and the full width — no centred measure column. The
             760px column is exactly why the roster reads as a form, and the board is a board:
             it measures its OWN width with a ResizeObserver to choose 4 / 2×2 / stacked columns,
@@ -274,6 +263,11 @@ export function ProjectView({
             />
           </div>
         )}
+        {tab === 'memory' && (
+          <div style={{ maxWidth: 1200, margin: '0 auto', padding: '24px 28px 48px', boxSizing: 'border-box' }}>
+            <ProjectMemoryPanel projectPath={project.path} />
+          </div>
+        )}
         {tab === 'moodboard' && (
           <div style={{ maxWidth: 960, margin: '0 auto', height: '100%', width: '100%' }}>
             <MoodboardPanel projectId={project.id} />
@@ -310,7 +304,7 @@ function ProjectIdentityBlock({ project }: { project: Project }) {
   if (ident.missing) {
     return (
       <div data-project-identity="missing" style={{ padding: '10px 16px', borderBottom: '1px solid var(--border)' }}>
-        <p style={{ fontSize: 12.5, color: 'var(--fg)', margin: 0 }}>
+        <p style={{ fontSize: 13, color: 'var(--fg)', margin: 0 }}>
           This project&rsquo;s folder is not on disk.
         </p>
         <p style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)', margin: '3px 0 0' }}>
@@ -342,7 +336,7 @@ function ProjectIdentityBlock({ project }: { project: Project }) {
     <div data-project-identity style={{ padding: '10px 16px', borderBottom: '1px solid var(--border)' }}>
       {desc.text && (
         <p data-project-desc style={{
-          margin: 0, fontSize: 12.5, lineHeight: 1.45, color: 'var(--fg)',
+          margin: 0, fontSize: 13, lineHeight: 1.45, color: 'var(--fg)',
           display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
         }}>
           {desc.text}
@@ -356,7 +350,7 @@ function ProjectIdentityBlock({ project }: { project: Project }) {
               ? `From this project's ${desc.from} — but it appears to describe a different project`
               : `From this project's ${desc.from}`}
             style={{
-              marginLeft: 8, fontFamily: 'var(--font-mono)', fontSize: 9.5,
+              marginLeft: 8, fontFamily: 'var(--font-mono)', fontSize: 10,
               letterSpacing: '0.06em', whiteSpace: 'nowrap',
               color: desc.suspect ? laneTextColor('var(--color-warning)') : 'var(--fg-muted)',
             }}

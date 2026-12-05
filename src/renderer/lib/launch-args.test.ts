@@ -92,6 +92,16 @@ describe('mcpConfigArg — the client half of the artifact plane', () => {
     expect(cfg.mcpServers.operator.args).toEqual(['/repo/electron', '--mcp-serve'])
   })
 
+  it('runs the server bundle as plain Node when one is given', () => {
+    const cfg = JSON.parse(mcpConfigArg('/x/Operator', undefined, '/x/app.asar/out/main/mcp-serve.cjs'))
+    expect(cfg.mcpServers.operator).toEqual({
+      command: '/x/Operator',
+      // `--mcp-serve` is kept: port-alloc and dev-servers recognise the helper by it.
+      args: ['/x/app.asar/out/main/mcp-serve.cjs', '--mcp-serve'],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    })
+  })
+
   it('is valid JSON on one line — it is passed inline as a CLI argument', () => {
     const s = mcpConfigArg('/x/Operator')
     expect(s.includes('\n')).toBe(false)

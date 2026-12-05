@@ -5,7 +5,7 @@
 // width. Colour moved into it, since the right-click used to open the colour picker directly.
 // DashboardView builds the input and maps each `action` to its handler.
 
-export type LaneAction = 'close' | 'restart' | 'suspend' | 'colour'
+export type LaneAction = 'close' | 'restart' | 'suspend' | 'colour' | 'instructions'
 
 export interface LaneActionItem {
   id: string
@@ -30,7 +30,8 @@ export interface LaneActionsInput {
   canSuspend: boolean
 }
 
-/** The items, in the audit's order: Close, Restart, Suspend, then Colour under a hairline.
+/** The items, in the audit's order: Close, Restart, Suspend, then Colour and Instructions under a
+ *  hairline.
  *
  *  Close arms when the lane is live (CardMenu `confirm`). ⌘W is shown only on the lane it closes.
  *  Restart and Suspend appear only when they apply: an item that is never usable for most lanes
@@ -50,5 +51,7 @@ export function laneActionItems(l: LaneActionsInput): LaneActionItem[] {
   }
   if (l.canSuspend) items.push({ id: 'lane-suspend', action: 'suspend', label: 'Suspend — keep the conversation' })
   items.push({ id: 'lane-colour', action: 'colour', label: 'Lane colour…', separator: true })
+  // Always present: what a lane was told is a question for an ended lane too.
+  items.push({ id: 'lane-instructions', action: 'instructions', label: 'Instructions this lane was given…' })
   return items
 }

@@ -145,7 +145,7 @@ function Field({ label, title, value, changed, onCommit, min, wide }: {
   const [focused, setFocused] = useState(false)
   useEffect(() => { if (!focused) setText(value) }, [value, focused])
   return (
-    <label title={title} style={{ display: 'flex', alignItems: 'center', gap: 3, color: changed ? 'var(--accent)' : CONTROL_OFF_INK, fontSize: 10.5 }}>
+    <label title={title} style={{ display: 'flex', alignItems: 'center', gap: 3, color: changed ? 'var(--accent)' : CONTROL_OFF_INK, fontSize: 11 }}>
       {label}
       <input
         value={text}
@@ -163,7 +163,7 @@ function Field({ label, title, value, changed, onCommit, min, wide }: {
         }}
         style={{
           width: wide ? 64 : 44, boxSizing: 'border-box', padding: '2px 5px',
-          fontFamily: 'var(--font-mono)', fontSize: 10.5, fontVariantNumeric: 'tabular-nums',
+          fontFamily: 'var(--font-mono)', fontSize: 11, fontVariantNumeric: 'tabular-nums',
           color: 'var(--fg)', background: 'var(--overlay-subtle)', border: '1px solid transparent', borderRadius: 4, outline: 'none',
         }}
       />
@@ -178,7 +178,7 @@ function ColourField({ prop, name, value, changed, token, tokens, onCommit }: {
   tokens: ReadonlyArray<{ name: string; value: string }>; onCommit: (v: string) => void
 }) {
   return (
-    <span title={prop} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: changed ? 'var(--accent)' : CONTROL_OFF_INK }}>
+    <span title={prop} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: changed ? 'var(--accent)' : CONTROL_OFF_INK }}>
       {name}
       <input
         type="color"
@@ -210,7 +210,7 @@ function Btn({ label, title, onClick, disabled, accent }: { label: string; title
       title={title}
       style={{
         border: 'none', background: 'transparent', outline: 'none', borderRadius: 5, padding: '3px 7px',
-        fontFamily: 'var(--font-body)', fontSize: 10.5, fontWeight: 600,
+        fontFamily: 'var(--font-body)', fontSize: 11, fontWeight: 600,
         cursor: disabled ? 'default' : 'pointer',
         color: disabled ? 'color-mix(in srgb, var(--fg-muted) 65%, var(--bg-surface))' : accent ? 'var(--accent)' : CONTROL_OFF_INK,
       }}

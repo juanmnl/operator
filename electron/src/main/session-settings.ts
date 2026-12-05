@@ -17,7 +17,7 @@
 // carries configuration, never a secret value — secrets resolve into the pty environment at
 // spawn and are never written here — but 600 is what makes "only this user can read it" true
 // rather than merely intended.
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -50,6 +50,24 @@ export const sessionDir = (sessionId: string): string =>
 
 export const sessionSettingsPath = (sessionId: string): string =>
   join(sessionDir(sessionId), 'settings.json')
+
+/** The text Operator appended to this lane's system prompt, kept so it can be read afterwards.
+ *  The command line is the only other place it exists. */
+export const sessionNotePath = (sessionId: string): string =>
+  join(sessionDir(sessionId), 'launch-note.md')
+
+/** Write the note, or remove a stale one when this launch sends none. Never throws: a lane must
+ *  launch whether or not its note could be recorded. */
+export function writeSessionNote(sessionId: string, note: string): void {
+  try {
+    const path = sessionNotePath(sessionId)
+    if (!note.trim()) { rmSync(path, { force: true }); return }
+    mkdirSync(sessionDir(sessionId), { recursive: true, mode: 0o700 })
+    writeFileSync(path, `${note}\n`, { encoding: 'utf8', mode: 0o600 })
+  } catch (e) {
+    console.error('[session-settings] could not record the launch note:', e)
+  }
+}
 
 /** Drop the keys that carry nothing, so the file stays readable and a merge stays minimal.
  *

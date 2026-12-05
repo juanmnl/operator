@@ -1,7 +1,8 @@
-import { useEffect, useState, useCallback, useMemo, useRef, useReducer } from 'react'
+import { useEffect, useState, useCallback, useMemo, useRef, useReducer, useSyncExternalStore } from 'react'
 import { AgentSession, SavedSession, Project, ProjectPatch, Role, ProjectTask, SessionConfig, TaskDiffStat, DispatchRecord, ArtifactReport, EffortLevel, GoneCheckout, OwedSubmission } from '../../shared/types'
 import { resolveProject } from '../lib/resolve-project'
-import { orchestrationNote, modelFamilyLabel, migrateLegacyCoordinator, migrateStockCharters, presetFor, rolePresets, isCoordinator, reorderRoles } from '../lib/roster'
+import { LaneInstructionsDialog } from '../components/session/LaneInstructionsDialog'
+import { orchestrationNote, modelFamilyLabel, migrateLegacyCoordinator, migrateStockCharters, presetFor, rolePresets, isCoordinator, reorderRoles, laneFromTeam } from '../lib/roster'
 import { launchWorkspace, suspendedToResume } from '../lib/lane-workspace'
 import { emptyDeliveryState, evaluateDelivery, resetChainFor, laneKey, chatterPausedFrom, CHATTER_KEY, DELIVER_MAX_CHARS, type DeliveryState } from '../lib/agent-delivery'
 import {
@@ -21,6 +22,7 @@ import { pruneSavedSessions } from '../lib/session-prune'
 import { pruneSeededIdleLanes } from '../lib/prune-seeded-lanes'
 import { IDLE, installPressed, installProgressed, installFailed, type InstallState } from '../lib/update-install'
 import { sessionLabel } from '../lib/session-label'
+import type { MemoryLaneInfo } from '../lib/lane-memory-view'
 import { loadSessionAccents, saveSessionAccent } from '../lib/session-accents'
 import { AccentPicker } from '../components/AccentPicker'
 import { CardMenu, CONFIRM_MS, type CardMenuItem } from '../components/CardMenu'
@@ -31,6 +33,7 @@ import { typedWithin, lastKeystrokeAt, hasUnsentInput, clearUnsentInput, onDraft
 import { planSuspends, suspendPlanned, suspendDecision, withCap, SUSPEND_STEP_CAP_MS, type IdleThreshold, quietFor, runSuspend, needsPortCheck, needsConversationCheck, servesDevServer, heldDeliveriesFor, laneReady, LaneWaker, LaneGate, GATE_WAIT_CAP_MS, closeUnderGate, rowAfterClose, typeHeldKeys, HeldKeys, spawnStampsFromList, isPlaceholderId, placeholderTab, failedResume, tookTurnSince, backToSuspended, offeredForResume, suspendedRowsToRestore, wakesOnFocus, type SuspendCandidate } from '../lib/idle-suspend'
 import { SuspendedOverlay } from '../components/terminal/SuspendedOverlay'
 import { DraftHoldNotice } from '../components/terminal/DraftHoldNotice'
+import { ReportsWaitingNotice } from '../components/terminal/ReportsWaitingNotice'
 import { getIdleSuspendMinutes } from '../lib/tuning'
 import { reducePressure, NORMAL_BANNER, bannerVisible, autoSuspendAllowed, bannerCopy, PRESSURE_RECHECK_MS } from '../lib/memory-pressure'
 import { MemoryBanner, MEMORY_BANNER_H } from '../components/MemoryBanner'
@@ -40,6 +43,7 @@ import { endedByBackend } from '../lib/terminal-liveness'
 import { joinReattach } from '../lib/session-reattach'
 import { sidebarSessions, type SidebarEntry } from '../lib/sidebar-sessions'
 import { fingerprint } from '../lib/fingerprint'
+import { mergeSessionUpdate, mergeSnapshot } from '../lib/session-merge'
 import { laneBusName, projectSlug } from '../lib/bus-name'
 import { useRefocusOnActivate, type ActivationView } from '../lib/use-refocus-on-activate'
 import { checkoutGoneDetail, checkoutGoneLabel, newlyGone } from '../lib/checkout-gone'
@@ -54,7 +58,7 @@ import { getTerminal } from '../lib/terminal-registry'
 import { ShellSheet } from '../components/terminal/ShellSheet'
 import { SessionActivityView } from '../components/session/SessionActivityView'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
-import { announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, staleSummary } from '../lib/comms'
+import { announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
 import { dispatchedTasks } from '../lib/plan-dispatches'
 import { SessionToolbar } from '../components/session/SessionToolbar'
 import { FooterReading } from '../components/session/FooterReading'
@@ -67,6 +71,8 @@ import { TOOLBAR_BAND_H } from '../lib/chrome'
 import { LAYOUT_MOVE_MS, LAYOUT_SETTLE_SLACK_MS, moveFor, pinWidth, useReducedMotion, type LayoutMove } from '../lib/layout-motion'
 import { ProjectView } from '../components/session/ProjectView'
 import { AppPreviewPanel } from '../components/session/AppPreviewPanel'
+import { DesignCanvas } from '../components/session/DesignCanvas'
+import { coerceTeam, getTeam, setTeam, subscribeTeam } from '../lib/team'
 import { DiffPanel } from '../components/session/DiffPanel'
 import { AgentsHubView } from '../components/agents/AgentsHubView'
 import { PrefsView } from '../components/prefs/PrefsView'
@@ -294,7 +300,7 @@ export function DashboardView() {
   })
   // Which tab of Project Home is showing. Independent of scope, so leaving and returning
   // to a project puts you back on the tab you were reading.
-  const [projectTab, setProjectTab] = useState<'board' | 'team' | 'moodboard'>('board')
+  const [projectTab, setProjectTab] = useState<'board' | 'team' | 'memory' | 'moodboard'>('board')
   // Gallery sub-view: the project grid, or the cross-project ActivityDashboard behind the
   // rollup chip. That read is legitimate HERE (launcher level) and nowhere inside a project.
   const [galleryTab, setGalleryTab] = useState<GalleryTab>('projects')
@@ -343,8 +349,9 @@ export function DashboardView() {
   const [toasts, setToasts] = useState<ToastMessage[]>([])
   // Sidebar hide/show — persisted so it survives restarts. The collapse itself is the rail's
   // width transition; the content card follows it (see `layoutMove` below).
+  // Compact is the default: only a stored '0' (the user expanded it) opens the wide rail at launch.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
-    try { return localStorage.getItem('operator.sidebarCollapsed') === '1' } catch { return false }
+    try { return localStorage.getItem('operator.sidebarCollapsed') !== '0' } catch { return true }
   })
   // Reading panel (ConversationPanel) + Canvas surface — now PER SESSION (each
   // session keeps its own open-state and tab). Keyed by session id, persisted.
@@ -361,7 +368,7 @@ export function DashboardView() {
   const panelTab: PanelTab = activeLayout?.panelTab ?? DEFAULT_LAYOUT.panelTab
   // (Roster + Moodboard are PROJECT-level now — they live in the ProjectView opened from the
   // project title, not per-session here.)
-  const panelTabs: PanelTab[] = ['plan', 'diff', 'preview']
+  const panelTabs: PanelTab[] = ['plan', 'diff', 'design', 'preview']
   const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'plan'
   const previewInPanel = panelOpen && effPanelTab === 'preview'
   const patchLayout = useCallback((patch: LayoutPatch) => {
@@ -401,7 +408,7 @@ export function DashboardView() {
   ), [winW])
   const placeFor = useCallback((railCollapsed: boolean) => placePanel({
     wantW: panelW, rowW: rowWFor(railCollapsed), gap: ROW_GAP,
-    minPanelW: effPanelTab === 'preview' ? PREVIEW_PANEL_MIN_W : PANEL_MIN_W, minConsoleW,
+    minPanelW: effPanelTab === 'preview' || effPanelTab === 'design' ? PREVIEW_PANEL_MIN_W : PANEL_MIN_W, minConsoleW,
   }), [panelW, rowWFor, effPanelTab, minConsoleW])
   /** The content card's width for a rail state and a panel state. An overlaid panel takes none. */
   const cardWFor = useCallback((railCollapsed: boolean, open: boolean) => {
@@ -647,7 +654,9 @@ export function DashboardView() {
   }, [])
 
   useEffect(() => {
-    window.operator.getSessions().then(setSessions)
+    // Updates carry only what changed (lib/session-merge), so the full list goes under any that
+    // arrived first.
+    window.operator.getSessions().then((snapshot) => setSessions((received) => mergeSnapshot(snapshot, received)))
 
     // Push-only: the transcript tailer (transcript.rs) emits `session:update`
     // whenever anything actually changes — transcript lines AND pty-activity phase
@@ -663,7 +672,7 @@ export function DashboardView() {
     // and that CR arriving against an already-committed paste is what split long dispatches in
     // half. Reading it off an event we already receive costs nothing and adds no polling.
     const unsubSession = window.operator.onSessionUpdate((next) => {
-      setSessions(next)
+      setSessions((prev) => mergeSessionUpdate(prev, next))
       for (const s of next) {
         if (!s.terminalId) continue
         // A tracked session means a transcript is being tailed, which is what makes waiting for a
@@ -1128,7 +1137,7 @@ export function DashboardView() {
       // `clearSeededRoleFields` exists to undo. Absent means inherit, so the cascade resolves it
       // to the same place while leaving a global default able to reach it.
       const preset = rolePresets().find((role) => isCoordinator(role.id))!
-      const operator: Role[] = [{ id: preset.id, name: preset.name, accent: preset.accent, prompt: preset.prompt }]
+      const operator: Role[] = [{ id: preset.id, name: preset.name, accent: preset.accent }]
       return [...prev, { id: r.id, path: r.path, name: r.name, createdAt: now, lastActiveAt: now, defaults: opts?.defaults, roster: operator }]
     })
   }, [])
@@ -2421,7 +2430,7 @@ export function DashboardView() {
         dispatchRef.current.updateProject(project.id, (cur) => ({
           roster: (cur.roster ?? []).some((r) => r.id === route.role.id)
             ? (cur.roster ?? [])
-            : [...(cur.roster ?? []), route.role],
+            : [...(cur.roster ?? []), laneFromTeam(route.role)],
         }))
       }
       if (route.kind === 'send') {
@@ -2955,6 +2964,17 @@ export function DashboardView() {
   const oneAltitudeDoneRef = useRef(oneAltitudeMigrationDone())
   /** Set when pins are computed and not yet durable. The persist effect stamps and clears it —
    *  see the ORDERING note below. */
+  // THE APP'S TEAM (lib/team). Subscribed here so an edit on the Team page re-renders everything
+  // that reads `rolePresets()` below this component. First paint uses the copy in localStorage;
+  // the file in ~/.operator is the durable one and replaces it when it arrives.
+  useSyncExternalStore(subscribeTeam, getTeam)
+  useEffect(() => {
+    void window.operator.loadTeam?.()?.then((raw) => {
+      if (raw && Object.keys(raw).length) setTeam(coerceTeam(raw), { persist: false })
+      // A team made before the file existed lives only in localStorage: write it down.
+      else if (getTeam().custom.length || Object.keys(getTeam().roles).length) window.operator.saveTeam?.(getTeam())
+    }).catch(() => { /* the localStorage copy stays in use */ })
+  }, [])
   const oneAltitudePendingRef = useRef(false)
   useEffect(() => {
     if (!savedHydrated || oneAltitudeDoneRef.current) return
@@ -3762,7 +3782,7 @@ export function DashboardView() {
         if (preset) {
           role = preset
           updateProject(project.id, (cur) => ({
-            roster: (cur.roster ?? []).some((r) => r.id === preset.id) ? (cur.roster ?? []) : [...(cur.roster ?? []), preset],
+            roster: (cur.roster ?? []).some((r) => r.id === preset.id) ? (cur.roster ?? []) : [...(cur.roster ?? []), laneFromTeam(preset)],
           }))
         } else {
           for (const t of tasks) assignProjectTask(project.id, t.id, undefined)
@@ -4641,6 +4661,27 @@ export function DashboardView() {
       : 'not running')
     pushToast({ text: `${name} keeps running`, detail: `Not suspended: ${why}.` })
   }
+  /** The running lanes for the Tuning page's Memory section: a name, and the idle rules' own reason
+   *  each is still running at the configured threshold. Read from refs at each call. */
+  const memoryLanes = (): MemoryLaneInfo[] => {
+    const now = Date.now()
+    const minutes = getIdleSuspendMinutes()
+    return terminalsRef.current.filter((t) => !t.ended && !t.idleSuspendedAt).map((tab) => {
+      const session = sessionsRef.current.find((x) => x.terminalId === tab.id && x.status !== 'ended')
+      const project = projectsRef.current.find((p) => p.id === tab.projectId)
+      const d = suspendDecision(suspendFreshRef.current.suspendCandidate(tab, now, false), now, minutes * 60_000)
+      const eligible = d.suspend || ('checkPorts' in d && d.checkPorts) || ('checkConversation' in d && d.checkConversation)
+      return {
+        terminalId: tab.id,
+        name: session ? sessionLabel({ session, role: roleOfRef.current(session), customName: customNamesRef.current[session.id], fallback: tab.roleId ?? 'Session' }) : tab.roleId ?? 'Session',
+        project: project?.name ?? '',
+        kept: eligible ? 'idle long enough; it is suspended on the next pass unless it serves a dev server' : d.why,
+        canSuspend: canSuspendByHand(tab),
+      }
+    })
+  }
+  const memoryLanesRef = useRef(memoryLanes)
+  memoryLanesRef.current = memoryLanes
   const suspendByHandRef = useRef(suspendByHand)
   suspendByHandRef.current = suspendByHand
   const canSuspendByHandRef = useRef(canSuspendByHand)
@@ -4824,6 +4865,9 @@ export function DashboardView() {
           unsentInput,
           heldDeliveries,
           focused: tab.id === activeTerminalIdRef.current,
+          released: isReleased(tab, pendingReleasesRef.current),
+          backgroundTasks: session?.backgroundTasks,
+          activeSubagents: session?.activeSubagents,
         }
       })
       const plan = planLaneCloses(lanes, Date.now(), policy)
@@ -5025,6 +5069,7 @@ export function DashboardView() {
   /** One lane's actions menu, open at `top`/`left` (lifecycle audit B1): from the toolbar's ⋯, or a
    *  right-click on the lane's orb or row at either rail width. */
   const [laneActions, setLaneActions] = useState<{ sessionId: string; top: number; left: number } | null>(null)
+  const [laneInstructionsFor, setLaneInstructionsFor] = useState<{ name: string; claudeSessionId?: string; cwd: string } | null>(null)
   // The rail tile's context menu. Held HERE, not in ProjectRail, for the same reason the accent
   // picker is: the rail's tile column clips its overflow at 44px.
   const [railMenu, setRailMenu] = useState<{ projectId: string; top: number; left: number } | null>(null)
@@ -5441,6 +5486,8 @@ export function DashboardView() {
   // (dev/results/lane-signal-back-research-2026-10-02.md, D1-D3). It now also runs when a new
   // report arrives and every ANNOUNCE_TICK_MS.
   const announceInFlightRef = useRef<Set<string>>(new Set())
+  // Unconfirmed writes per coordinator and line (`announceUnconfirmed`).
+  const announceUnconfirmedRef = useRef<Map<string, number>>(new Map())
   // The last line written to the announce log per tab, so an unchanged state is logged once.
   const announceLoggedRef = useRef<Record<string, string>>({})
   const noteAnnounce = useCallback((tab: TerminalTab, what: string) => {
@@ -5473,7 +5520,14 @@ export function DashboardView() {
     if (stale.length) {
       const line = staleSummary(stale)
       if (!(await submitQueue.submit(tab.id, line, { onlyIf: stillIdle, reports: stale.map((r) => r.id) }))) return `stale=${stale.length} outcome=summary not written (draft or turn), left undelivered`
-      if (submitQueue.pending(tab.id)?.text === line) return `stale=${stale.length} outcome=summary unconfirmed, left undelivered`
+      if (submitQueue.pending(tab.id)?.text === line) {
+        // Left for the next pass, up to the limit; then marked delivered with the rest (`ANNOUNCE_MAX_UNCONFIRMED`).
+        if (!announceUnconfirmed(announceUnconfirmedRef.current, tab.id, line)) return `stale=${stale.length} outcome=summary unconfirmed, left undelivered`
+        for (const report of stale) await window.operator.artifactMarkDelivered?.(report.id)
+        refreshReports()
+        return `stale=${stale.length} outcome=summary unconfirmed x${ANNOUNCE_MAX_UNCONFIRMED}, marked delivered`
+      }
+      announceConfirmed(announceUnconfirmedRef.current, tab.id, line)
       for (const report of stale) await window.operator.artifactMarkDelivered?.(report.id)
       summarised = ` summarised=${stale.map((r) => `#${r.id}`).join(',')}`
       refreshReports()
@@ -5513,7 +5567,17 @@ export function DashboardView() {
       // guard exists to prevent.
       const line = announcement(report)
       if (!(await submitQueue.submit(tab.id, line, { onlyIf: stillIdle, reports: [report.id] }))) { stop = ` stopped=#${report.id} not written (draft or turn), left undelivered`; break }
-      if (submitQueue.pending(tab.id)?.text === line) { stop = ` stopped=#${report.id} unconfirmed, left undelivered`; break }
+      if (submitQueue.pending(tab.id)?.text === line) {
+        // Written and not seen in the transcript. The next pass writes it once more; after that
+        // it is marked delivered, so a lane whose transcript cannot be read is not typed the same
+        // line on every pass (`ANNOUNCE_MAX_UNCONFIRMED`). The batch stops either way: the lane's
+        // state is unknown.
+        if (!announceUnconfirmed(announceUnconfirmedRef.current, tab.id, line)) { stop = ` stopped=#${report.id} unconfirmed, left undelivered`; break }
+        await window.operator.artifactMarkDelivered?.(report.id)
+        stop = ` stopped=#${report.id} unconfirmed x${ANNOUNCE_MAX_UNCONFIRMED}, marked delivered`
+        break
+      }
+      announceConfirmed(announceUnconfirmedRef.current, tab.id, line)
       await window.operator.artifactMarkDelivered?.(report.id)
       announced.push(`#${report.id}`)
     }
@@ -6466,6 +6530,7 @@ export function DashboardView() {
         run: () => selectMainView(v),
       })
       view('terminal', 'Show Console')
+      view('design', 'Show Design', 'screens and flows')
       view('preview', 'Show Preview')
       actions.push(
         { id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel (Plan / Diff / Preview)', run: togglePanel },
@@ -6691,6 +6756,7 @@ export function DashboardView() {
       restart: () => { if (live) void handleRestartLane(live.id) },
       suspend: () => { if (live) void suspendByHandRef.current(live.id, laneActionsName) },
       colour: () => setAccentPicker({ sessionId: s.id, top: laneActions.top, left: laneActions.left }),
+      instructions: () => setLaneInstructionsFor({ name: laneActionsName, claudeSessionId: (tab ? claudeIdOf(tab.id) ?? savedSessionsRef.current.find((x) => x.key === tab.key)?.claudeSessionId : undefined) ?? tab?.resumeSessionId, cwd: tab?.cwd ?? s.workingDirectory }),
     }
     return laneActionItems({
       active: s.id === activeSessionId,
@@ -6737,6 +6803,21 @@ export function DashboardView() {
   // An overlaid panel covers the right of the Console, including a main-view Preview's stage, so
   // the stage's native inspect view (which paints above everything) hides while it is open.
   const panelOverlaid = contentMode === 'localTerminal' && panelOpen && panelPlace.mode === 'overlay'
+  // The Design board, for the main view or the side panel (one copy per session, `applyLayout`).
+  const renderDesign = (session: AgentSession) => {
+    const proj = session.projectId ? projects.find((p) => p.id === session.projectId) : undefined
+    const reserved = session.terminalId ? reservedDevPorts[session.terminalId] : undefined
+    const termId = session.terminalId
+    return (
+      <DesignCanvas
+        board={proj?.design}
+        laneOrigin={reserved ? `http://localhost:${reserved}` : null}
+        onChange={(next) => { if (proj) updateProject(proj.id, { design: next }) }}
+        onSendNote={termId ? (text) => { void submitQueue.submit(termId, text) } : undefined}
+        onOpenInPreview={() => selectMainView('preview')}
+      />
+    )
+  }
   const renderPreview = (session: AgentSession) => {
     // The reserved port is only the starting hint — AppPreviewPanel asks the
     // backend which ports this session is ACTUALLY serving on and picks (or
@@ -6831,6 +6912,7 @@ export function DashboardView() {
           onClose={() => setRailMenu(null)}
         />
       )}
+      {laneInstructionsFor && <LaneInstructionsDialog {...laneInstructionsFor} onClose={() => setLaneInstructionsFor(null)} />}
       {laneActions && laneActionsTarget && (
         <CardMenu
           at={{ top: laneActions.top, left: laneActions.left }}
@@ -7010,6 +7092,8 @@ export function DashboardView() {
             <TuningView
               projects={projects}
               saved={savedSessions}
+              memoryLanes={() => memoryLanesRef.current()}
+              onSuspendLane={(id, name) => { void suspendByHandRef.current(id, name) }}
               // The whole point of the card and of every Roster button: land on the team tab of
               // the project whose lane is being argued about. The role is not preselected —
               // nothing in `ProjectView` takes a role to focus, and inventing that plumbing for
@@ -7288,6 +7372,13 @@ export function DashboardView() {
                 )}
                 {/* Messages waiting on what the person typed (lib/submit-queue). */}
                 {!t.ended && !isPlaceholderId(t.id) && <DraftHoldNotice terminalId={t.id} />}
+                {/* Reports waiting for this coordinator, and why. `reports` is polled every 4 s, which re-renders this. */}
+                {!t.ended && !isPlaceholderId(t.id) && (
+                  <ReportsWaitingNotice
+                    terminalId={t.id}
+                    note={reportsWaitingNote(waitingReportsFor(t, reports), announceSkip(t, sessions, announceInFlightRef.current, hasUnsentInput), Date.now())}
+                  />
+                )}
                 {t.idleSuspendedAt ? (
                   <SuspendedOverlay
                     active={t.id === activeTerminalId && mainView === 'terminal'}
@@ -7332,6 +7423,7 @@ export function DashboardView() {
               // the page's own corners off.
               <div style={{ position: 'absolute', inset: 0, borderRadius: 'var(--radius-lg) var(--radius-lg) 0 0', overflow: 'hidden', background: 'var(--bg-terminal)', display: 'flex', flexDirection: 'column' }}>
                 {mainView === 'preview' && renderPreview(activeSession)}
+                {mainView === 'design' && renderDesign(activeSession)}
               </div>
             )}
             </div>
@@ -7504,6 +7596,7 @@ export function DashboardView() {
             // Not `previewInPanel`, which turns false the moment the panel is told to close: the
             // Preview has to stay in the panel while it slides out, or the panel leaves blank.
             preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession) : undefined}
+            design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
             dispatched={activeSession?.projectId && isCoordinator(activeSession.roleId ?? '')
               ? dispatchedTasks(projects, activeSession.projectId, reports)
               : undefined}

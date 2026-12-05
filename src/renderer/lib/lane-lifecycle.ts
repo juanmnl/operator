@@ -58,6 +58,13 @@ export interface LaneSnapshot {
   heldDeliveries?: number
   /** The lane the user is looking at right now. Never yanked out from under them. */
   focused?: boolean
+  /** It called `worktree_done`. Idle suspension never takes a released lane (lib/idle-suspend), so
+   *  this file closes it while it is live and between turns. See `laneCloseDecision`. */
+  released?: boolean
+  /** Background commands and agents, and subagents, still running in its CLI. Ending the CLI ends
+   *  them. Read only for a released lane, the one kind closed while live and between turns. */
+  backgroundTasks?: number
+  activeSubagents?: number
 }
 
 export interface LaneClosePolicy {
@@ -112,7 +119,17 @@ export function laneCloseDecision(lane: LaneSnapshot, nowMs: number, policy: Lan
   if (!lane.phase) return { close: false, why: 'no tracked session yet' }
   if (BUSY.has(lane.phase)) return { close: false, why: `still ${lane.phase}` }
   if (lane.phase === 'asking') return { close: false, why: 'asking you a question' }
-  if (lane.phase === 'waiting') return { close: false, why: 'waiting on you' }
+  // A RELEASED LANE CLOSES FROM `waiting`. The tailer reports a finished turn as `waiting` and never
+  // as `idle`, so this guard holds every live lane, and a live lane normally leaves through idle
+  // suspension first and closes here once suspended. Idle suspension refuses a released lane, which
+  // left it with no automatic close at all: one stayed up for eight days (measured 2026-12-04). It
+  // has said its worktree is finished, and a permission prompt reads `running`, not `waiting`, so
+  // closing it between turns interrupts nothing. What its CLI still runs is checked instead.
+  if (lane.phase === 'waiting' && !lane.released) return { close: false, why: 'waiting on you' }
+  if (lane.released) {
+    if ((lane.backgroundTasks ?? 0) > 0) return { close: false, why: 'it has background tasks running' }
+    if ((lane.activeSubagents ?? 0) > 0) return { close: false, why: 'it has subagents running' }
+  }
 
   const idleFor = ageOf(lane.lastActivityAt, nowMs)
   const reportedFor = ageOf(lane.reportedDoneAt, nowMs)

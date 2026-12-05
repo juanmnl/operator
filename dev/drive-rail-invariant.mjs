@@ -669,14 +669,13 @@ for (const [theme, short] of THEMES) {
   // agreed with the edge for the wrong reason — its own padding was a bare 8 literal. Moving the
   // inset to 12 stranded it 4px out, and this assertion passed anyway. An item is on the edge or
   // it is measured; there is no third state.
-  console.log('\nL · ONE LEFT EDGE — expanded: header text, path, orb, and the + of "Start an agent"')
+  console.log('\nL · ONE LEFT EDGE — expanded: header text, orb, and the + of "Start an agent"')
   {
     const rr = await railRect(p)
     const clip = { x: rr.left, y: rr.top, width: rr.width, height: rr.height }
     const edges = []
     for (const [name, sel] of [
       ['header text', '[data-rail-project-header]'],
-      ['path', '[data-rail-path]'],
       ['orb', '[data-rail-orb]'],
       ['+ Start an agent', '[data-rail-add-lane] svg'],
     ]) {

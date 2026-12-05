@@ -51,10 +51,10 @@ export function TaskDiffCard({ task, laneLive }: { task: ProjectTask; laneLive: 
   return (
     <div style={{ marginTop: 6, border: '1px solid var(--border)', borderRadius: 'var(--radius-md)', overflow: 'hidden', background: 'var(--bg-terminal)' }}>
       {!loaded && (
-        <div style={{ padding: '10px 12px', fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--fg-muted)' }}>Resolving diff…</div>
+        <div style={{ padding: '10px 12px', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg-muted)' }}>Resolving diff…</div>
       )}
       {loaded && !diff && (
-        <div style={{ padding: '10px 12px', fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--fg-muted)' }}>
+        <div style={{ padding: '10px 12px', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg-muted)' }}>
           No diff to show — no changes, or the worktree and branch are gone.
         </div>
       )}
@@ -66,12 +66,12 @@ export function TaskDiffCard({ task, laneLive }: { task: ProjectTask; laneLive: 
       {(canMerge || notice) && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', borderTop: '1px solid var(--border)' }}>
           {notice ? (
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--fg)' }}>{notice}</span>
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg)' }}>{notice}</span>
           ) : busy ? (
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--fg-muted)' }}>Working…</span>
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg-muted)' }}>Working…</span>
           ) : confirm ? (
             <>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--fg)' }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg)' }}>
                 {confirm === 'merge' ? `Merge ${task.worktreeBranch} into ${task.worktreeBase}?` : `Delete branch ${task.worktreeBranch}?`}
               </span>
               <button onClick={confirm === 'merge' ? runMerge : runDiscard} style={{ ...btn, marginLeft: 'auto', color: 'var(--accent)' }}>Confirm</button>

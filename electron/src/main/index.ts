@@ -32,6 +32,8 @@ import { loadSessions } from './store'
 import { aggregateState, buildDots, frameImage, startTrayAnimation, type TrayPhase } from './tray-anim'
 import { ClaudeVersionWatcher } from './claude-version'
 import { MemoryPressureWatcher, fakePressureFile, pressureSource } from './memory-pressure'
+import { UpdateCounter, resourceLine, startResourceLog } from './resource-log'
+import { memorySnapshot, readMemTable } from './lane-memory'
 import { LastRunRecorder, lastRunFile } from './last-run'
 
 // Bundled to CJS (node-pty is a native CJS addon and a sandboxed preload has no ESM loader),
@@ -54,6 +56,8 @@ let sweepTimer: ReturnType<typeof setInterval> | null = null
 let checkouts: CheckoutWatcher | null = null
 let claudeVersion: ClaudeVersionWatcher | null = null
 let memory: MemoryPressureWatcher | null = null
+const sessionUpdates = new UpdateCounter()
+let stopResourceLog: (() => void) | null = null
 /** last-run.json: this run's live lanes, and whether it ended through teardown (last-run.ts). */
 let lastRun: LastRunRecorder | null = null
 let lastRunTimer: ReturnType<typeof setInterval> | null = null
@@ -234,6 +238,7 @@ function teardown(): Promise<void> {
     // the same write and it is awaited here, so an install or a logout that ends the app during
     // `killAll` is still read as a quit, not a crash (last-run.ts). A crash never gets here.
     if (lastRunTimer) { clearInterval(lastRunTimer); lastRunTimer = null }
+    stopResourceLog?.(); stopResourceLog = null
     try {
       await Promise.race([lastRun?.freeze() ?? Promise.resolve(), new Promise<void>((r) => setTimeout(r, LAST_RUN_FREEZE_WAIT_MS))])
     } catch (e) {
@@ -401,13 +406,31 @@ function boot(): void {
   })
   transcript.on('sessions', (sessions: AgentSession[]) => {
     const w = win()
-    if (w) broadcast(w, 'onSessionUpdate', sessions)
+    if (w) { broadcast(w, 'onSessionUpdate', sessions); sessionUpdates.add(sessions) }
     refreshTray()
   })
+
+  // One line every five minutes with what Operator and its lanes are using (resource-log.ts).
+  stopResourceLog = startResourceLog(async () => resourceLine({
+    at: new Date().toISOString(),
+    version: app.getVersion(),
+    uptimeSec: process.uptime(),
+    // `percentCPUUsage` is the average since the previous call, so it covers the whole interval.
+    procs: app.getAppMetrics().map((m) => ({ type: m.type, cpuPercent: m.cpu.percentCPUUsage, memoryKb: m.memory.workingSetSize })),
+    snapshot: await readMemTable()
+      .then((rows) => memorySnapshot(rows, terminals!.list().filter((t) => t.alive).map((t) => ({ id: t.id, pid: t.pid })), process.pid))
+      .catch(() => null),
+    updates: sessionUpdates.take(),
+    tracks: transcript!.trackCounts(),
+    pressure: memory?.current() ? String(memory.current()!.level) : null,
+  }))
 
   transcript.start({
     isAlive: (id) => terminals!.isAlive(id),
     isActive: (id) => terminals!.activeWithin(id, 1500),
+    // The tailer polls once a second and Claude Code writes the prompt's record at submit, so the
+    // record is normally read within a second or two of the Return.
+    submittedRecently: (id) => terminals!.submittedWithin(id, 5000),
   })
 
   const quit = new QuitGuard(

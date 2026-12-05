@@ -84,7 +84,7 @@ export function SessionActivityView({ session }: Props) {
           ? <span className="op-flag">live</span>
           : <span className="op-flag" style={{ color: 'var(--muted)' }}>{session.phase}</span>}
         <span style={{
-          fontSize: 7,
+          fontSize: 9,
           color: 'var(--fg-muted)',
           
           transform: showDetails ? 'rotate(180deg)' : 'none',
@@ -145,7 +145,7 @@ export function SessionActivityView({ session }: Props) {
         <div style={{
           display: 'flex', alignItems: 'center', gap: '1.1rem', flexShrink: 0,
           padding: '6px 14px', borderTop: '1px solid var(--border)',
-          fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--fg-muted)',
+          fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg-muted)',
         }}>
           <span><b style={{ color: 'var(--fg)', fontWeight: 700 }}>{toolCount}</b> tool{toolCount === 1 ? '' : 's'}</span>
           {delegations > 0 && <span><b style={{ color: 'var(--fg)', fontWeight: 700 }}>{delegations}</b> subagent{delegations === 1 ? '' : 's'}</span>}
@@ -217,7 +217,7 @@ function TimelineRow({ entry }: { entry: TimedEntry }) {
       {entry.status === 'pending'
         ? <span className="op-dur">queued</span>
         : <DurationTag entry={entry} />}
-      {entry.status === 'denied' && <span style={{ flexShrink: 0, fontSize: 9.5, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--del-fg, var(--red))' }}>denied</span>}
+      {entry.status === 'denied' && <span style={{ flexShrink: 0, fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--del-fg, var(--red))' }}>denied</span>}
     </div>
   )
 }

@@ -31,7 +31,7 @@ export function MemoryBanner({ level, copy, busy, onSuspend, onDismiss }: {
         padding: '0 8px 0 12px',
         background: `color-mix(in srgb, ${hue} 7%, var(--bg-terminal))`,
         borderTop: '1px solid var(--border)',
-        fontFamily: 'var(--font-body)', fontSize: 11.5, color: 'var(--fg)',
+        fontFamily: 'var(--font-body)', fontSize: 12, color: 'var(--fg)',
       }}
     >
       <span aria-hidden style={{
@@ -55,7 +55,7 @@ export function MemoryBanner({ level, copy, busy, onSuspend, onDismiss }: {
             background: hover && !busy ? 'var(--overlay-medium)' : 'var(--btn-bg)',
             border: '1px solid var(--border)', outline: 'none',
             cursor: busy ? 'default' : 'pointer',
-            fontFamily: 'inherit', fontSize: 11.5, color: busy ? 'var(--fg-muted)' : 'var(--fg)',
+            fontFamily: 'inherit', fontSize: 12, color: busy ? 'var(--fg-muted)' : 'var(--fg)',
             whiteSpace: 'nowrap',
           }}
         >

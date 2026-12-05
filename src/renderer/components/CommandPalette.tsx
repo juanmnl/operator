@@ -92,7 +92,7 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
       }}
     >
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 12.5, color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <div style={{ fontSize: 13, color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {a.label}
         </div>
         {a.detail && (
@@ -174,7 +174,7 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
               <Fragment key={a.id}>
                 {header && (
                   <div style={{
-                    padding: '10px 20px 4px', fontFamily: 'var(--font-mono)', fontSize: 9.5,
+                    padding: '10px 20px 4px', fontFamily: 'var(--font-mono)', fontSize: 10,
                     textTransform: 'uppercase', letterSpacing: '0.2em', color: 'var(--fg-muted)', 
                   }}>
                     {header}
@@ -205,7 +205,7 @@ function Legend({ k, label }: { k: string; label: string }) {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
       <kbd style={{
-        fontFamily: "'SF Mono', Menlo, monospace", fontSize: 9.5, color: 'var(--fg)',
+        fontFamily: "'SF Mono', Menlo, monospace", fontSize: 10, color: 'var(--fg)',
         padding: '1px 5px', borderRadius: 4, border: '1px solid var(--border)', background: 'var(--bg-surface)',
       }}>{k}</kbd>
       {label}

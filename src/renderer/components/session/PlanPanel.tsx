@@ -71,7 +71,7 @@ export function PlanPanel({ session, dispatched, userTodos, onAdd, onRemove }: {
               DISPATCHED
             </div>
             {dispatched.length === 0 ? (
-              <div style={{ fontSize: 11.5, color: 'var(--fg-muted)', padding: '2px 2px', lineHeight: 1.5 }}>
+              <div style={{ fontSize: 12, color: 'var(--fg-muted)', padding: '2px 2px', lineHeight: 1.5 }}>
                 Tasks you hand to lanes appear here with their status.
               </div>
             ) : (
@@ -96,21 +96,21 @@ export function PlanPanel({ session, dispatched, userTodos, onAdd, onRemove }: {
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add() } }}
             placeholder="Add a task, press ↵"
             style={{
-              fontFamily: 'inherit', fontSize: 12.5, width: '100%', boxSizing: 'border-box', marginBottom: 8,
+              fontFamily: 'inherit', fontSize: 13, width: '100%', boxSizing: 'border-box', marginBottom: 8,
               background: 'var(--overlay-subtle)', color: 'var(--fg)', outline: 'none',
               border: '1px solid var(--border)', borderRadius: 6, padding: '6px 9px',
             }}
           />
 
           {userTodos.length === 0 ? (
-            <div style={{ fontSize: 11.5, color: 'var(--fg-muted)', padding: '2px 2px', lineHeight: 1.5 }}>
+            <div style={{ fontSize: 12, color: 'var(--fg-muted)', padding: '2px 2px', lineHeight: 1.5 }}>
               List what you want done — then “Send to agent” hands them to the session.
             </div>
           ) : (
             userTodos.map((t, i) => (
               <div key={`u${i}`} style={{ display: 'flex', gap: 9, alignItems: 'flex-start', padding: '5px 2px', lineHeight: 1.45 }}>
                 <span style={{ flexShrink: 0, marginTop: 1, width: 14, textAlign: 'center', fontSize: 12, color: 'var(--fg-muted)' }}>◦</span>
-                <span style={{ fontSize: 12.5, flex: 1, color: 'var(--fg)' }}>{t}</span>
+                <span style={{ fontSize: 13, flex: 1, color: 'var(--fg)' }}>{t}</span>
                 <button
                   onClick={() => onRemove(i)}
                   title="Remove"
@@ -139,7 +139,7 @@ function TodoRow({ todo }: { todo: TodoItem }) {
         {done ? '✓' : active ? '▸' : '○'}
       </span>
       <span style={{
-        fontSize: 12.5, flex: 1,
+        fontSize: 13, flex: 1,
         color: done ? 'var(--fg-muted)' : 'var(--fg)',
         
         textDecoration: done ? 'line-through' : 'none',
@@ -170,7 +170,7 @@ function DispatchedRow({ row }: { row: DispatchedTaskRow }) {
       <span aria-label={row.status} style={{ flexShrink: 0, width: 14, textAlign: 'center', fontSize: 12, color }}>{glyph}</span>
       <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg-muted)' }}>{row.lane}</span>
       <span style={{
-        fontSize: 12.5, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        fontSize: 13, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         color: finished ? 'var(--fg-muted)' : 'var(--fg)',
       }}>
         {row.text}

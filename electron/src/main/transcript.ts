@@ -241,6 +241,27 @@ const BACKGROUND_RESULT = /^(?:Command running in background with ID:|Async agen
 
 /** The tool_use ids a `<task-notification>` closes. One per notification; a record can carry
  *  several. The status (completed, failed, killed, stopped) does not matter: any of them ends it. */
+/** The task id in a result that put work in the background: `… with ID: <id>`, `… (ID: <id>)` or
+ *  `agentId: <id>`. A `<task-notification>` always names this id, and `TaskStop` takes it. */
+export function backgroundTaskId(result: string): string | null {
+  return /(?:\bID: |\bagentId: )([A-Za-z0-9_-]+)/.exec(result)?.[1] ?? null
+}
+
+/** The task ids a `<task-notification>` closes. Needed beside `notifiedToolUseIds` because an
+ *  agent's notification can omit `<tool-use-id>`: measured 2026-12-04, two finished agents in one
+ *  transcript stayed counted for two days and kept the lane from being suspended. */
+export function notifiedTaskIds(text: string): string[] {
+  if (!text.includes('<task-notification>')) return []
+  return [...text.matchAll(/<task-id>([^<\s]+)<\/task-id>/g)].map((m) => m[1])
+}
+
+/** The task a `TaskStop` (or the older `KillShell`) result says it stopped. A stopped task gets no
+ *  `<task-notification>`, so without this it stays counted for the life of the process: measured
+ *  2026-12-04 on two lanes, one of them idle for eight days. */
+export function stoppedTaskId(result: string): string | null {
+  return /Successfully (?:stopped task|killed shell): ([A-Za-z0-9_-]+)/.exec(result)?.[1] ?? null
+}
+
 export function notifiedToolUseIds(text: string): string[] {
   if (!text.includes('<task-notification>')) return []
   return [...text.matchAll(/<tool-use-id>([^<\s]+)<\/tool-use-id>/g)].map((m) => m[1])
@@ -280,6 +301,11 @@ const cap = (s: string, n: number): string => ([...s].length > n ? `${[...s].sli
 export class Track {
   file: string | null = null
   offset = 0
+  /** The session id whose transcript is read in place of the lane's own, once Claude Code has
+   *  moved the session to a new file. See `applyContinuedIn`. */
+  continuedIn: string | null = null
+  /** A move read in the current chunk, applied once the chunk is consumed. */
+  private moveTo: string | null = null
   ended = false
   dirty = false
   lastPhase = ''
@@ -330,6 +356,8 @@ export class Track {
   /** Background tasks started and not yet notified as finished: tool_use id → the result record's
    *  timestamp. See `BACKGROUND_RESULT`. */
   background = new Map<string, string>()
+  /** The same tasks by task id → tool_use id, for a close that names only the task. */
+  backgroundByTask = new Map<string, string>()
   narration: NarrationEntry[] = []
   activity: ActivityEntry[] = []
   queued: NarrationEntry[] = []
@@ -397,6 +425,7 @@ export class Track {
     this.inSidechain = false
     this.activeSubagents = 0
     this.background.clear()
+    this.backgroundByTask.clear()
     this.narration.length = 0
     this.narrationSeq = 0
     this.toolSeqs.clear()
@@ -440,7 +469,7 @@ export class Track {
   }
 
   async poll(): Promise<void> {
-    if (!this.file) this.file = await findTranscript(this.sessionId)
+    if (!this.file) this.file = await findTranscript(this.continuedIn ?? this.sessionId)
     if (!this.file) return
     let fh
     try { fh = await open(this.file, 'r') } catch { return }
@@ -476,6 +505,16 @@ export class Track {
       }
       this.offset += consumed
       if (processed) this.dirty = true
+      // The session moved to another file: read that one from its start. It opens with a copy of
+      // this one's history, so the derived state is rebuilt from it, as after a rotation.
+      if (this.moveTo) {
+        this.continuedIn = this.moveTo
+        this.moveTo = null
+        this.file = null
+        this.offset = 0
+        this.resetForReread()
+        this.dirty = true
+      }
     } finally {
       await fh.close().catch(() => {})
     }
@@ -509,8 +548,28 @@ export class Track {
       case 'assistant': this.applyAssistant(v, ts); break
       case 'queue-operation': this.applyQueueOp(v, ts); break
       case 'system': this.applySystem(v); break
+      case 'continued-in': this.applyContinuedIn(v); break
       default: break
     }
+  }
+
+  /** Claude Code moved this session to a new id and writes its records to that id's file from
+   *  here on. It leaves `{type:'continued-in', sessionId, continuedInSessionId}` in the old file.
+   *
+   *  Seen once, 2026-11-18 (2.1.3xx): a coordinator's session 121981ee… continued in 356075d6….
+   *  The tailer kept reading the old file, so the lane's phase, prompts and directives were never
+   *  seen again, no announcement to it was ever confirmed, and the announce pass typed the same
+   *  line into it every 32 s for 14 hours.
+   *
+   *  The lane keeps the id it was registered with (`sessionId`): the renderer, the chat store and
+   *  the saved session rows are keyed by it. Only the file that is read changes. */
+  private applyContinuedIn(v: Record<string, unknown>): void {
+    const reading = this.continuedIn ?? this.sessionId
+    const next = v.continuedInSessionId
+    if (v.sessionId !== reading || typeof next !== 'string' || next === reading) return
+    // A session id is a uuid; anything else is not looked up as a path.
+    if (!/^[0-9a-f-]{8,64}$/i.test(next)) return
+    this.moveTo = next
   }
 
   /** A prompt typed into a mid-turn lane leaves ONLY this — never a `user` turn — which is why
@@ -553,7 +612,15 @@ export class Track {
       for (const id of notifiedToolUseIds(t)) {
         if (this.background.delete(id)) this.dirty = true
       }
+      for (const task of notifiedTaskIds(t)) this.closeBackgroundTask(task)
     }
+  }
+
+  private closeBackgroundTask(taskId: string): void {
+    const id = this.backgroundByTask.get(taskId)
+    if (id === undefined) return
+    this.backgroundByTask.delete(taskId)
+    if (this.background.delete(id)) this.dirty = true
   }
 
   /** Background tasks this process started that have not finished. */
@@ -617,7 +684,12 @@ export class Track {
         }
         if (raw && BACKGROUND_RESULT.test(raw)) {
           this.background.set(id, typeof v.timestamp === 'string' ? v.timestamp : '')
+          const task = backgroundTaskId(raw)
+          if (task) this.backgroundByTask.set(task, id)
           this.dirty = true
+        } else if (raw && this.background.size) {
+          const stopped = stoppedTaskId(raw)
+          if (stopped) this.closeBackgroundTask(stopped)
         }
         this.openTools.delete(id)
         this.openQuestions.delete(id)
@@ -939,6 +1011,16 @@ export class Track {
   }
 }
 
+/** What the tailer asks the pty manager each tick. */
+export interface TickOptions {
+  isAlive: (id: string) => boolean
+  /** The pty produced output a moment ago. */
+  isActive: (id: string) => boolean
+  /** A Return was written into the pty a moment ago: a prompt may have been submitted whose
+   *  record is not in the transcript yet. Absent reads as no. See `tick`. */
+  submittedRecently?: (id: string) => boolean
+}
+
 /** Registry + tailer. `terminalSpawn` registers; the loop reads.
  *
  *  Events are emitted rather than pushed straight at a window so the shell can decide where
@@ -966,7 +1048,7 @@ export class Transcript extends EventEmitter {
   /** `isAlive` and `isActive` are injected rather than imported: the pty manager owns those
    *  facts, and passing them in keeps this module free of a dependency it would otherwise only
    *  need for two booleans (and untestable without one). */
-  start(opts: { isAlive: (id: string) => boolean; isActive: (id: string) => boolean; intervalMs?: number }): void {
+  start(opts: TickOptions & { intervalMs?: number }): void {
     if (this.timer) return
     this.timer = setInterval(() => { void this.tick(opts) }, opts.intervalMs ?? 1000)
   }
@@ -975,8 +1057,12 @@ export class Transcript extends EventEmitter {
     if (this.timer) { clearInterval(this.timer); this.timer = null }
   }
 
-  async tick(opts: { isAlive: (id: string) => boolean; isActive: (id: string) => boolean }): Promise<void> {
-    let anyDirty = false
+  async tick(opts: TickOptions): Promise<void> {
+    // ONLY WHAT CHANGED IS SENT. A track is kept after its lane ends, so sending every track on each
+    // update grew the payload with every lane started since launch: 14 live lanes alone were 1.15 MB
+    // (measured 2026-12-05), sent about once a second while any lane worked. The window folds the
+    // changes into its list (renderer lib/session-merge); `sessions()` still returns all of them.
+    const changed: AgentSession[] = []
     for (const t of this.tracks.values()) {
       if (t.ended) continue
       const alive = opts.isAlive(t.terminalId)
@@ -1005,17 +1091,33 @@ export class Transcript extends EventEmitter {
       // protection and throws away the only thing that explains why the wait is long.
       const ptyActive = !t.ended && opts.isActive(t.terminalId)
       const derived = t.phase()
+      // AND NOT AFTER THE TURN HAS ENDED. Once `turn_duration` is read and no turn has started
+      // since, the transcript says the lane is between turns, and pty output is the TUI drawing,
+      // not a turn. Measured 2026-12-01 on a live coordinator: its turn had ended nine minutes
+      // earlier and its pty still carried output every 200 ms, so it read `running` the whole
+      // time; over the week before, 28 of 83 of its idle periods read `running` until the next
+      // record. `canAnnounceTo` refuses a running lane, so its reports waited, 54 of them for more
+      // than two hours. The one case where pty output after a turn end IS a turn is the second
+      // between Enter and the prompt's record reaching the file, which `submittedRecently` covers.
+      const betweenTurns = t.turnEnded && !(opts.submittedRecently?.(t.terminalId) ?? false)
       // AND `asking`. The question dialog is drawn in the pty and redraws as the user moves through
       // its options, so the pty is hot exactly while the user is reading the question. The
       // transcript is authoritative here: the tool_use is written and its result is not.
-      const phase = ptyActive && derived !== 'compacting' && derived !== 'asking' ? 'running' : derived
+      const phase = ptyActive && !betweenTurns && derived !== 'compacting' && derived !== 'asking' ? 'running' : derived
       if (t.dirty || t.lastPhase !== phase) {
         t.lastPhase = phase
         t.dirty = false
-        anyDirty = true
+        changed.push(t.toSession(phase))
       }
     }
-    if (anyDirty) this.emit('sessions', this.sessions())
+    if (changed.length) this.emit('sessions', changed)
+  }
+
+  /** How many lanes are held, and how many of those have ended (resource-log.ts). */
+  trackCounts(): { total: number; ended: number } {
+    let ended = 0
+    for (const t of this.tracks.values()) if (t.ended) ended += 1
+    return { total: this.tracks.size, ended }
   }
 
   /** Live lanes, for the quit guard. Published from the SAME triple the sessions come from, and

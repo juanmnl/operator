@@ -1,3 +1,5 @@
+import { MemorySection } from './MemorySection'
+import type { MemoryLaneInfo } from '../../lib/lane-memory-view'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Project, SavedSession, TuningData } from '../../../shared/types'
 import { PageShell, sectionHeader, sectionDesc, SECTION_GAP } from '../settings/PageShell'
@@ -68,9 +70,12 @@ function Bar({ pct, color = 'var(--accent)' }: { pct: number; color?: string }) 
   )
 }
 
-export function TuningView({ projects, saved, onOpenRoster }: {
+export function TuningView({ projects, saved, onOpenRoster, memoryLanes, onSuspendLane }: {
   projects: Project[]
   saved: SavedSession[]
+  /** The running lanes as the view knows them, for the Memory section. Absent: no section. */
+  memoryLanes?: () => MemoryLaneInfo[]
+  onSuspendLane?: (terminalId: string, name: string) => void
   /** Open a role in the roster — the whole point of the card and of every `Roster` button. */
   onOpenRoster?: (projectId: string | undefined, roleId: string | undefined) => void
 }) {
@@ -116,17 +121,17 @@ export function TuningView({ projects, saved, onOpenRoster }: {
               border: '1px solid var(--border)',
               background: days === r.days ? 'var(--btn-bg)' : 'transparent',
               color: days === r.days ? 'var(--fg)' : CONTROL_INK,
-              fontFamily: 'var(--font-body)', fontSize: 11.5,
+              fontFamily: 'var(--font-body)', fontSize: 12,
             }}
           >{r.label}</button>
         ))}
-        <span style={{ marginLeft: 'auto', ...NUM, fontSize: 10.5, color: 'var(--fg-muted)' }}>
+        <span style={{ marginLeft: 'auto', ...NUM, fontSize: 11, color: 'var(--fg-muted)' }}>
           {loading ? 'Reading transcripts…' : `${formatTokens(totalTokens)} tokens · ${formatCost(data?.totalCost ?? 0)}`}
         </span>
       </div>
 
       {error && (
-        <div style={{ ...card, marginBottom: SECTION_GAP, fontSize: 11.5 }}>
+        <div style={{ ...card, marginBottom: SECTION_GAP, fontSize: 12 }}>
           Couldn&apos;t read the transcripts. {error}{' '}
           <button onClick={() => load(days)} style={linkBtn}>retry</button>
         </div>
@@ -136,7 +141,7 @@ export function TuningView({ projects, saved, onOpenRoster }: {
           than a spinner, so the page does not jump when it fills. */}
       {loading && !data && (
         <div style={{ ...card, marginBottom: SECTION_GAP }}>
-          <p style={{ margin: 0, fontSize: 11.5, color: 'var(--fg-muted)' }}>Reading transcripts…</p>
+          <p style={{ margin: 0, fontSize: 12, color: 'var(--fg-muted)' }}>Reading transcripts…</p>
           <div style={{ marginTop: 10 }}><Bar pct={0} /></div>
         </div>
       )}
@@ -161,6 +166,7 @@ export function TuningView({ projects, saved, onOpenRoster }: {
         </>
       )}
 
+      {memoryLanes && <MemorySection lanes={memoryLanes} onSuspend={onSuspendLane} headerStyle={sectionHeader} descStyle={sectionDesc} gap={SECTION_GAP} />}
       <IdleLanes />
     </PageShell>
   )
@@ -194,7 +200,7 @@ function IdleLanes() {
               border: '1px solid var(--border)',
               background: minutes === m ? 'var(--btn-bg)' : 'transparent',
               color: minutes === m ? 'var(--fg)' : CONTROL_INK,
-              fontFamily: 'var(--font-body)', fontSize: 11.5,
+              fontFamily: 'var(--font-body)', fontSize: 12,
             }}
           >{m === 0 ? 'Off' : `${m} min`}</button>
         ))}
@@ -213,7 +219,7 @@ function BiggestChange({ card: c, onOpenRoster }: { card: ReturnType<typeof bigg
           <h3 style={{ ...sectionHeader, margin: 0 }}>Biggest single change</h3>
           {c.kind === 'change' && <Chip tone="accent">estimate</Chip>}
         </div>
-        <p style={{ margin: '0 0 6px', fontSize: 13.5, lineHeight: 1.5, color: 'var(--fg)' }}>{c.headline}</p>
+        <p style={{ margin: '0 0 6px', fontSize: 13, lineHeight: 1.5, color: 'var(--fg)' }}>{c.headline}</p>
         <p style={{ margin: '0 0 12px', fontSize: 12, lineHeight: 1.55, color: 'var(--fg-muted)' }}>{c.detail}</p>
         {c.kind === 'change' && c.lane?.roleId && (
           <>
@@ -223,7 +229,7 @@ function BiggestChange({ card: c, onOpenRoster }: { card: ReturnType<typeof bigg
             {/* THE CARD RANKS, IT DOES NOT FORECAST. A step down the ladder has no known token
                 multiplier, and inventing one would be the same class of error as showing 0% for
                 a number that is absent. */}
-            <p style={{ margin: '8px 0 0', fontSize: 10.5, lineHeight: 1.5, color: 'var(--fg-muted)' }}>
+            <p style={{ margin: '8px 0 0', fontSize: 11, lineHeight: 1.5, color: 'var(--fg-muted)' }}>
               Ranked by share of the window, not by a predicted saving.{' '}
               A step down the effort ladder has no fixed token multiplier, so none is claimed.
             </p>
@@ -254,7 +260,7 @@ function SpendByLane({ lanes, maxLane, onOpenRoster }: { lanes: LaneRow[]; maxLa
                 width: 7, height: 7, borderRadius: '50%', flexShrink: 0,
                 background: l.accent ?? 'var(--fg-muted)',
               }} />
-              <span style={{ fontSize: 12.5, color: 'var(--fg)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: 13, color: 'var(--fg)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {l.name}
               </span>
               {l.key === UNATTRIBUTED && <Chip>no lane on record</Chip>}
@@ -262,7 +268,7 @@ function SpendByLane({ lanes, maxLane, onOpenRoster }: { lanes: LaneRow[]; maxLa
                 {l.projectName}
               </span>
               <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 14, flexShrink: 0 }}>
-                <span style={{ ...NUM, fontSize: 10.5, color: CONTROL_INK, width: 150, textAlign: 'right' }}>
+                <span style={{ ...NUM, fontSize: 11, color: CONTROL_INK, width: 150, textAlign: 'right' }}>
                   {l.model ? modelFamilyLabel(l.model) : '—'}{l.effort ? ` · ${l.effort}` : ''}
                 </span>
                 <span style={{ width: 90 }}><Bar pct={maxLane ? (l.tokens / maxLane) * 100 : 0} color={l.accent ?? 'var(--accent)'} /></span>
@@ -274,7 +280,7 @@ function SpendByLane({ lanes, maxLane, onOpenRoster }: { lanes: LaneRow[]; maxLa
             {/* The advice is a sentence, so it gets a line — not a 90px column of two-word
                 fragments. */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 5, paddingLeft: 17 }}>
-              <span style={{ fontSize: 10.5, lineHeight: 1.5, color: 'var(--fg-muted)', minWidth: 0 }}>
+              <span style={{ fontSize: 11, lineHeight: 1.5, color: 'var(--fg-muted)', minWidth: 0 }}>
                 {laneNote(l)}
               </span>
               {l.roleId && (
@@ -354,7 +360,7 @@ function ProjectShare({ data, limits, limitsLoading }: { data: TuningData; limit
             <span key={p.slug} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
               <span style={{ width: 7, height: 7, borderRadius: 2, background: PROJECT_FILL[i % PROJECT_FILL.length] }} />
               <span style={{ color: 'var(--fg)' }}>{p.name}</span>
-              <span style={{ ...NUM, fontSize: 10.5, color: 'var(--fg-muted)' }}>
+              <span style={{ ...NUM, fontSize: 11, color: 'var(--fg-muted)' }}>
                 {formatTokens(p.tokens)} · {total ? Math.round((p.tokens / total) * 100) : 0}%
               </span>
             </span>
@@ -412,7 +418,7 @@ function ToolOutput({ lanes, onOpenRoster }: { lanes: LaneRow[]; onOpenRoster?: 
         window. The knob is the role&apos;s charter.
       </p>
       {rows.length === 0 ? (
-        <div style={{ ...card, fontSize: 11.5, color: 'var(--fg-muted)' }}>
+        <div style={{ ...card, fontSize: 12, color: 'var(--fg-muted)' }}>
           No tool output recorded in this window.
         </div>
       ) : (
@@ -481,10 +487,10 @@ function HeadRow({ cells }: { cells: string[] }) {
       display: 'flex', alignItems: 'center', gap: 14, padding: '7px 14px',
       borderBottom: '1px solid var(--border)', background: 'var(--overlay-subtle)',
     }}>
-      <span style={{ ...cellName, fontSize: 9.5, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--fg-muted)', fontFamily: 'var(--font-mono)' }}>{cells[0]}</span>
+      <span style={{ ...cellName, fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--fg-muted)', fontFamily: 'var(--font-mono)' }}>{cells[0]}</span>
       {cells.slice(1).map((c, i) => (
         <span key={i} style={{
-          ...cellNum, fontSize: 9.5, letterSpacing: '0.08em', textTransform: 'uppercase',
+          ...cellNum, fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase',
           color: 'var(--fg-muted)', width: i === 0 ? 150 : cellNum.width,
         }}>{c}</span>
       ))}
@@ -497,7 +503,7 @@ const cellName: React.CSSProperties = {
   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
 }
 const cellNum: React.CSSProperties = {
-  ...NUM, fontSize: 11.5, color: 'var(--fg)', width: 90, textAlign: 'right', flexShrink: 0,
+  ...NUM, fontSize: 12, color: 'var(--fg)', width: 90, textAlign: 'right', flexShrink: 0,
 }
 const rowStyle = (i: number, n: number): React.CSSProperties => ({
   display: 'flex', alignItems: 'center', gap: 14, padding: '9px 14px',
@@ -511,5 +517,5 @@ const linkBtn: React.CSSProperties = {
 const primaryBtn: React.CSSProperties = {
   border: '1px solid var(--accent)', background: 'transparent', color: 'var(--accent)',
   borderRadius: 6, padding: '5px 12px', cursor: 'pointer', outline: 'none',
-  fontFamily: 'var(--font-body)', fontSize: 11.5,
+  fontFamily: 'var(--font-body)', fontSize: 12,
 }

@@ -67,7 +67,7 @@ function Chip({ children, tone }: { children: React.ReactNode; tone?: string }) 
     <span style={{
       display: 'inline-flex', alignItems: 'center', height: 14, padding: '0 5px',
       border: `1px solid ${c}`, borderRadius: 3, background: 'transparent', color: c,
-      fontFamily: 'var(--font-mono)', fontSize: 8.5, letterSpacing: '0.06em',
+      fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.06em',
       textTransform: 'uppercase', whiteSpace: 'nowrap',
     }}>{children}</span>
   )
@@ -275,7 +275,7 @@ function PlanCell({ limits, now, loading, onOpenTuning, onRefresh, onRevalidate 
             </span>
             <Bar pct={summary.pct!} color={TONE_FILL[summary.tone]} />
             {summary.alsoHigh.length > 0 && (
-              <span style={{ ...NUM, fontSize: 9.5, color: TONE_INK[summary.alsoHighTone] }}>
+              <span style={{ ...NUM, fontSize: 10, color: TONE_INK[summary.alsoHighTone] }}>
                 +{summary.alsoHigh.length}
               </span>
             )}
@@ -292,7 +292,7 @@ function PlanCell({ limits, now, loading, onOpenTuning, onRefresh, onRevalidate 
           </>
         )}
         {/* Opens upward, so the caret points up at rest. */}
-        <span aria-hidden style={{ fontSize: 8, lineHeight: 1, color: CONTROL_INK }}>{open ? '▾' : '▴'}</span>
+        <span aria-hidden style={{ fontSize: 9, lineHeight: 1, color: CONTROL_INK }}>{open ? '▾' : '▴'}</span>
       </button>
       {open && anchor && (
         <PlanPanel
@@ -372,7 +372,7 @@ function PlanPanel({ panelRef, anchor, limits, now, loading, onRefresh, onOpenTu
             return (
               <div key={row.key} data-plan-row={row.key}>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--fg)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ fontSize: 12, color: 'var(--fg)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {row.label}
                   </span>
                   {/* EVERY BAR IN ITS OWN TONE, here. The strip coloured only the binding row
@@ -397,7 +397,7 @@ function PlanPanel({ panelRef, anchor, limits, now, loading, onRefresh, onOpenTu
       )}
 
       {limits?.note && (
-        <div style={{ padding: '0 12px 10px', fontSize: 10.5, lineHeight: 1.45, color: 'var(--fg-muted)' }}>
+        <div style={{ padding: '0 12px 10px', fontSize: 11, lineHeight: 1.45, color: 'var(--fg-muted)' }}>
           {limits.note}
         </div>
       )}
@@ -430,5 +430,5 @@ function PlanPanel({ panelRef, anchor, limits, now, loading, onRefresh, onOpenTu
 
 const panelBtn: React.CSSProperties = {
   border: 'none', background: 'transparent', outline: 'none', borderRadius: 5,
-  padding: '4px 8px', fontFamily: 'var(--font-body)', fontSize: 10.5, fontWeight: 600,
+  padding: '4px 8px', fontFamily: 'var(--font-body)', fontSize: 11, fontWeight: 600,
 }

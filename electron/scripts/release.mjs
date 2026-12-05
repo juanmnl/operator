@@ -288,6 +288,41 @@ step('assert the packaged app serves --mcp-serve')
   rmSync(sandbox, { recursive: true, force: true })
 }
 
+// The form lanes actually launch since 2026-12-04: the same binary as plain Node, running the
+// server's own bundle from inside the asar. The check above covers the fallback form.
+step('assert the packaged app serves mcp-serve.cjs as plain Node')
+{
+  const exe = join(APP, 'Contents', 'MacOS', PRODUCT)
+  const sandbox = join(OUT, 'mcp-assert-node-home')
+  mkdirSync(sandbox, { recursive: true })
+  // The driver exits NON-ZERO whenever any step fails, and `probe/env` is a method only the
+  // throwaway probe app implements — so a clean run of the real server still exits 1. Catch it
+  // and judge the steps, rather than letting the exit code decide.
+  let out
+  try {
+    out = execFileSync(process.execPath, [join(root, 'probes', 'mcp-probe', 'scripts', 'drive.mjs'), exe, join(APP, 'Contents', 'Resources', 'app.asar', 'out', 'main', 'mcp-serve.cjs'), '--mcp-serve'], {
+      encoding: 'utf8',
+      // A SANDBOXED HOME: `operator__report` really inserts a row, and pointing it at the real
+      // ~/.operator would leave a probe report in the user's artifact store on every build.
+      env: { ...process.env, RUN_AS_NODE: '1', OPERATOR_DIR: sandbox, OPERATOR_TERMINAL_ID: 't-release-assert' },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    }).toString()
+  } catch (e) {
+    out = e.stdout?.toString() ?? ''
+    if (!out) { console.error('::error::the --mcp-serve driver produced no output at all'); process.exit(1) }
+  }
+  const result = JSON.parse(out)
+  const required = result.steps.filter((s) => s.name !== 'probe/env')
+  const failed = required.filter((s) => !s.ok)
+  for (const s of required) console.log(`  ${s.ok ? 'ok  ' : 'FAIL'} ${s.name}`)
+  if (failed.length) {
+    console.error(`\n::error::the packaged app failed the plain-Node mcp-serve contract: ${failed.map((s) => s.name).join(', ')}`)
+    process.exit(1)
+  }
+  console.log(`  startup ${result.startupMs}ms`)
+  rmSync(sandbox, { recursive: true, force: true })
+}
+
 // ---------------------------------------------------------------- notarize + staple
 if (SKIP_NOTARIZE) {
   step('SKIPPING notarization (SKIP_NOTARIZE=1) — the artefacts will NOT pass Gatekeeper')

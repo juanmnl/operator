@@ -63,14 +63,14 @@ export function OverviewChip({ overview, active, onClick }: {
       {/* A filled dot, never a ring: its colour is fixed, and a changing border on a radius is the
           WKWebView freeze rule. */}
       {flagged && <span aria-hidden style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--color-warning)' }} />}
-      <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--fg)', fontVariantNumeric: 'tabular-nums' }}>
+      <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--fg)', fontVariantNumeric: 'tabular-nums' }}>
         {t.worktrees}
       </span>
-      <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+      <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
         {t.worktrees === 1 ? 'worktree' : 'worktrees'}
       </span>
       {t.bytes > 0 && (
-        <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)', fontVariantNumeric: 'tabular-nums' }}>
+        <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)', fontVariantNumeric: 'tabular-nums' }}>
           · {t.bytesPartial ? '≥ ' : ''}{formatBytes(t.bytes)}
         </span>
       )}
@@ -153,7 +153,7 @@ function TotalLine({ total, unknown, detailed, data }: { total: OverviewCounts; 
       : 'Sizes are from the last measurement.'
   return (
     <div data-overview-total style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: 12, rowGap: 4, padding: '6px 0 8px', borderBottom: '1px solid var(--border)' }}>
-      <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--fg)' }}>
+      <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--fg)' }}>
         {bindLast(`On this machine: ${parts.join(' · ')}`)}
       </span>
       {detailed && <Flags counts={total} />}
@@ -183,7 +183,7 @@ function Flags({ counts, compact }: { counts: OverviewCounts; compact?: boolean 
         <span key={c.key} data-overview-flag={c.key} title={c.title} style={{
           display: 'inline-flex', alignItems: 'center', height: 18, padding: '0 6px', boxSizing: 'border-box',
           border: '1px solid var(--border)', borderRadius: 4, background: 'transparent',
-          color: c.ink, fontSize: 10.5, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums',
+          color: c.ink, fontSize: 11, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums',
         }}>{c.text}</span>
       ))}
     </span>
@@ -201,8 +201,8 @@ function ProjectRow({ row, detailed, onOpen, onSettings, onWorktrees }: {
   return (
     <div role="row" data-overview-row={row.projectId} style={rowStyle}>
       <div role="cell" style={{ flex: '1 1 220px', minWidth: 0 }}>
-        <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.name}</div>
-        <div style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.name}</div>
+        <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--fg-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {row.path ? tildePath(row.path) : 'folder not on record'}
         </div>
       </div>
@@ -226,8 +226,8 @@ function UnknownRow({ counts, repos, detailed, onWorktrees }: { counts: Overview
   return (
     <div role="row" data-overview-row="unknown" style={rowStyle}>
       <div role="cell" style={{ flex: '1 1 220px', minWidth: 0 }}>
-        <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--fg)' }}>Outside any project</div>
-        <div title={repos.join('\n')} style={{ fontSize: 10.5, color: 'var(--fg-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--fg)' }}>Outside any project</div>
+        <div title={repos.join('\n')} style={{ fontSize: 11, color: 'var(--fg-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {repos.length
             ? bindLast(`From ${plural(repos.length, 'repository', 'repositories')} Operator has no project for`)
             : bindLast('Folders that name no source repository')}
@@ -283,10 +283,10 @@ const rowStyle: React.CSSProperties = {
 }
 
 const stat: React.CSSProperties = {
-  fontSize: 11.5, color: 'var(--fg)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap',
+  fontSize: 12, color: 'var(--fg)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap',
 }
 
-const note: React.CSSProperties = { fontSize: 11.5, color: 'var(--fg-muted)', margin: '14px 0 0' }
+const note: React.CSSProperties = { fontSize: 12, color: 'var(--fg-muted)', margin: '14px 0 0' }
 
 const actionBtn: React.CSSProperties = {
   border: 'none', background: 'transparent', outline: 'none', borderRadius: 5,

@@ -576,6 +576,63 @@ export function installMockBridge() {
     // migration could not be driven. Backed by a live object so a driver can read back what the
     // app persisted, exactly as `loadProjects`/`saveProjects` behave.
     loadRoleDefaults: async () => roleDefaults,
+    loadTeam: async () => ({}),
+    // The dispatch poll reads `.requests` every 500ms; the harness has no lanes waiting on one.
+    openDispatches: async () => ({ requests: [], addresses: [] }),
+    saveTeam: () => {},
+    // A project's CLAUDE.md and memory folder, in the shapes `project-memory.ts` returns.
+    projectMemory: async (projectPath: unknown) => ({
+      instructionsPath: `${String(projectPath)}/CLAUDE.md`, memoryDir: '/Users/dev/.claude/projects/-Users-dev-operator/memory', memoryDirExists: true,
+      docs: [
+        { kind: 'instructions', name: 'CLAUDE.md', path: `${String(projectPath)}/CLAUDE.md`, bytes: 5502, modified: '2026-11-20T10:00:00.000Z' },
+        { kind: 'index', name: 'MEMORY.md', path: '/Users/dev/.claude/projects/-Users-dev-operator/memory/MEMORY.md', bytes: 10906, modified: '2026-12-02T10:00:00.000Z' },
+        { kind: 'memory', name: 'feedback-present-in-html.md', path: '/Users/dev/.claude/projects/-Users-dev-operator/memory/feedback-present-in-html.md', bytes: 1104, modified: '2026-09-05T05:43:46.000Z', type: 'feedback', description: 'Visual work goes out as one published HTML artifact page, not as side-panel image files' },
+        { kind: 'memory', name: 'feedback-deploy-gate.md', path: '/Users/dev/.claude/projects/-Users-dev-operator/memory/feedback-deploy-gate.md', bytes: 842, modified: '2026-10-01T05:43:46.000Z', type: 'feedback', description: 'Full green run and a browser smoke test before every push' },
+        { kind: 'memory', name: 'project-red-infra.md', path: '/Users/dev/.claude/projects/-Users-dev-operator/memory/project-red-infra.md', bytes: 2210, modified: '2026-11-01T05:43:46.000Z', type: 'project', description: 'Where the service runs, its hosts, and how keys are issued' },
+        { kind: 'memory', name: 'reference-dev-launch.md', path: '/Users/dev/.claude/projects/-Users-dev-operator/memory/reference-dev-launch.md', bytes: 610, modified: '2026-11-11T05:43:46.000Z', type: 'reference', description: 'How to start the dev app' },
+        { kind: 'memory', name: 'old-note.md', path: '/Users/dev/.claude/projects/-Users-dev-operator/memory/old-note.md', bytes: 300, modified: '2026-08-11T05:43:46.000Z' },
+      ],
+    }),
+    projectDocRead: async (_p: unknown, path: unknown) => String(path).endsWith('MEMORY.md')
+      ? '# Memory index\n\n- [Present in HTML](feedback-present-in-html.md) — visual work goes out as one published HTML artifact\n- [Deploy gate](feedback-deploy-gate.md) — full green run before every push\n- [Red infra](project-red-infra.md) — hosts and keys\n- [Dev launch](reference-dev-launch.md) — how to start the dev app\n'
+      : '---\nname: feedback-present-in-html\ndescription: Visual work goes out as one published HTML artifact page\nmetadata:\n  type: feedback\n---\n\nWhen showing visual work, publish one HTML artifact page that embeds the images and give the link.\n\n**Why:** the side-panel files were not seen.\n**How to apply:** build the page in the scratchpad and publish it.\n',
+    projectDocWrite: async () => {},
+    projectMemoryDelete: async () => {},
+    // The Tuning page's Memory section. Ids are the mock's terminals; a lane the view does not
+    // know is dropped by the join, so unknown ids here are harmless.
+    laneMemory: async () => ({
+      at: new Date().toISOString(),
+      app: { mainMb: 201, rendererMb: 1329, helpersMb: 94 },
+      lanes: (await (window as unknown as { operator: { terminalList: () => Promise<Array<{ id: string }>> } }).operator.terminalList().catch(() => [])).map((t, i) => ({
+        terminalId: t.id,
+        cliMb: 210 + i * 40,
+        serverMb: 61,
+        processes: i % 2 === 0 ? [
+          { pid: 4000 + i, mb: 1169 - i * 300, elapsedSec: 42 + i * 4000, command: 'node --test-timeout=30000 node_modules/vitest/vitest.mjs run' },
+          { pid: 4100 + i, mb: 51, elapsedSec: 9675, command: 'node ~/Developer/web27/node_modules/.bin/vite --port 1430 --strictPort' },
+        ] : [],
+        processesMb: i % 2 === 0 ? 1220 - i * 300 : 0,
+        totalMb: 271 + i * 40 + (i % 2 === 0 ? 1220 - i * 300 : 0),
+      })),
+    }),
+    laneProcessesEnd: async () => ({ ended: 0 }),
+    // The shapes `lane-instructions.ts` returns, with sizes close to a real lane's.
+    laneInstructions: async (_sid: unknown, cwd: unknown) => ({
+      note: 'Operator reserved localhost port 1620 for this session; start any dev server on exactly that port.\n\nYou are Code in the "operator" project. Your team for this project:\n  operator: Operator\n  review: Review',
+      files: [
+        { source: 'operator', label: 'Lane note (added to the system prompt)', path: '/Users/dev/.operator/sessions/479123b8/launch-note.md', bytes: 5210, inContext: true },
+        { source: 'operator', label: 'Lane settings', path: '/Users/dev/.operator/sessions/479123b8/settings.json', bytes: 182, inContext: false },
+        { source: 'claude', label: 'Your instructions for every project', path: '/Users/dev/.claude/CLAUDE.md', bytes: 2338, inContext: true },
+        { source: 'claude', label: 'Project instructions', path: `${String(cwd)}/CLAUDE.md`, bytes: 447, inContext: true },
+        { source: 'claude', label: 'Memory index', path: '/Users/dev/.claude/projects/-Users-dev-operator/memory/MEMORY.md', bytes: 12279, inContext: true },
+        { source: 'claude', label: 'Your settings', path: '/Users/dev/.claude/settings.json', bytes: 1904, inContext: false },
+      ],
+      folders: [
+        { label: 'Your skills', path: '/Users/dev/.claude/skills', entries: ['framer', 'no-ai-slop'] },
+        { label: 'Memory files', path: '/Users/dev/.claude/projects/-Users-dev-operator/memory', entries: ['feedback_ui_style', 'project_direction', 'reference_dev_launch'] },
+      ],
+      plugins: ['frontend-design@claude-plugins-official'],
+    }),
     saveRoleDefaults: (next: unknown) => {
       roleDefaults = next as Record<string, unknown>
       ;(window as unknown as { __roleDefaults?: unknown }).__roleDefaults = roleDefaults

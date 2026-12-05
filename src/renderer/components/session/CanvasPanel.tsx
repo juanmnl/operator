@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { ToolbarTabs } from '../ToolbarTabs'
 import type { AgentSession } from '../../../shared/types'
 import { DragRegion } from '../DragRegion'
 import { PlanPanel } from './PlanPanel'
@@ -12,7 +13,7 @@ import type { DispatchedTaskRow } from '../../lib/plan-dispatches'
 // is passed in as `tabs`. Project-level surfaces (Agents roster, Moodboard) live in the
 // ProjectView, not here. The active tab is owned per session by DashboardView.
 
-const LABELS: Record<PanelTab, string> = { plan: 'Plan', diff: 'Diff', preview: 'Preview' }
+const LABELS: Record<PanelTab, string> = { plan: 'Plan', diff: 'Diff', design: 'Design', preview: 'Preview' }
 
 // The user's Plan-tab tasks live here (not in PlanPanel) so the "Send to agent"
 // action can sit in the shared actions footer below. Persisted per session.
@@ -21,7 +22,7 @@ function loadUserTodos(id?: string): string[] {
   try { const r = localStorage.getItem(todosKey(id)); return r ? JSON.parse(r) : [] } catch { return [] }
 }
 
-export function CanvasPanel({ session, tabs, mode, onSelectMode, preview, dispatched }: {
+export function CanvasPanel({ session, tabs, mode, onSelectMode, preview, design, dispatched }: {
   session?: AgentSession
   tabs: PanelTab[]
   mode: PanelTab
@@ -29,6 +30,8 @@ export function CanvasPanel({ session, tabs, mode, onSelectMode, preview, dispat
   /** The session's Preview, built by DashboardView so its dispatch and task callbacks stay wired
    *  where they are for the main view. Rendered on the Preview tab. */
   preview?: ReactNode
+  /** The project's Design board, built by DashboardView for the same reason. */
+  design?: ReactNode
   /** The coordinator's dispatched tasks for its project; undefined for any other lane. */
   dispatched?: DispatchedTaskRow[]
 }) {
@@ -62,23 +65,17 @@ export function CanvasPanel({ session, tabs, mode, onSelectMode, preview, dispat
           the comment was never updated, so the file asserted an agreement that had stopped
           holding — which is why nobody caught two rules 8px apart by reading. */}
       <DragRegion data-toolbar-header="panel" style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 2, height: TOOLBAR_BAND_H, padding: '0 10px', boxSizing: 'border-box', borderBottom: '1px solid var(--border)' }}>
-        {tabs.map((id) => (
-          <button
-            key={id}
-            onClick={() => select(id)}
-            style={{
-              fontFamily: 'var(--font-mono)', fontSize: 10, fontWeight: 500,
-              textTransform: 'uppercase', letterSpacing: '0.14em', cursor: 'pointer', outline: 'none',
-              padding: '2px 9px', borderRadius: 6, border: 'none', background: 'transparent',
-              color: mode === id ? 'var(--accent)' : 'var(--fg-muted)',
-            }}
-          >
-            {LABELS[id]}
-            {id === 'plan' && (session?.todos?.length ?? 0) > 0
+        <ToolbarTabs
+          tabs={tabs.map((id) => ({
+            id, label: LABELS[id],
+            suffix: id === 'plan' && (session?.todos?.length ?? 0) > 0
               ? ` ${session!.todos!.filter((t) => t.status === 'completed').length}/${session!.todos!.length}`
-              : ''}
-          </button>
-        ))}
+              : undefined,
+          }))}
+          active={mode}
+          onSelect={select}
+          dataAttr="data-panel-tab"
+        />
       </DragRegion>
       {/* A FLEX COLUMN, not a plain block. Every tab below asks for its height with `flex: 1`,
           which means nothing to a block parent — the tab then sizes to its CONTENT, grows past
@@ -98,6 +95,7 @@ export function CanvasPanel({ session, tabs, mode, onSelectMode, preview, dispat
         )}
         {mode === 'diff' && <CanvasDiffPanel path={session?.workingDirectory} />}
         {mode === 'preview' && preview}
+        {mode === 'design' && design}
       </div>
 
       {/* Canvas actions footer — primary action on the left; contextual info + the

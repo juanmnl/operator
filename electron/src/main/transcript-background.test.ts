@@ -57,6 +57,34 @@ describe('background tasks from the transcript', () => {
     expect(t.toSession('waiting').backgroundTasks).toBeUndefined()
   })
 
+  // Both shapes below are from this machine's transcripts, 2026-11-26 and 2026-12-02. Each left a
+  // finished task counted, and the lane was never suspended.
+  it('closes a task stopped with TaskStop, which sends no notification', () => {
+    const t = track()
+    t.apply(toolUse('toolu_01Rw', 'Bash', { command: 'railway variable list --json' }, 10))
+    t.apply(toolResult('toolu_01Rw', "['APP_SECRET']\nCommand did not complete within its 120s timeout and was moved to the background (ID: bs8mwavzn). Output is being written to: /private/tmp/x/tasks/bs8mwavzn.output", 130))
+    expect(t.toSession('waiting').backgroundTasks).toBe(1)
+    t.apply(toolUse('toolu_01St', 'TaskStop', { task_id: 'bs8mwavzn' }, 140))
+    t.apply(toolResult('toolu_01St', '{"message":"Successfully stopped task: bs8mwavzn (railway variable list --json)","task_id":"bs8mwavzn","task_type":"local_bash"}', 141))
+    expect(t.toSession('waiting').backgroundTasks).toBeUndefined()
+  })
+
+  it('leaves other tasks counted when one is stopped', () => {
+    const t = track()
+    for (const r of bashBackground('toolu_01Hg', 10)) t.apply(r)
+    t.apply(toolResult('toolu_01St', '{"message":"Successfully stopped task: someothertask (x)"}', 20))
+    expect(t.toSession('waiting').backgroundTasks).toBe(1)
+  })
+
+  it('closes an agent whose notification names only the task id', () => {
+    const t = track()
+    t.apply(toolUse('toolu_01W9', 'Agent', { description: 'Audit ledger', subagent_type: 'general-purpose', prompt: 'Audit' }, 10))
+    t.apply(toolResult('toolu_01W9', [{ type: 'text', text: 'Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: a2da76f7bab8039e0 (internal ID - do not mention to user. Use SendMessage with to: \'a2da76f7bab8039e0\', summary: \'<5-10 word recap>\' to continue this agent.)' }], 11))
+    expect(t.toSession('waiting').backgroundTasks).toBe(1)
+    t.apply({ type: 'queue-operation', operation: 'enqueue', timestamp: at(500), sessionId: 's', content: '<task-notification>\n<task-id>a2da76f7bab8039e0</task-id>\n<output-file>/private/tmp/x/tasks/a2da76f7bab8039e0.output</output-file>\n<status>completed</status>\n<summary>Agent "Audit ledger" finished</summary>\n</task-notification>' })
+    expect(t.toSession('waiting').backgroundTasks).toBeUndefined()
+  })
+
   it('ignores an ordinary tool result', () => {
     const t = track()
     t.apply(toolUse('toolu_01Ls', 'Bash', { command: 'ls' }, 10))

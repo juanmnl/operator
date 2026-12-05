@@ -19,7 +19,14 @@
  *  Passed as INLINE JSON rather than a file: it is one small object, it changes per lane only in
  *  ways this function already knows, and a temp file would be one more thing to write, clean up,
  *  and fail to find. */
-export function mcpConfigArg(execPath: string, appPath?: string): string {
+export function mcpConfigArg(execPath: string, appPath?: string, nodeScript?: string): string {
+  // AS PLAIN NODE when the caller has the server's own bundle: the same binary with
+  // ELECTRON_RUN_AS_NODE, so it starts no GPU or network helper (about 38 MB per lane, measured
+  // 2026-12-04). `--mcp-serve` stays in the arguments although the script ignores it: the port and
+  // dev-server detectors recognise Operator's own helper by that text in the command line.
+  if (nodeScript) {
+    return JSON.stringify({ mcpServers: { operator: { command: execPath, args: [nodeScript, '--mcp-serve'], env: { ELECTRON_RUN_AS_NODE: '1' } } } })
+  }
   const args = appPath ? [appPath, '--mcp-serve'] : ['--mcp-serve']
   return JSON.stringify({ mcpServers: { operator: { command: execPath, args } } })
 }

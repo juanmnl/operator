@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ToolbarTabs } from '../ToolbarTabs'
 import type { EffortLevel, McpServerInfo } from '../../../shared/types'
 import { DragRegion } from '../DragRegion'
 import { SidebarToggle } from '../SidebarToggle'
@@ -43,10 +44,10 @@ const chipBase: React.CSSProperties = {
   flexShrink: 0,
   whiteSpace: 'nowrap',
   fontFamily: 'inherit',
-  fontSize: 9,
+  fontSize: 11,
   fontWeight: 500,
   lineHeight: 1,
-  borderRadius: 3,
+  borderRadius: 4,
   border: '1px solid transparent',
   background: 'transparent',
 }
@@ -80,8 +81,8 @@ interface SessionToolbarProps {
   lastToolName?: string | null
   branch?: string | null
   /** Main-view segmented toggle: Console (terminal) · Preview. */
-  mainView?: 'terminal' | 'preview'
-  onSelectMainView?: (v: 'terminal' | 'preview') => void
+  mainView?: 'terminal' | 'design' | 'preview'
+  onSelectMainView?: (v: 'terminal' | 'design' | 'preview') => void
   /** Right side panel (Plan / Diff) open state + toggle. */
   panelOpen?: boolean
   onTogglePanel?: () => void
@@ -245,7 +246,7 @@ export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, te
         <span style={{
           minWidth: 0,
           fontFamily: 'var(--font-mono)',
-          fontSize: 11.5,
+          fontSize: 12,
           fontWeight: 500,
           color: 'var(--fg)',
           opacity: 0.82,
@@ -306,35 +307,16 @@ export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, te
           )}
         </span>
         {onSelectMainView && (
-          <div style={{
-            display: 'flex', alignItems: 'center', flexShrink: 0,
-            border: '1px solid var(--border)', borderRadius: 6, overflow: 'hidden',
-            // @ts-expect-error Electron-specific CSS property
-            WebkitAppRegion: 'no-drag',
-          }}>
-            {/* Transparent track, `--overlay-subtle` on the active segment, `--accent` ink,
-                no fill. */}
-            {([['terminal', 'Console'], ['preview', 'Preview']] as const).map(([v, label]) => {
-              const activeSeg = v === mainView
-              return (
-                <button
-                  key={v}
-                  onClick={() => onSelectMainView(v)}
-                  title={`${label} view`}
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: 4, padding: '3px 9px',
-                    fontFamily: 'var(--font-mono)', fontSize: 10, fontWeight: 500,
-                    textTransform: 'uppercase', letterSpacing: '0.08em',
-                    border: 'none', cursor: 'pointer', outline: 'none',
-                    background: activeSeg ? 'var(--overlay-subtle)' : 'transparent',
-                    color: activeSeg ? 'var(--accent)' : 'var(--fg-muted)',
-                  }}
-                >
-                  {label}
-                </button>
-              )
-            })}
-          </div>
+          <ToolbarTabs
+            tabs={[
+              { id: 'terminal', label: 'Console', title: 'Console view' },
+              { id: 'design', label: 'Design', title: 'Design view: this project\u2019s screens and flows' },
+              { id: 'preview', label: 'Preview', title: 'Preview view' },
+            ] as const}
+            active={mainView ?? 'terminal'}
+            onSelect={onSelectMainView}
+            dataAttr="data-main-view"
+          />
         )}
         </div>
 
@@ -664,7 +646,7 @@ function McpDropdown({ servers, onClose }: { servers: McpServerInfo[]; onClose: 
               </div>
             </div>
             <span style={{
-              fontSize: 8,
+              fontSize: 9,
               fontWeight: 600,
               textTransform: 'uppercase',
               color: typeColor(server.type),

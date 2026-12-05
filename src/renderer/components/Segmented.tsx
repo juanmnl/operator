@@ -77,7 +77,7 @@ export function Segmented({
     <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
       {label && (
         <span style={{
-          flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 8.5, textTransform: 'uppercase',
+          flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase',
           letterSpacing: '0.1em', color: 'var(--fg-muted)',
         }}>
           {label}
@@ -113,7 +113,7 @@ export function Segmented({
                   ? `${o.label} — pinned on this lane. Click to clear it and use the preset instead.`
                   : `${o.label} — from this lane's preset. Pick another to pin it here.`}
               style={{
-                fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.03em',
+                fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.03em',
                 padding: '2px 7px', borderRadius: 5, cursor: 'pointer', outline: 'none', border: 'none',
                 color: active ? inkTint : CONTROL_OFF,
                 // ONE selected language, in every row and at every origin.

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { AgentSession, ArtifactReport, DispatchRecord } from '../../shared/types'
-import { announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, headline, projectComms, reportsForTask, reportsOfProject, reportState, reportStateLabel, rowKey, STALE_SUMMARY_MAX_IDS, staleSummary, toReportRow } from './comms'
+import { REPORTS_WAITING_NOTE_AFTER_MS, reportsWaitingNote, waitingReportsFor, ANNOUNCE_MAX_UNCONFIRMED, announceConfirmed, announceUnconfirmed, announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, headline, projectComms, reportsForTask, reportsOfProject, reportState, reportStateLabel, rowKey, STALE_SUMMARY_MAX_IDS, staleSummary, toReportRow } from './comms'
 
 const report = (over: Partial<ArtifactReport> = {}): ArtifactReport => ({
   id: 1, at: '2026-08-24T10:00:00Z', terminalId: 't3', projectId: 'p', roleId: 'code',
@@ -324,5 +324,74 @@ describe('staleSummary — one line in place of reports too old to announce one 
     expect(line).toContain(`${STALE_SUMMARY_MAX_IDS + 13} reports`)
     expect(line).toContain(`#${STALE_SUMMARY_MAX_IDS} and 13 more`)
     expect(line).not.toContain(`#${STALE_SUMMARY_MAX_IDS + 1} `)
+  })
+})
+
+describe('announceUnconfirmed: a line the transcript never shows is written a limited number of times', () => {
+  it('leaves the first unconfirmed write for another pass and stops at the limit', () => {
+    const counts = new Map<string, number>()
+    const writes = Array.from({ length: ANNOUNCE_MAX_UNCONFIRMED }, () => announceUnconfirmed(counts, 't1', '[Operator] report #7'))
+    expect(writes.slice(0, -1).every((reached) => reached === false)).toBe(true)
+    expect(writes[writes.length - 1]).toBe(true)
+    expect(counts.size).toBe(0)
+  })
+
+  it('counts each coordinator and each line on its own', () => {
+    const counts = new Map<string, number>()
+    expect(announceUnconfirmed(counts, 't1', 'line a')).toBe(false)
+    expect(announceUnconfirmed(counts, 't2', 'line a')).toBe(false)
+    expect(announceUnconfirmed(counts, 't1', 'line b')).toBe(false)
+    expect(announceUnconfirmed(counts, 't1', 'line a')).toBe(true)
+  })
+
+  it('starts over once the line was confirmed', () => {
+    const counts = new Map<string, number>()
+    announceUnconfirmed(counts, 't1', 'line a')
+    announceConfirmed(counts, 't1', 'line a')
+    expect(announceUnconfirmed(counts, 't1', 'line a')).toBe(false)
+  })
+})
+
+describe('waitingReportsFor: what the announce pass still owes a coordinator', () => {
+  const report = (o: Partial<ArtifactReport>): ArtifactReport => ({ id: 1, at: '2026-12-01T15:00:00.000Z', terminalId: 't9', summary: 's', artifacts: '[]', projectId: 'p1', ...o })
+  const coordinator = { id: 't1', roleId: 'operator', projectId: 'p1' }
+
+  it('counts undelivered reports for this project addressed to a coordinator or to nobody', () => {
+    const waiting = waitingReportsFor(coordinator, [
+      report({ id: 1 }),
+      report({ id: 2, toRole: 'orchestrator' }),
+      report({ id: 3, projectId: null }),
+      report({ id: 4, deliveredAt: '2026-12-01T15:00:05.000Z' }),
+      report({ id: 5, projectId: 'p2' }),
+      report({ id: 6, toRole: 'design' }),
+    ])
+    expect(waiting.map((r) => r.id)).toEqual([1, 2, 3])
+  })
+
+  it('is empty for a lane that is not a coordinator, and for a coordinator with no project', () => {
+    expect(waitingReportsFor({ id: 't2', roleId: 'code', projectId: 'p1' }, [report({})])).toEqual([])
+    expect(waitingReportsFor({ id: 't1', roleId: 'operator' }, [report({})])).toEqual([])
+  })
+})
+
+describe('reportsWaitingNote: the line in a coordinator pane while its reports wait', () => {
+  const at = '2026-12-01T15:00:00.000Z'
+  const later = Date.parse(at) + REPORTS_WAITING_NOTE_AFTER_MS
+
+  it('says how many wait and what for', () => {
+    expect(reportsWaitingNote([{ at }], 'phase running', later)).toBe('1 report waits for this turn to end')
+    expect(reportsWaitingNote([{ at }, { at }], 'unsent text in the composer', later)).toBe('2 reports wait until you send or clear what you typed')
+    expect(reportsWaitingNote([{ at }], 'phase asking', later)).toBe('1 report waits until the question is answered')
+  })
+
+  it('says nothing until the oldest report has waited long enough', () => {
+    expect(reportsWaitingNote([{ at }], 'phase running', later - 1)).toBeNull()
+    expect(reportsWaitingNote([{ at: new Date(later).toISOString() }, { at }], 'phase running', later)).not.toBeNull()
+  })
+
+  it('says nothing when no report waits or the pass is serving the lane', () => {
+    expect(reportsWaitingNote([], 'phase running', later)).toBeNull()
+    expect(reportsWaitingNote([{ at }], null, later)).toBeNull()
+    expect(reportsWaitingNote([{ at }], 'in flight', later)).toBeNull()
   })
 })

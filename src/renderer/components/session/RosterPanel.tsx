@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Project, ProjectPatch, Role, TokenUsage } from '../../../shared/types'
-import { ROSTER_MODELS, DEFAULT_ROLE_PROMPTS, rolePresets, roleIdFrom, isCoordinator, reorderRoles, patchRoleIn, removeRoleFrom } from '../../lib/roster'
+import { ROSTER_MODELS, charterOf, laneFromTeam, rolePresets, roleIdFrom, isCoordinator, reorderRoles, patchRoleIn, removeRoleFrom } from '../../lib/roster'
 import { AccentPicker } from '../AccentPicker'
 import { Segmented } from '../Segmented'
 import {
@@ -135,20 +135,8 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
     return () => clearTimeout(t)
   }, [addLaneNonce])
 
-  // Seed a default roster the first time a rosterless project's board is opened; and for
-  // rosters created before role charters existed, backfill the default prompt per known lane.
-  // Only `undefined` prompts are filled — a prompt the user cleared ('') stays cleared.
-  useEffect(() => {
-    if (!project || !onUpdateProject) return
-    // No seeding. A rosterless project (legacy, or brand new) stays empty until the user
-    // adds a lane — `roles` below reads `roster ?? []`, so there is nothing to write.
-    if (!project.roster) return
-    if (project.roster.some((r) => r.prompt === undefined && DEFAULT_ROLE_PROMPTS[r.id])) {
-      onUpdateProject(project.id, {
-        roster: project.roster.map((r) => (r.prompt === undefined && DEFAULT_ROLE_PROMPTS[r.id] ? { ...r, prompt: DEFAULT_ROLE_PROMPTS[r.id] } : r)),
-      })
-    }
-  }, [project, onUpdateProject])
+  // A lane with no charter of its own reads the team's (`charterOf`). Nothing is copied into the
+  // roster: a copy is what made every project hold its own text, out of reach of a team edit.
 
   if (!project) {
     return (
@@ -243,7 +231,7 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
   // with its tuned model/effort/accent/charter intact; there is no form to fill.
   const availablePresets = rolePresets().filter((p) => !roles.some((r) => r.id === p.id))
   const addPreset = (preset: Role) => {
-    setRoles([...roles, { ...preset }])
+    setRoles([...roles, laneFromTeam(preset)])
     setExpanded(null) // a preset arrives configured, so it opens as a ROW, not a card
   }
   const addRole = () => {
@@ -339,7 +327,7 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
               title={picked.length
                 ? `Spawn a session for the ${picked.length} selected lane${picked.length > 1 ? 's' : ''}`
                 : 'Spawn a session for every lane that isn’t already live'}
-              style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.04em', color: picked.length ? 'var(--accent)' : 'var(--fg-muted)', background: 'transparent', border: `1px solid ${picked.length ? 'color-mix(in srgb, var(--accent) 45%, var(--border))' : 'var(--border)'}`, borderRadius: 7, padding: '5px 8px', cursor: 'pointer', outline: 'none' }}
+              style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.04em', color: picked.length ? 'var(--accent)' : 'var(--fg-muted)', background: 'transparent', border: `1px solid ${picked.length ? 'color-mix(in srgb, var(--accent) 45%, var(--border))' : 'var(--border)'}`, borderRadius: 7, padding: '5px 8px', cursor: 'pointer', outline: 'none' }}
             >
               {picked.length ? `Launch ${picked.length} →` : 'Launch all →'}
             </button>
@@ -388,7 +376,7 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
           onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
           spellCheck={false}
           style={{
-            flex: 1, minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--fg)',
+            flex: 1, minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg)',
             background: 'var(--overlay-subtle)', border: '1px solid var(--border)', borderRadius: 7,
             padding: '5px 9px', outline: 'none',
           }}
@@ -416,7 +404,7 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
                 flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 6,
                 padding: '4px 8px', borderRadius: 7, cursor: 'pointer', outline: 'none',
                 background: 'transparent', border: '1px solid var(--border)',
-                fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.04em',
+                fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.04em',
                 color: chatterPaused ? WARN_INK : 'var(--fg-muted)',
               }}
             >
@@ -510,10 +498,10 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
           className={emptyFlash ? 'roster-add-flash' : undefined}
           style={{ padding: '10px 0 4px' }}
         >
-          <p style={{ fontSize: 12.5, color: 'var(--fg)', margin: '0 0 4px', fontWeight: 500 }}>
+          <p style={{ fontSize: 13, color: 'var(--fg)', margin: '0 0 4px', fontWeight: 500 }}>
             No agents yet.
           </p>
-          <p style={{ fontSize: 11.5, lineHeight: 1.55, color: 'color-mix(in srgb, var(--fg) 72%, transparent)', margin: '0 0 14px', maxWidth: 520 }}>
+          <p style={{ fontSize: 12, lineHeight: 1.55, color: 'color-mix(in srgb, var(--fg) 72%, transparent)', margin: '0 0 14px', maxWidth: 520 }}>
             An agent is a lane: a named seat on this project with its own model, reasoning effort
             and standing brief. Launching one starts a Claude Code session on it. Start from a
             template — you can rename, retune or remove any of them afterwards.
@@ -689,7 +677,9 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
     if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
   }, [])
   const accent = role.accent || 'var(--accent)'
-  const promptPreview = (role.prompt ?? '').trim()
+  const teamCharter = rolePresets().find((p) => p.id === role.id)?.prompt
+  const ownsCharter = role.prompt !== undefined && role.prompt !== teamCharter
+  const promptPreview = charterOf(role).trim()
 
   // Selecting a lane for a batch launch is a property of the CARD, not a checkbox —
   // click anywhere that isn't itself a control. A live lane can't be launched again, so
@@ -884,14 +874,14 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
       {(live || queued > 0 || coordinator) && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 9, flexWrap: 'wrap' }}>
           {live && suspended && (
-            <span data-lane-pill="suspended" title="Its CLI was ended while idle to free memory. Opening it resumes the conversation." style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: 'var(--font-mono)', fontSize: 8.5, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--fg-muted)', border: '1px solid var(--border)', borderRadius: 6, padding: '2px 6px' }}>
+            <span data-lane-pill="suspended" title="Its CLI was ended while idle to free memory. Opening it resumes the conversation." style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--fg-muted)', border: '1px solid var(--border)', borderRadius: 6, padding: '2px 6px' }}>
               {/* A ring, not the filled dot: nothing is running. */}
               <span style={{ width: 5, height: 5, borderRadius: '50%', boxSizing: 'border-box', border: '1px solid var(--fg-muted)' }} />
               suspended
             </span>
           )}
           {live && !suspended && (
-            <span data-lane-pill="live" title="This lane has a live session" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: 'var(--font-mono)', fontSize: 8.5, letterSpacing: '0.1em', textTransform: 'uppercase', color: accent, border: `1px solid color-mix(in srgb, ${accent} 40%, transparent)`, borderRadius: 6, padding: '2px 6px' }}>
+            <span data-lane-pill="live" title="This lane has a live session" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.1em', textTransform: 'uppercase', color: accent, border: `1px solid color-mix(in srgb, ${accent} 40%, transparent)`, borderRadius: 6, padding: '2px 6px' }}>
               <span style={{ width: 5, height: 5, borderRadius: '50%', background: accent }} />
               {/* The phase, not a generic "live" — running/compacting/waiting is the
                   actual answer to "who's doing what right now". */}
@@ -899,12 +889,12 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
             </span>
           )}
           {queued > 0 && (
-            <span title={`${queued} queued task${queued > 1 ? 's' : ''} for this agent`} style={{ fontFamily: 'var(--font-mono)', fontSize: 8.5, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--fg-muted)', border: '1px solid var(--border)', borderRadius: 6, padding: '2px 6px' }}>
+            <span title={`${queued} queued task${queued > 1 ? 's' : ''} for this agent`} style={{ fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--fg-muted)', border: '1px solid var(--border)', borderRadius: 6, padding: '2px 6px' }}>
               {queued} queued
             </span>
           )}
           {coordinator && (
-            <span title="Operator — runs the roster: routes work to the other lanes, does it itself when none fits" style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 8.5, letterSpacing: '0.1em', textTransform: 'uppercase', color: accent, opacity: 0.85 }}>
+            <span title="Operator — runs the roster: routes work to the other lanes, does it itself when none fits" style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.1em', textTransform: 'uppercase', color: accent, opacity: 0.85 }}>
               operates
             </span>
           )}
@@ -957,13 +947,13 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
               something you failed to find, so the row says the rule in the space the control
               occupied. Same right-aligned slot, same muted register as an inherited value — no
               badge, no disabled segmented (a greyed control still implies it could be un-greyed). */}
-          <div style={{ marginLeft: 'auto' }}>
+          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             {isCoordinator(role.id) ? (
               <span
                 data-coordinator-worktree-note
                 title="The coordinator merges lane branches and launches the other lanes — it works in the repository itself, never in a worktree."
                 style={{
-                  fontFamily: 'var(--font-body)', fontSize: 10.5, color: 'var(--fg-muted)',
+                  fontFamily: 'var(--font-body)', fontSize: 11, color: 'var(--fg-muted)',
                   whiteSpace: 'nowrap',
                 }}
               >runs in the repo</span>
@@ -1033,9 +1023,11 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
           {editingPrompt ? (
             <textarea
               autoFocus
-              defaultValue={role.prompt ?? ''}
-              onBlur={(e) => { onPatch({ prompt: e.target.value.trim() }); setEditingPrompt(false) }}
-              onKeyDown={(e) => { if (e.key === 'Escape') { (e.target as HTMLTextAreaElement).value = role.prompt ?? ''; (e.target as HTMLTextAreaElement).blur() } }}
+              defaultValue={charterOf(role)}
+              // Text equal to the team's charter is stored as "no charter of its own", so opening
+              // the editor and leaving it does not cut the lane off from later team edits.
+              onBlur={(e) => { const v = e.target.value.trim(); onPatch({ prompt: teamCharter !== undefined && v === teamCharter.trim() ? undefined : v }); setEditingPrompt(false) }}
+              onKeyDown={(e) => { if (e.key === 'Escape') { (e.target as HTMLTextAreaElement).value = charterOf(role); (e.target as HTMLTextAreaElement).blur() } }}
               rows={4}
               style={{
                 width: '100%', boxSizing: 'border-box', resize: 'vertical', fontFamily: 'var(--font-body)',
@@ -1046,7 +1038,7 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
           ) : (
             <button
               onClick={() => setEditingPrompt(true)}
-              title={promptPreview ? `${promptPreview}\n\nClick to edit this lane's charter` : 'Add a standing charter for this lane'}
+              title={promptPreview ? `${promptPreview}\n\nClick to edit this lane's charter for this project only` : 'Add a standing charter for this lane'}
               style={{
                 display: 'inline-flex', alignItems: 'center', gap: 5, background: 'transparent', border: 'none',
                 padding: 0, cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: 9,
@@ -1056,7 +1048,19 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
               <svg width="6" height="8" viewBox="0 0 6 8" fill="none" style={{ display: 'block' }}>
                 <path d="M1 1l3 3-3 3" stroke="var(--fg-muted)" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
-              {promptPreview ? 'charter' : '+ charter'}
+              {promptPreview ? (ownsCharter ? 'charter · differs from team' : teamCharter !== undefined ? 'charter · from team' : 'charter') : '+ charter'}
+            </button>
+          )}
+          {!editingPrompt && ownsCharter && teamCharter !== undefined && (
+            <button
+              onClick={() => onPatch({ prompt: undefined })}
+              title="Drop this project's charter for the lane and use the team's"
+              style={{
+                marginLeft: 10, background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', outline: 'none',
+                fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--fg-muted)',
+              }}
+            >
+              use team's
             </button>
           )}
         </div>
@@ -1079,7 +1083,7 @@ const ROW_BORDER = 1
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return (
     <div style={{
-      fontFamily: 'var(--font-mono)', fontSize: 9.5, textTransform: 'uppercase',
+      fontFamily: 'var(--font-mono)', fontSize: 10, textTransform: 'uppercase',
       letterSpacing: '0.16em', color: 'var(--fg-muted)', margin: `0 0 8px ${COLUMN_INSET + ROW_BORDER}px`,
     }}>
       {children}
@@ -1113,10 +1117,10 @@ function PresetCard({ preset, onClick }: { preset: Role; onClick: () => void }) 
     >
       <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
         <span style={{ width: 7, height: 7, borderRadius: '50%', background: accent, flexShrink: 0 }} />
-        <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 600, color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <span style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600, color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {preset.name}
         </span>
-        <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)' }}>
+        <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)' }}>
           {model} · {effort}
         </span>
       </span>
@@ -1244,7 +1248,7 @@ function AddAgentControl({ presets, onAddPreset, onAddBlank, openNonce = 0 }: {
               >
                 <span style={{ width: 7, height: 7, borderRadius: '50%', background: p.accent || 'var(--accent)', flexShrink: 0 }} />
                 <span style={{ flex: 1, minWidth: 0, fontSize: 12, color: 'var(--fg)' }}>{p.name}</span>
-                <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)' }}>{model}</span>
+                <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)' }}>{model}</span>
               </button>
             )
           })}
@@ -1254,7 +1258,7 @@ function AddAgentControl({ presets, onAddPreset, onAddBlank, openNonce = 0 }: {
               style={{
                 display: 'flex', alignItems: 'center', width: '100%', textAlign: 'left',
                 padding: '6px 11px', background: 'transparent', border: 'none', outline: 'none',
-                cursor: 'pointer', fontFamily: 'inherit', fontSize: 11.5, color: 'var(--fg-muted)',
+                cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, color: 'var(--fg-muted)',
               }}
               onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--overlay-subtle)' }}
               onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
@@ -1353,7 +1357,7 @@ function LaneRow({
       {/* The pinned config, still readable without opening anything — it's how you tell one
           lane from another when they're all just rows. */}
       <span data-lane-config style={{
-        flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)',
+        flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)',
       }}>
         {/* `· worktree` is suppressed for a coordinator — it never gets one, so naming it here
             would imply a state it can be in. Read off the RESOLVED config rather than the raw
@@ -1363,7 +1367,7 @@ function LaneRow({
 
       {queued > 0 && (
         <span title={`${queued} queued task${queued > 1 ? 's' : ''} for this agent`} style={{
-          flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 8.5, letterSpacing: '0.08em',
+          flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.08em',
           textTransform: 'uppercase', color: 'var(--fg-muted)',
           border: '1px solid var(--border)', borderRadius: 6, padding: '2px 6px',
         }}>
@@ -1372,7 +1376,7 @@ function LaneRow({
       )}
       {coordinator && (
         <span title="Operator — runs the roster: routes work to the other lanes, does it itself when none fits" style={{
-          flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 8.5, letterSpacing: '0.1em',
+          flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.1em',
           textTransform: 'uppercase', color: accent,
         }}>
           operates

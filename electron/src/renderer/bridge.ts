@@ -33,8 +33,19 @@ const decoders = new Map<string, TextDecoder>()
  *  valid UTF-8. That half is worth keeping whatever the transport. */
 const writeQueues = new Map<string, WriteQueue>()
 
+/** The stores `installMockBridge` seeds with fixtures so the browser harness boots populated. */
+const MOCK_SEEDED_KEYS = ['operator.projects', 'operator.savedSessions', 'operator.customNames']
+
 export function installSpikeBridge(): void {
+  // The mock bridge writes fixture projects and sessions into localStorage as it installs. In
+  // this shell those are real stores: with projects on disk the hydrate replaced the fixtures,
+  // but with an empty data folder (a first run, or a dev instance) nothing did, so the app opened
+  // on three projects whose folders do not exist and saved them. Put back what was there.
+  const before = MOCK_SEEDED_KEYS.map((k) => { try { return localStorage.getItem(k) } catch { return null } })
   installMockBridge()
+  MOCK_SEEDED_KEYS.forEach((k, i) => {
+    try { if (before[i] === null) localStorage.removeItem(k); else localStorage.setItem(k, before[i]!) } catch { /* storage unavailable */ }
+  })
   const mock = window.operator as unknown as Record<string, unknown>
   const native = window.__operatorNative ?? {}
 

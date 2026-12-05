@@ -4,6 +4,7 @@
 // so the compiler is what keeps main and renderer in step. There are no channel-name string
 // literals here and no `any` on a payload: both are the usual way an Electron main process
 // drifts a quarter-degree from its renderer and nobody notices for a month.
+import { endable, memorySnapshot, readMemTable } from './lane-memory'
 import { BrowserWindow, dialog, ipcMain, shell, app, nativeImage } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises'
@@ -47,6 +48,8 @@ import { devServerInventory, ageSnapshot } from './dev-servers'
 import { readBusSessions } from './session-bus'
 import { readProjectConfig, laneProjectsDir, type ProjectLayers } from './project-config'
 import type { LastRunRecorder } from './last-run'
+import { laneInstructions } from './lane-instructions'
+import { projectMemory, readProjectDoc, writeProjectDoc, deleteProjectMemory } from './project-memory'
 
 export function broadcast<K extends EventMethod>(win: BrowserWindow, method: K, ...payload: EventPayload<K>): void {
   if (!win.isDestroyed()) win.webContents.send(eventChannel(method), ...payload)
@@ -194,6 +197,20 @@ export function registerIpc(d: Deps): void {
     checkoutGoneList: () => d.checkouts?.list() ?? [],
     // The latest reading, for a renderer that (re)loads after an `onMemoryPressure` event went out.
     memoryPressure: async () => d.memory?.current() ?? null,
+    // What each lane's processes and the app's own hold, from one `ps` snapshot.
+    laneMemory: async () => memorySnapshot(await readMemTable(), d.terminals.list().filter((t) => t.alive).map((t) => ({ id: t.id, pid: t.pid })), process.pid),
+    // End processes a lane started (a dev server, a test runner). The renderer's list is seconds
+    // old, so each pid is checked against a fresh snapshot: only one that is still in this lane's
+    // subtree, and is not its CLI or Operator's MCP server, is signalled.
+    laneProcessesEnd: async (terminalId, pids) => {
+      const lane = d.terminals.list().find((t) => t.id === terminalId && t.alive)
+      if (!lane || !lane.pid || !Array.isArray(pids)) return { ended: 0 }
+      let ended = 0
+      for (const pid of endable(await readMemTable(), lane.pid, pids.map(Number))) {
+        try { process.kill(pid, 'SIGTERM'); ended++ } catch { /* already gone */ }
+      }
+      return { ended }
+    },
     terminalHistory: async (id) => d.terminals.history(id),
     shellSpawn: async (cwd) => d.terminals.spawnShell(cwd),
     getDevPorts: async () => d.terminals.devPorts(),
@@ -383,6 +400,12 @@ export function registerIpc(d: Deps): void {
     loadSessions: () => store.loadSessions(),
     loadProjects: () => store.loadProjects(),
     loadRoleDefaults: () => store.loadRoleDefaults(),
+    loadTeam: () => store.loadTeam(),
+    projectMemory: (projectPath) => projectMemory(String(projectPath)),
+    projectDocRead: (projectPath, path) => readProjectDoc(String(projectPath), String(path)),
+    projectDocWrite: (projectPath, path, text) => writeProjectDoc(String(projectPath), String(path), String(text ?? '')),
+    projectMemoryDelete: (projectPath, path) => deleteProjectMemory(String(projectPath), String(path)),
+    laneInstructions: (sessionId, cwd) => laneInstructions(typeof sessionId === 'string' && /^[0-9a-f-]{36}$/i.test(sessionId) ? sessionId : undefined, String(cwd ?? '')),
     backupProjects: (stamp) => store.backupProjects(stamp),
     planLimits: (force) => fetchPlanLimits(force ?? false),
 
@@ -485,6 +508,7 @@ export function registerIpc(d: Deps): void {
     },
     saveProjects: (projects) => { void store.saveProjects(projects) },
     saveRoleDefaults: (defaults) => { void store.saveRoleDefaults(defaults) },
+    saveTeam: (team) => { void store.saveTeam(team) },
     setActiveSession: () => {},
     openExternal: (url) => { if (/^https?:\/\//i.test(url)) void shell.openExternal(url) },
     // The renderer asks on every mount, and since crash recovery a mount is not always something

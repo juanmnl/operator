@@ -176,7 +176,7 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
         // Mono, matching the landing's session panel rows.
         fontFamily: 'var(--font-mono)',
         color: 'var(--fg)',
-        fontSize: 11.5,
+        fontSize: 12,
         // Tight line-box so the text centres exactly in the fixed 32px row — an inherited
         // tall line-height leaves descent space below the glyph, reading as "sits high".
         lineHeight: 1,
@@ -220,6 +220,9 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap',
           minWidth: 0,
+          // The row's line-height is 1, and with `overflow: hidden` a box that tall cuts the
+          // descenders of a lowercase name. This box is taller; the row still centres it.
+          lineHeight: 1.4,
         }}
       >
         {editing ? (
@@ -280,7 +283,7 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
         <span
           title={`Agent ${fanInfo.index} of ${fanInfo.total} in a parallel fan-out`}
           style={{
-            fontSize: 8,
+            fontSize: 9,
             fontWeight: 600,
             color: 'var(--accent)',
             background: 'var(--overlay-subtle)',
@@ -314,7 +317,7 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
         <span
           style={{
             flexShrink: 0,
-            fontSize: 9.5,
+            fontSize: 10,
             textTransform: 'uppercase',
             letterSpacing: '0.1em',
             color: phaseColor,
@@ -333,7 +336,7 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
         <span
           title={`Effort: ${effortLevel}`}
           style={{
-            fontSize: 8,
+            fontSize: 9,
             fontWeight: 600,
             color: 'var(--fg-muted)',
             
@@ -402,7 +405,7 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
         }}>
           {currentTask && (
             <div style={{
-              fontSize: 10.5, color: 'var(--fg-muted)',
+              fontSize: 11, color: 'var(--fg-muted)',
               display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden',
             }}>
               {currentTask}

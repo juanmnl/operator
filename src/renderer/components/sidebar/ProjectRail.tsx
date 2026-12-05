@@ -125,6 +125,9 @@ const ORB = 24
  *  thing FIX-5 put there. So the mark column stays 24 wide (the labels after it stay on one x) and
  *  the glyph hugs its left. */
 const ADD_GLYPH = 20
+/** COLLAPSED the `+` stands alone under the discs, so it is drawn smaller than they are: 14px of
+ *  ink centred in the 36px box, on the axis. */
+const ADD_GLYPH_COLLAPSED = 14
 /** Air between member rows, expanded. The tinted rows used to stack flush, so a selected row's
  *  fill butted against its neighbours and each member stopped reading as its own object.
  *
@@ -411,7 +414,7 @@ export function ProjectRail({
             to put it, and a blank strip beside a visible gallery is not ambiguous. */}
         {shown.length === 0 && expanded && (
           <div data-rail-empty style={{
-            fontFamily: 'var(--font-mono)', fontSize: 9.5, textTransform: 'uppercase',
+            fontFamily: 'var(--font-mono)', fontSize: 10, textTransform: 'uppercase',
             letterSpacing: '0.1em', color: 'var(--fg-muted)', padding: '6px 12px',
           }}>nothing running</div>
         )}
@@ -536,10 +539,10 @@ export function ProjectRail({
                   member column — so starting work does not lift the group by a row. */}
               <div data-member-column style={{
                 display: 'flex', flexDirection: 'column',
-                // Header → first member is 4px; members are `MEMBER_GAP` apart. Collapsed they
-                // stay flush: the orbs are a column of discs, not a stack of tinted rows, so the
-                // air that separates the rows has nothing to separate there.
-                ...(expanded ? { gap: MEMBER_GAP, marginTop: 4 } : null),
+                // Header → first member is 4px; members are `MEMBER_GAP` apart. THE SAME AT BOTH
+                // WIDTHS: this was expanded-only, so ⌘B moved every row below the first by 4px plus
+                // 6px per member.
+                gap: MEMBER_GAP, marginTop: 4,
               }}>
               {live.length === 0 && (
                 <HomeRow
@@ -592,7 +595,10 @@ export function ProjectRail({
                   those agents" switched the active project instead. Nothing is hidden now, so
                   there is no count to show and no second verb to confuse it with. */}
 
-              {expanded && open && (onAddLane || onAgentMenu) && (
+              {/* AT BOTH WIDTHS. It was expanded-only, so ⌘B added a row to the open group and
+                  moved every group below it. Collapsed it is the same row with the glyph alone,
+                  centred on the axis like the Home mark. */}
+              {open && (onAddLane || onAgentMenu) && (
                 /* INSIDE the group, so it plainly adds to THIS project — which the
                    header-adjacent `+` never quite did.
                    TWO VERBS, NEVER SHARING A GLYPH: this opens a MENU that names both, rather
@@ -613,10 +619,10 @@ export function ProjectRail({
                   aria-label={idleLanes.length ? 'Start an agent' : 'Add an agent on the roster'}
                   style={{
                     flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, width: '100%',
-                    height: MEMBER_BOX, padding: `0 8px 0 ${ROW_INSET_L}px`, boxSizing: 'border-box',
+                    height: MEMBER_BOX, padding: `0 8px 0 ${collapsed ? MEMBER_INSET_L : ROW_INSET_L}px`, boxSizing: 'border-box',
                     background: 'transparent', border: 'none', borderRadius: 8,
                     color: 'var(--fg-muted)', cursor: 'pointer', outline: 'none',
-                    fontFamily: 'var(--font-body)', fontSize: 11.5, textAlign: 'left',
+                    fontFamily: 'var(--font-body)', fontSize: 12, textAlign: 'left',
                   }}
                   onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--overlay-subtle)'; e.currentTarget.style.color = 'var(--fg)' }}
                   onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--fg-muted)' }}
@@ -625,12 +631,12 @@ export function ProjectRail({
                       lands on the strip's one left edge, the label after it stays on the same x as
                       every lane's, and the glyph itself is the orb's junior rather than its equal.
                       The stroke is scaled so the painted line stays 1.2 whatever the size is. */}
-                  <span style={{ width: ORB, display: 'grid', placeItems: 'center start', flexShrink: 0 }}>
-                    <svg width={ADD_GLYPH} height={ADD_GLYPH} viewBox="0 0 16 16" fill="none">
-                      <path d="M8 0.4v15.2M0.4 8h15.2" stroke="currentColor" strokeWidth={16 * 1.2 / ADD_GLYPH} strokeLinecap="round" />
+                  <span style={{ width: collapsed ? MEMBER_BOX : ORB, display: 'grid', placeItems: collapsed ? 'center' : 'center start', flexShrink: 0 }}>
+                    <svg width={collapsed ? ADD_GLYPH_COLLAPSED : ADD_GLYPH} height={collapsed ? ADD_GLYPH_COLLAPSED : ADD_GLYPH} viewBox="0 0 16 16" fill="none">
+                      <path d="M8 0.4v15.2M0.4 8h15.2" stroke="currentColor" strokeWidth={16 * 1.2 / (collapsed ? ADD_GLYPH_COLLAPSED : ADD_GLYPH)} strokeLinecap="round" />
                     </svg>
                   </span>
-                  <span style={{ transition: REVEAL, whiteSpace: 'nowrap' }}>{idleLanes.length ? 'Start an agent' : 'Add an agent'}</span>
+                  {expanded && <span style={{ transition: REVEAL, whiteSpace: 'nowrap' }}>{idleLanes.length ? 'Start an agent' : 'Add an agent'}</span>}
                 </button>
               )}
               </div>
@@ -865,18 +871,8 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
           >previous</button>
         )}
       </div>
-      {/* The path, under the OPEN group's name only, expanded only. Collapsed, the hover card
-          carries it.
-          ON `ROW_INSET_L` LIKE EVERYTHING ELSE, and it was a bare 8 that agreed with the edge only
-          because the edge happened to be 8 too — the moment the inset moved, the path was the one
-          line in the strip still starting 4px left of the name above it. Assertion L does not
-          cover it (it measures the header, the orb and the `+`), so nothing would have caught it. */}
-      {!collapsed && open && project.path && (
-        <div data-rail-path style={{
-          padding: `0 8px 2px ${ROW_INSET_L}px`, fontFamily: 'var(--font-mono)', fontSize: 9.5,
-          color: 'var(--fg-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-        }}>{tildePath(project.path)}</div>
-      )}
+      {/* NO PATH LINE HERE. It used to sit under the open group's name at 264 only, so ⌘B added a
+          row and moved every group below it. The hover card carries the path at both widths. */}
       {hoverCard.card && (
         <div style={{
           position: 'fixed', top: hoverCard.card.top, left: hoverCard.card.left, zIndex: 60,
@@ -886,16 +882,16 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
           pointerEvents: 'none', fontFamily: 'var(--font-mono)', lineHeight: 1.35,
         }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, whiteSpace: 'nowrap' }}>
-            <span data-rail-card-name style={{ fontSize: 11.5, color: 'var(--fg)' }}>{project.name}</span>
+            <span data-rail-card-name style={{ fontSize: 12, color: 'var(--fg)' }}>{project.name}</span>
             {label && (
               <span style={{
-                fontSize: 9.5,
+                fontSize: 10,
                 color: label.accent ? 'color-mix(in srgb, var(--accent) 70%, var(--fg))' : 'var(--fg-muted)',
               }}>{label.text}</span>
             )}
           </div>
           {project.path && (
-            <div style={{ fontSize: 9.5, color: 'var(--fg-muted)', marginTop: 2, whiteSpace: 'nowrap' }}>
+            <div style={{ fontSize: 10, color: 'var(--fg-muted)', marginTop: 2, whiteSpace: 'nowrap' }}>
               {tildePath(project.path)}
             </div>
           )}
@@ -935,7 +931,7 @@ function HomeRow({ collapsed, current, onClick }: { collapsed: boolean; current:
         border: 'none', borderRadius: 8,
         color: current ? 'var(--fg)' : 'var(--fg-muted)',
         cursor: 'pointer', outline: 'none', textAlign: 'left',
-        fontFamily: 'var(--font-body)', fontSize: 11.5, lineHeight: 1,
+        fontFamily: 'var(--font-body)', fontSize: 12, lineHeight: 1,
         transition: 'background 120ms ease',
       }}
       onMouseEnter={() => setHover(true)}
@@ -1086,7 +1082,7 @@ function RailOrb({ session, active, accent, initial, effortLevel, drag, onSelect
           maxWidth: 260, padding: '7px 10px', borderRadius: 'var(--radius-sm)',
           background: 'var(--bg-surface)',
           boxShadow: '0 4px 16px rgba(0,0,0,0.35), inset 0 0 0 1px color-mix(in srgb, var(--fg) 12%, transparent)',
-          pointerEvents: 'none', fontFamily: 'var(--font-mono)', fontSize: 11.5, lineHeight: 1.35,
+          pointerEvents: 'none', fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: 1.35,
           color: 'var(--fg)', whiteSpace: 'nowrap',
         }}>
           {/* THIS is the width the ask was really about: collapsed, the disc is the whole lane,
@@ -1188,12 +1184,19 @@ function MemberRow({ session, project, role, active, accent, customName, effortL
         }
         setEdge(null)
       })}
-      style={{
-        // Constant transparent rules, so showing the drop line cannot shift the stack.
-        borderTop: `2px solid ${edge === 'before' ? 'var(--accent)' : 'transparent'}`,
-        borderBottom: `2px solid ${edge === 'after' ? 'var(--accent)' : 'transparent'}`,
-      }}
-    >{row}</div>
+      // The drop line is out of flow, as on the collapsed orb. It was a pair of 2px transparent
+      // borders, which made this row 40 high against the orb's 36 and moved the stack on ⌘B.
+      style={{ position: 'relative' }}
+    >
+      {row}
+      {edge && (
+        <span style={{
+          position: 'absolute', left: ROW_INSET_L, right: 4, height: 2, borderRadius: 1,
+          ...(edge === 'before' ? { top: -1 } : { bottom: -1 }),
+          background: 'var(--accent)', pointerEvents: 'none',
+        }} />
+      )}
+    </div>
   )
 }
 
@@ -1438,7 +1441,7 @@ function RailFoot({ collapsed, planText, agentsActive, onOpenAgents, tuningActiv
           data-sidebar-identity
           title={`Operator${version ? ` v${version}` : ''}`}
           style={{
-            minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)',
+            minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)',
             fontVariantNumeric: 'tabular-nums',
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           }}

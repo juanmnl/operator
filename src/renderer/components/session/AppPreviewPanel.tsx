@@ -996,7 +996,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
                 onClick={() => setPreset(p.id)}
                 title={p.id === 'fit' ? 'Fit to panel' : `${p.id}px wide`}
                 style={{
-                  fontFamily: "var(--font-body)", fontSize: 9.5, fontWeight: 600,
+                  fontFamily: "var(--font-body)", fontSize: 10, fontWeight: 600,
                   padding: '2px 6px', borderRadius: 4, border: 'none', cursor: 'pointer', outline: 'none',
                   background: 'transparent',
                   color: preset === p.id ? 'var(--accent)' : OFF_INK,
@@ -1006,7 +1006,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
             {readout && (
               <span
                 title="Device width · scaled down to fit"
-                style={{ marginLeft: 6, fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+                style={{ marginLeft: 6, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
               >{readout}</span>
             )}
           </span>
@@ -1142,7 +1142,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             {onDispatch && <button onClick={() => sendPendingPick('console')} title="Send this note to the Console now" style={sendBtn}>→ Console</button>}
             {onSendToTasks && <button onClick={() => sendPendingPick('tasks')} title="Add this note as a task in the queue" style={sendBtn}>→ Tasks</button>}
-            <button onClick={clearPendingPick} style={{ ...retryBtn, marginRight: 0, marginLeft: 'auto', fontSize: 10.5, padding: '3px 9px', color: 'var(--fg-muted)' }}>Discard</button>
+            <button onClick={clearPendingPick} style={{ ...retryBtn, marginRight: 0, marginLeft: 'auto', fontSize: 11, padding: '3px 9px', color: 'var(--fg-muted)' }}>Discard</button>
           </div>
         </div>
         )
@@ -1289,7 +1289,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
                   that annotate sends more than a coordinate. Mirrors composeMessage's header. */}
               <div style={{
                 display: 'flex', alignItems: 'center', gap: 5, marginBottom: 6, fontFamily: 'var(--font-mono)',
-                fontSize: 9.5, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden',
+                fontSize: 10, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden',
               }}>
                 <span style={{ color: 'var(--accent)', flexShrink: 0 }}>{deviceLabel}</span>
                 <span style={{ opacity: 0.5, flexShrink: 0 }}>·</span>
@@ -1335,9 +1335,9 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
                 </div>
               )}
               <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                <button onClick={saveDraft} title="Keep this note in the punch-list without sending" style={{ ...retryBtn, marginRight: 0, fontSize: 10.5, padding: '3px 9px' }}>Save</button>
-                {!draft.isNew && <button onClick={deleteDraft} style={{ ...retryBtn, marginRight: 0, fontSize: 10.5, padding: '3px 9px' }}>Delete</button>}
-                <button onClick={cancelDraft} style={{ ...retryBtn, marginRight: 0, marginLeft: 'auto', fontSize: 10.5, padding: '3px 9px', color: 'var(--fg-muted)' }}>Cancel</button>
+                <button onClick={saveDraft} title="Keep this note in the punch-list without sending" style={{ ...retryBtn, marginRight: 0, fontSize: 11, padding: '3px 9px' }}>Save</button>
+                {!draft.isNew && <button onClick={deleteDraft} style={{ ...retryBtn, marginRight: 0, fontSize: 11, padding: '3px 9px' }}>Delete</button>}
+                <button onClick={cancelDraft} style={{ ...retryBtn, marginRight: 0, marginLeft: 'auto', fontSize: 11, padding: '3px 9px', color: 'var(--fg-muted)' }}>Cancel</button>
               </div>
             </div>
           )}
@@ -1454,7 +1454,7 @@ const retryBtn: React.CSSProperties = {
 // Send-target buttons inside the annotation card (→ Console / → Tasks).
 const sendBtn: React.CSSProperties = {
   flexShrink: 0, height: 24, padding: '0 8px', display: 'flex', alignItems: 'center',
-  fontFamily: 'var(--font-body)', fontSize: 10.5, fontWeight: 600, cursor: 'pointer',
+  fontFamily: 'var(--font-body)', fontSize: 11, fontWeight: 600, cursor: 'pointer',
   outline: 'none', borderRadius: 5, background: 'transparent', color: 'var(--accent)',
   border: '1px solid color-mix(in srgb, var(--accent) 45%, var(--border))',
 }

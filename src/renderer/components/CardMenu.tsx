@@ -118,7 +118,7 @@ export function CardMenu({ items, onClose, at, title }: {
       {title && (
         <div data-card-menu-title style={{
           padding: '5px 11px 4px', maxWidth: 220,
-          fontFamily: 'var(--font-mono)', fontSize: 9.5, color: 'var(--fg-muted)',
+          fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)',
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
           {title}
@@ -148,7 +148,7 @@ export function CardMenu({ items, onClose, at, title }: {
               display: 'block', width: '100%', textAlign: 'left', padding: '6px 11px',
               background: 'transparent', border: 'none', outline: 'none',
               cursor: it.disabled ? 'default' : 'pointer', opacity: it.disabled ? 0.4 : 1,
-              fontFamily: 'var(--font-body)', fontSize: 11.5,
+              fontFamily: 'var(--font-body)', fontSize: 12,
               color: it.danger ? 'var(--color-error, #f85149)' : 'var(--fg)',
             }}
             onMouseEnter={(e) => { if (!it.disabled) e.currentTarget.style.background = 'var(--overlay-subtle)' }}

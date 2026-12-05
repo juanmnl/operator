@@ -482,7 +482,7 @@ for (const [key, label] of THEMES) {
   }))
   await p.screenshot({ path: `${OUT}/${key}-9-folderprefs.png` })
 
-  // AgentsHubView (grid measure) and, behind its second tab, AgentLibraryView.
+  // AgentsHubView (grid measure) and, behind its second tab, TeamView.
   // Reached from the RAIL foot now, not the sidebar footer — the hub is cross-project, and the
   // sidebar it used to live in animates to width 0 at the gallery.
   await p.locator('[data-rail-agents]').click()
@@ -512,26 +512,15 @@ for (const [key, label] of THEMES) {
   // (The DEFAULTS tab's probes lived here. That tab was deleted with the global per-role
   //  tier it edited — model/effort/worktree are set on the lane now, and the roster card's own
   //  Segmented probes above already cover the same pinned/inherited/off ink.)
-  await p.locator('[data-page-tab="library"]').click()
+  // The Team tab (it replaced the subagent library): the role editor's field label and hint.
+  await p.locator('[data-page-tab="team"]').click()
   await p.waitForTimeout(700)
-  // The editor pane only exists once an agent is selected — an unselected library has no
-  // Field labels at all, which is why this probe first read as "missing" rather than passing.
-  await p.getByText('code-reviewer').first().click().catch(() => {})
-  await p.waitForTimeout(600)
   await p.evaluate(PROBE)
-  settingsProbes.push(...await p.evaluate(() => {
-    const lbl = document.querySelector('label')
-    if (lbl) {
-      lbl.setAttribute('data-probe-field', '')
-      const hint = lbl.parentElement?.querySelector('p')
-      if (hint) hint.setAttribute('data-probe-hint', '')
-    }
-    return [
-      window.__contrast('[data-probe-field]', 'agentLibrary · fieldLabel'),
-      window.__contrast('[data-probe-hint]', 'agentLibrary · field hint', true),
-    ]
-  }))
-  await p.screenshot({ path: `${OUT}/${key}-10-agentlibrary.png` })
+  settingsProbes.push(...await p.evaluate(() => [
+    window.__contrast('[data-team-field]', 'team · fieldLabel'),
+    window.__contrast('[data-team-hint]', 'team · field hint', true),
+  ]))
+  await p.screenshot({ path: `${OUT}/${key}-10-team.png` })
 
   // The PLAN METER's popover: percentages, reset lines, and the three threshold fills — the
   // 75%/90% colours must stay distinguishable from the normal one on the LIGHT palettes, which is

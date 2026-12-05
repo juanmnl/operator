@@ -237,7 +237,7 @@ export function TaskBoard(props: TaskBoardProps) {
     return (
       <div ref={shellRef} data-board data-board-empty style={SHELL}>
         <div style={{ margin: 'auto', width: '100%', maxWidth: 480, padding: '0 16px 8vh', textAlign: 'center' }}>
-          <h2 style={{ fontFamily: 'var(--font-disp)', fontSize: 19, fontWeight: 550, letterSpacing: '-0.01em', color: 'var(--fg)', marginBottom: 6 }}>
+          <h2 style={{ fontFamily: 'var(--font-disp)', fontSize: 17, fontWeight: 550, letterSpacing: '-0.01em', color: 'var(--fg)', marginBottom: 6 }}>
             What do you want done?
           </h2>
           <p style={{ fontSize: 12, lineHeight: 1.5, color: 'var(--fg-muted)', marginBottom: 16, textWrap: 'balance' }}>
@@ -252,7 +252,7 @@ export function TaskBoard(props: TaskBoardProps) {
               </span>
             ))}
           </div>
-          <p style={{ fontSize: 10.5, color: 'var(--fg-muted)', marginTop: 10 }}>
+          <p style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 10 }}>
             Tasks move left to right as your agents pick them up.
           </p>
         </div>
@@ -422,7 +422,7 @@ export function TaskBoard(props: TaskBoardProps) {
                 <span data-board-label={c.key} style={LABEL}>{c.title}</span>
                 <span
                   data-board-count={c.key}
-                  style={{ fontFamily: 'var(--font-mono)', fontSize: 9.5, fontVariantNumeric: 'tabular-nums', color: n > 0 ? 'var(--fg)' : 'var(--fg-muted)' }}
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: 10, fontVariantNumeric: 'tabular-nums', color: n > 0 ? 'var(--fg)' : 'var(--fg-muted)' }}
                 >{n}</span>
                 {/* INSIDE THE COLUMN'S OWN NAME. At `marginLeft: auto` this sat on Backlog's
                     right edge, 6px from a 12px grid gap — very nearly equidistant from two
@@ -658,7 +658,7 @@ function RunningCard({ task, role, signal, now, laneLive, landed, diffOpen, onTo
               title={`Open ${role?.name ?? 'this lane'}'s session`}
             >
               <AgentChip role={role} live={laneLive} lostRoleId={role ? undefined : task.roleId} />
-              <span style={{ color: 'var(--fg-muted)', fontSize: 9.5 }}>→</span>
+              <span style={{ color: 'var(--fg-muted)', fontSize: 10 }}>→</span>
             </button>
           ) : (
             <AgentChip role={role} live={laneLive} lostRoleId={role ? undefined : task.roleId} />
@@ -776,7 +776,7 @@ function WaitingCard({ record, from, to, onApprove, onReject, onOpenLane, onRetr
                 onChange={(e) => { if (e.target.value) onAssign?.(record.id, e.target.value) }}
                 disabled={!onAssign || !(roles ?? []).length}
                 style={{
-                  font: 'inherit', fontSize: 10.5, color: 'var(--fg)', background: 'transparent',
+                  font: 'inherit', fontSize: 11, color: 'var(--fg)', background: 'transparent',
                   border: 'none', outline: 'none', cursor: 'pointer', maxWidth: 120,
                 }}
               >
@@ -919,7 +919,7 @@ function DoneCard({ task, role, laneLive, results, resultOpen, onToggleResult, d
               abandoned is noise that says nothing about THIS task; `unseen` states the only fact
               that differs from its neighbours — nobody watched it finish. */}
           {unconfirmed && (
-            <span data-card-unconfirmed title="Closed automatically: nobody saw this one finish" style={{ ...LABEL, fontSize: 8.5, letterSpacing: '0.06em' }}>
+            <span data-card-unconfirmed title="Closed automatically: nobody saw this one finish" style={{ ...LABEL, fontSize: 9, letterSpacing: '0.06em' }}>
               unseen
             </span>
           )}
@@ -984,7 +984,7 @@ function TaskResultCard({ results }: { results: ReportRow[] }) {
             {/* A report nobody was ever shown is the one thing here that means something is broken
                 right now, and the card says so instead of smoothing it over. */}
             {r.state === 'written' && (
-              <span data-card-result-unshown title="Stored, but the recipient was never told — the announcer may be broken" style={{ fontFamily: 'var(--font-mono)', fontSize: 8.5, letterSpacing: '0.06em', textTransform: 'uppercase', color: WARN_INK }}>
+              <span data-card-result-unshown title="Stored, but the recipient was never told — the announcer may be broken" style={{ fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', color: WARN_INK }}>
                 {reportStateLabel(r.state)}
               </span>
             )}
@@ -1028,7 +1028,7 @@ function AgentChip({ role, live, fallback = 'Unassigned', lostRoleId }: {
     >
       <span style={{ width: 6, height: 6, borderRadius: '50%', flexShrink: 0, background: fill }} />
       <span style={{
-        fontFamily: 'var(--font-mono)', fontSize: 9.5, whiteSpace: 'nowrap',
+        fontFamily: 'var(--font-mono)', fontSize: 10, whiteSpace: 'nowrap',
         overflow: 'hidden', textOverflow: 'ellipsis',
         color: role ? laneTextColor(role.accent) : 'var(--fg-muted)',
       }}>{label}</span>
@@ -1070,7 +1070,7 @@ function CheckChip({ task }: { task: ProjectTask }) {
       data-card-check={s}
       title={s === 'running' ? 'Check running…' : (task.check.output || 'no output')}
       style={{
-        flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5,
+        flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10,
         color: s === 'pass' ? 'var(--add-fg)' : s === 'fail' ? 'var(--del-fg)' : 'var(--fg-muted)',
       }}
     >{s === 'running' ? '⋯ check' : s === 'pass' ? '✓ check' : '✗ check'}</span>
@@ -1243,7 +1243,7 @@ function AssigneePicker({ roles, value, onChange, liveRoles, placeholder = 'Assi
     <span className="tb-assignee" data-card-assignee={value} title={lost ? `Assigned to "${value}", which is no longer on the roster — pick a lane to send it.` : undefined}>
       <span style={{ width: 6, height: 6, borderRadius: '50%', flexShrink: 0, background: fill }} />
       <span style={{
-        fontFamily: 'var(--font-mono)', fontSize: 9.5, maxWidth: 88,
+        fontFamily: 'var(--font-mono)', fontSize: 10, maxWidth: 88,
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         color: role ? laneTextColor(role.accent) : 'var(--fg-muted)',
       }}>{role ? role.name : lost ? `${value} — gone` : placeholder}</span>
@@ -1277,7 +1277,7 @@ const META_ROW: React.CSSProperties = {
 }
 
 const TIME: React.CSSProperties = {
-  flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5,
+  flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10,
   fontVariantNumeric: 'tabular-nums', color: 'var(--fg-muted)',
 }
 

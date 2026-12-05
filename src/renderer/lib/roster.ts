@@ -1,4 +1,5 @@
 import type { Project, Role } from '../../shared/types'
+import { applyTeam, getTeam } from './team'
 import { reorderByIds } from './reorder'
 
 // The orchestration model set — Claude Code accepts each of these as a `--model` / `/model`
@@ -85,12 +86,13 @@ export function migrateLegacyCoordinator(p: Project): Project {
 // thing that decides a launch's model, effort, permission mode or worktree posture.
 
 const OPERATOR_CHARTER =
-  'You are Operator — you operate this project. Know the team (the lanes below), and route each ' +
-  'task to the best-suited one — several precise dispatches beat one vague ' +
-  'one. Keep your own drafted and pending steps in Claude Code’s task list (TaskCreate/TaskUpdate) so ' +
-  'they show in Operator’s Plan tab; don’t print that list into chat and never label it private. ' +
-  'Check returned work against the goal. If no lane fits a task, or the ' +
-  'right one isn’t available, do it yourself rather than forcing a bad fit.'
+  'Know the team (the lanes below) and route each task to the best-suited lane; several precise ' +
+  'dispatches work better than one vague one. If no lane fits or the right one isn’t available, ' +
+  'do it yourself. Check returned work against the goal. Say in one line what you are about to do ' +
+  'before the first tool call of a turn, and give a one-line update at each milestone: the user ' +
+  'sees nothing else until the turn ends. Keep drafted and pending steps in Claude Code’s task ' +
+  'list (TaskCreate/TaskUpdate), which Operator’s Plan tab shows; don’t print that list into chat ' +
+  'or call it private.'
 
 /** The RETURN path, appended to every lane's orchestration note — coordinator included.
  *
@@ -123,27 +125,24 @@ const OPERATOR_CHARTER =
  *  BOTH PATHS WORK for one release. The sentinel is unchanged and still the fallback the tool's
  *  own timeout message points at. */
 const DISPATCH_PROTOCOL =
-  'Delegate: `mcp__operator__dispatch(lane, task)`. It ROUTES, it does not deliver: Operator ' +
-  'resolves the lane and applies the brakes, then answers JSON. On `send`, call `SendMessage` ' +
+  'Delegate with `mcp__operator__dispatch(lane, task)`. It routes and does not deliver: Operator ' +
+  'resolves the lane, applies its send limits, and answers JSON. On `send`, call `SendMessage` ' +
   'with its `to` and `text`; on `launching` it starts that lane with your task as its ' +
   'brief and you send nothing — either way the work starts. On `refused` nothing was sent: read ' +
-  '`reason`, and retry only for a bad lane name. If no lane fits, do it yourself. Fallback:\n' +
+  '`reason`, and retry only for a bad lane name. Fallback, alone on its own line:\n' +
   'OPERATOR-DISPATCH [<lane-id>] <task>\n'
 
 const REPLY_PROTOCOL =
-  `To send a line to another lane, output it EXACTLY in this form, alone on its own line:\n` +
+  `To send a line to another lane, output it in exactly this form, alone on its own line:\n` +
   `OPERATOR-REPLY [<lane-id>] <one line>\n` +
-  `Address a SPECIFIC lane by its id. It is typed into that lane's session, so it interrupts a ` +
-  `working agent — which is why it is worth doing only when the message changes what that lane ` +
-  `should do next. Delivery is not guaranteed: it is dropped if the lane isn't running, and it ` +
-  `stops being delivered once a chain of replies has gone several hops with no human in it — ` +
-  `whether or not you and that lane are the pair going back and forth. You are told neither. It ` +
-  `does NOT replace a result file: if your brief names an output path, write that file. The reply ` +
-  `is the headline; the file is the work.\n` +
-  `Send only when that lane needs to know something: a task it is waiting on is FINISHED (one ` +
-  `line — what landed, and where the detail is), you are BLOCKED on something that belongs to ` +
-  `it, or you found something that CHANGES its work. Do not narrate: no "starting now", no ` +
-  `step-by-step, no thinking aloud, no restating the task. One line, and only when it earns one.`
+  `Address one lane by its id. The line is typed into that lane's session and interrupts a working ` +
+  `agent, so send one only when it changes what that lane should do next: a task it is waiting on ` +
+  `is finished (say what landed and where the detail is), you are blocked on something that ` +
+  `belongs to it, or you found something that changes its work. Leave out progress narration such ` +
+  `as "starting now", step-by-step updates and restating the task. Delivery is not guaranteed: the ` +
+  `line is dropped if the lane isn't running, and replies stop being delivered once a chain has ` +
+  `gone several hops with no human in it; you are told neither. A reply does not replace a result ` +
+  `file: if your brief names an output path, write that file.`
 
 /** THE ARTIFACT PLANE, asked for — the half of `dev/briefs/2026-08-05-artifact-plane.md` that the
  *  tools alone could not deliver. The spike named the risk exactly: *"same charter-dependency risk
@@ -172,19 +171,22 @@ const REPLY_PROTOCOL =
 /** WHERE A RESULT GOES. Worker lanes only — the coordinator IS Operator, so "call this to reach
  *  Operator" would be the wrong half of the plane for it (see its own paragraph below). */
 const REPORT_ARTIFACTS =
-  `\nWhen you finish a piece of work, call \`mcp__operator__report\` — summary, the taskId if it came from ` +
-  `one, and the result in \`artifacts\` as CONTENT, never a path. A file you write lives in YOUR ` +
-  `checkout and every other lane has a different one, so a path is unreadable to them. Still ` +
-  `write the file when your brief names one: the file is for the human, the report is what makes ` +
-  `it reachable.`
+  `\nWhen you finish a piece of work, call \`mcp__operator__report\` with a summary, the taskId if ` +
+  `the work came from a task, and the result itself in \`artifacts\` as content rather than a path: ` +
+  `a file you write lives in your checkout and every other lane has a different one, so they cannot ` +
+  `read a path. Still write the file when your brief names one; the file is for the user, and the ` +
+  `report is what other lanes can read. Keep the report short: lead with the result, then what ` +
+  `changed and what you verified, and leave out the account of how you got there. Use subagents ` +
+  `only for independent work that can run in parallel or would fill your context; do small ` +
+  `lookups yourself.`
 
 /** THE COMPLETION SIGNAL. Shared, because a coordinator has its own tasks and leaks them exactly
  *  the same way — stated ONCE and composed into both notes rather than duplicated, which is what
  *  a first attempt at this did (it appended the sentence twice, run together mid-line). */
 const REPORT_TASK_STATUS =
-  `\nWhen a task you were given is finished, call \`mcp__operator__task_status\`(id, 'done') THEN — not at ` +
-  `the end of your session, which is the only other moment Operator can infer it. Use 'blocked' ` +
-  `if you stopped and cannot continue.`
+  `\nWhen a task you were given is finished, call \`mcp__operator__task_status\`(id, 'done') at that ` +
+  `point rather than at the end of your session, which is the only other moment Operator can infer ` +
+  `it. Use 'blocked' if you stopped and cannot continue.`
 
 /** The coordinator's half: it RECEIVES reports. Worth saying explicitly because its standing
  *  habit is to go hunting for a lane's `*-RESULT.md`, which it cannot read and which is the
@@ -285,6 +287,19 @@ export const LEGACY_ROLE_CHARTERS: Record<string, string[]> = {
   ],
 }
 
+/** The coordinator's stock wordings that a rewrite replaced, newest last. Not in
+ *  `LEGACY_ROLE_CHARTERS`: that table is the worker charters, which share the NO_COMMISSIONING
+ *  suffix. Wordings older than these are frozen in lib/prune-seeded-lanes. */
+export const SUPERSEDED_COORDINATOR_CHARTERS: string[] = [
+  // Until 2026-12-04.
+    'You are Operator — you operate this project. Know the team (the lanes below), and route each ' +
+    'task to the best-suited one — several precise dispatches beat one vague ' +
+    'one. Keep your own drafted and pending steps in Claude Code’s task list (TaskCreate/TaskUpdate) so ' +
+    'they show in Operator’s Plan tab; don’t print that list into chat and never label it private. ' +
+    'Check returned work against the goal. If no lane fits a task, or the ' +
+    'right one isn’t available, do it yourself rather than forcing a bad fit.',
+]
+
 /** Every superseded stock wording of a worker charter, verbatim: each legacy body both with and
  *  without NO_COMMISSIONING, because that clause was appended in an earlier, separate edit. */
 export function legacyStockCharters(roleId: string): string[] {
@@ -303,7 +318,8 @@ export function migrateStockCharters(p: Project): Project {
   if (!roster?.length) return p
   let changed = false
   const next = roster.map((r) => {
-    if (r.prompt === undefined || !legacyStockCharters(r.id).includes(r.prompt)) return r
+    const legacy = isCoordinator(r.id) ? SUPERSEDED_COORDINATOR_CHARTERS : legacyStockCharters(r.id)
+    if (r.prompt === undefined || !legacy.includes(r.prompt)) return r
     changed = true
     return { ...r, prompt: DEFAULT_ROLE_PROMPTS[r.id] }
   })
@@ -318,6 +334,13 @@ export function migrateStockCharters(p: Project): Project {
  *  more (2026-07-28: a new project arrives with an EMPTY roster and grows on demand), so this
  *  is the menu behind "+ Add agent" and the source a dispatch creates a lane from. */
 export function rolePresets(): Role[] {
+  return applyTeam(builtInRoles(), getTeam())
+}
+
+/** The roles Operator ships with: the team's starting values, and what "Reset" returns a role to.
+ *  Read `rolePresets()` for anything that decides a launch; this is for the Team page and for the
+ *  migrations that ask whether a stored value was ever chosen by a person. */
+export function builtInRoles(): Role[] {
   return [
     // Orchestrator: fast coordination. Research: strong reading, cheaper for breadth. The rest
     // pin the most capable model where quality matters most (code / review / design / infra), Sonnet
@@ -377,8 +400,38 @@ function laneModel(r: Role): string {
   return modelFamilyLabel(r.model ?? rolePresets().find((p) => p.id === r.id)?.model)
 }
 
+/** What a project's roster stores when it takes a role from the team: who the lane is, and
+ *  nothing about how it is configured. Model, effort, worktree, remote and charter are absent, so
+ *  the lane reads them from the team and follows later team edits. Storing the whole role here is
+ *  what used to leave each project with its own copy. */
+export function laneFromTeam(teamRole: Role): Role {
+  return { id: teamRole.id, name: teamRole.name, ...(teamRole.accent ? { accent: teamRole.accent } : {}) }
+}
+
+/** The charter a lane launches with: its own if the project set one, else the team's. An empty
+ *  string is a choice (the project cleared it), so only `undefined` inherits. */
+export function charterOf(r: Role): string {
+  return r.prompt !== undefined ? r.prompt : rolePresets().find((p) => p.id === r.id)?.prompt ?? ''
+}
+
+/** What each built-in role is for, as the coordinator's team list states it. A charter's first
+ *  sentence is written to the lane ("Implement the task, nothing more.") and does not say when to
+ *  pick it. Used only while the lane still has the stock charter: a project that rewrote the
+ *  charter may have changed what the lane is for, and then its own first sentence is shown. */
+export const ROLE_PURPOSE: Record<string, string> = {
+  research: 'reads code, docs and the web and reports findings with a recommendation; changes nothing',
+  code: 'implements a defined change on its own branch and runs the typecheck and tests',
+  review: 'finds defects in a named branch, commit or diff and ranks them; does not fix them',
+  design: 'UI and UX work: builds with the design system and checks the result in the running app',
+  qa: 'reproduces bugs, writes or specifies tests, and reports pass or fail for what it exercised',
+  infra: 'build, CI, release pipeline, dev servers and ports, env vars, dependencies and scripts',
+}
+
 function laneSummary(r: Role): string {
-  const purpose = r.prompt?.trim().split(/(?<=[.!?])\s/)[0]?.slice(0, 90)
+  const charter = charterOf(r)
+  const purpose = charter === DEFAULT_ROLE_PROMPTS[r.id] && ROLE_PURPOSE[r.id]
+    ? ROLE_PURPOSE[r.id]
+    : charter.trim().split(/(?<=[.!?])\s/)[0]?.slice(0, 90)
   return `"${r.name}" (id: ${r.id}, ${laneModel(r)})${purpose ? ` — ${purpose}` : ''}`
 }
 
@@ -447,16 +500,27 @@ export function orchestrationNote(projectName: string, role: Role, roster: Role[
   const siblings = roster.filter((r) => r.id !== role.id)
   // The lane's standing charter (Role.prompt) rides along so the agent knows HOW its
   // role works, not just which lane it is.
-  const charter = role.prompt?.trim() ? `\nYour role charter: ${role.prompt.trim()}\n` : ''
+  const ownCharter = charterOf(role).trim()
+  const charter = ownCharter ? `\nYour role charter: ${ownCharter}\n` : ''
 
   if (isCoordinator(role.id)) {
     const team = siblings.length
       ? siblings.map((r) => `  • ${laneSummary(r)}`).join('\n')
       : '  (no other lanes yet — you’ll be doing the work yourself)'
+    // The rest of the app's team. A dispatch to one of these ids creates the lane in this project
+    // (lib/dispatch does that from the team's definition), so the coordinator can call on a role
+    // the project has never used.
+    const inProject = new Set(roster.map((r) => r.id))
+    const others = rolePresets().filter((r) => !inProject.has(r.id) && !isCoordinator(r.id))
+    const bench = others.length
+      ? `Other roles on the app's team, not yet in this project — a dispatch to one of these ids starts it here:\n` +
+        `${others.map((r) => `  • ${laneSummary(r)}`).join('\n')}\n`
+      : ''
     return (
       `You are Operator — you operate the "${projectName}" project. "Operator" is this app; ` +
       `you are its operating agent, not a separate service.\n` +
       `Your team for this project — the lanes you can delegate to:\n${team}\n` +
+      bench +
       charter +
       DISPATCH_PROTOCOL +
       (opts.busSlug ? busNote(opts.busSlug) : '') +
@@ -475,15 +539,13 @@ export function orchestrationNote(projectName: string, role: Role, roster: Role[
     `You are the "${role.name}" agent (model ${modelFamilyLabel(role.model)}) in the "${projectName}" project, ` +
     `operated by Operator. The project's other agent lanes are: ${list}.\n` +
     charter +
-    `A dispatch to another lane takes this form, alone on its own line:\n` +
+    // The syntax stays because a held dispatch is how a lane proposes work to the user. It used
+    // to promise delivery, which is true only for the coordinator; a lane told that waits on work
+    // that was held.
+    `You can propose work for another lane with a line of this form, alone on its own line:\n` +
     `OPERATOR-DISPATCH [<lane-id>] <the task, one line>\n` +
-    // Corrected when the authority gate shipped: this used to promise "typed into it if it's
-    // running", which is now only true for the coordinator. A lane told its dispatch delivers
-    // will sit waiting on work that was held — and NO_COMMISSIONING in its charter already says
-    // the rule, so the note contradicting it was the worst of both.
-    `but a dispatch from your lane is HELD for the user to approve — Operator does not deliver ` +
-    `it on its own. So don't plan around it: recommend the work to the coordinator instead, do ` +
-    `your own role's work yourself, and stay scoped to it when a task is handed to you.\n` +
+    `Operator holds a dispatch from your lane until the user approves it, so don't wait on one: ` +
+    `do your own role's work yourself and stay scoped to the task you were handed.\n` +
     (opts.sharesMainCheckout ? SHARED_CHECKOUT_NOTE : '') +
     (opts.ownWorktree ? WORKTREE_DONE_NOTE + BRANCH_SAFETY_NOTE : '') +
     (opts.busSlug ? busNote(opts.busSlug) : '') +

@@ -1,5 +1,5 @@
 import type { EffortLevel, Project, Role } from '../../shared/types'
-import { rolePresets, isCoordinator } from './roster'
+import { rolePresets, builtInRoles, legacyStockCharters, isCoordinator } from './roster'
 import { migrateEffort, type StoredEffort } from './effort'
 
 // A LANE'S LAUNCH CONFIG, and the one cascade that resolves it.
@@ -236,13 +236,20 @@ export function migrateGlobalsToLanePins(
 export function clearSeededRoleFields(p: Project): Project {
   const roster = p.roster
   if (!roster?.length) return p
-  const presets = rolePresets()
+  // Against the BUILT-IN roles, not the team: this asks "was this value ever chosen by a person",
+  // and a value the built-in wrote was not. Comparing with the team would also clear a deliberate
+  // project setting the moment the team happened to be edited to the same value.
+  const presets = builtInRoles()
   let changed = false
   const next = roster.map((r) => {
     const preset = presets.find((x) => x.id === r.id)
     if (!preset) return r // a custom lane has no preset to compare against — never touch it
     const out: Role = { ...r }
     let hit = false
+    // The charter the built-in wrote (today's wording or an older stock one) was a copy, made when
+    // every project held its own. Dropping it makes the lane read the team's charter, which is the
+    // same text until someone edits the team.
+    if (r.prompt !== undefined && (r.prompt === preset.prompt || legacyStockCharters(r.id).includes(r.prompt))) { delete out.prompt; hit = true }
     if (r.model === preset.model) { delete (out as Partial<Role>).model; hit = true }
     if (r.effort !== undefined && r.effort === preset.effort) { delete out.effort; hit = true }
     if (!hit) return r

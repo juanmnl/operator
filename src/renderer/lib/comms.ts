@@ -303,6 +303,72 @@ export function coordinatorsToAnnounce<T extends AnnounceTab>(
  *  timer it waited for an unrelated update; on 2026-10-02 that was the next Mac wake, hours later. */
 export const ANNOUNCE_TICK_MS = 5_000
 
+/** How many times one announce line is written to a coordinator without the transcript showing
+ *  it before its reports are marked delivered anyway.
+ *
+ *  An unconfirmed line leaves its reports undelivered so the next pass writes it again, which is
+ *  right for a write that was lost. It had no limit: on 2026-11-20 a coordinator whose transcript
+ *  Operator had stopped reading was typed the same line every 32 s for 14 hours, about 370 turns,
+ *  each of which the lane answered. Two writes cover a lost one; past that the missing
+ *  confirmation says the lane cannot be observed, not that the line did not arrive. */
+export const ANNOUNCE_MAX_UNCONFIRMED = 2
+
+/** Count one unconfirmed write of `line` to `terminalId`. True when the limit is reached: the
+ *  caller marks the line's reports delivered and stops writing it. The count is dropped then, and
+ *  by `announceConfirmed`. */
+export function announceUnconfirmed(counts: Map<string, number>, terminalId: string, line: string): boolean {
+  const key = `${terminalId}\n${line}`
+  const n = (counts.get(key) ?? 0) + 1
+  if (n >= ANNOUNCE_MAX_UNCONFIRMED) { counts.delete(key); return true }
+  counts.set(key, n)
+  return false
+}
+
+/** The transcript showed `line`: forget its unconfirmed writes. */
+export function announceConfirmed(counts: Map<string, number>, terminalId: string, line: string): void {
+  counts.delete(`${terminalId}\n${line}`)
+}
+
+/** How long a report may sit unannounced before its coordinator's pane says so. An idle
+ *  coordinator is told within one tick (`ANNOUNCE_TICK_MS`), so anything shorter would flash on
+ *  every report. */
+export const REPORTS_WAITING_NOTE_AFTER_MS = 30_000
+
+/** The reports the announce pass still owes this coordinator, from the reports the app already
+ *  holds. The same rule as the store's `undeliveredFor`: not delivered, addressed to a coordinator
+ *  or to nobody, in this project or in none. The app holds the newest 200 reports of all
+ *  projects, so a very old backlog can count low. */
+export function waitingReportsFor(tab: AnnounceTab, reports: readonly ArtifactReport[]): ArtifactReport[] {
+  if (!tab.projectId || !COORDINATOR_ROLE_IDS.includes((tab.roleId ?? '').toLowerCase())) return []
+  return reports.filter((r) => !r.deliveredAt
+    && (!r.toRole || COORDINATOR_ROLE_IDS.includes(r.toRole))
+    && (!r.projectId || r.projectId === tab.projectId))
+}
+
+/** The line a coordinator's pane shows while reports wait for it, or null when there is nothing to
+ *  say: no report has waited `REPORTS_WAITING_NOTE_AFTER_MS`, or the pass is serving the lane now.
+ *
+ *  `skip` is `announceSkip`'s answer for the lane. The reason was only ever written to the
+ *  announce log, so a coordinator whose reports waited looked the same as one with none: from
+ *  2026-11-10 to 2026-12-01, 54 reports waited more than two hours on a lane that read `running`
+ *  while idle, and nothing on screen said so. */
+export function reportsWaitingNote(waiting: readonly Pick<ArtifactReport, 'at'>[], skip: string | null, now: number): string | null {
+  if (!waiting.length || skip === null || skip === 'in flight' || skip === 'not a coordinator') return null
+  const oldest = Math.min(...waiting.map((r) => Date.parse(r.at)).filter((t) => !Number.isNaN(t)))
+  if (!(now - oldest >= REPORTS_WAITING_NOTE_AFTER_MS)) return null
+  const n = waiting.length
+  const subject = n === 1 ? '1 report waits' : `${n} reports wait`
+  switch (skip) {
+    case 'phase running': return `${subject} for this turn to end`
+    case 'phase asking': return `${subject} until the question is answered`
+    case 'phase compacting': return `${subject} until the compaction finishes`
+    case 'unsent text in the composer': return `${subject} until you send or clear what you typed`
+    case 'phase ended': return `${subject}: this session has ended`
+    case 'no session': return `${subject}: Operator has no session for this lane yet`
+    default: return `${subject}: ${skip}`
+  }
+}
+
 /** How many report ids `staleSummary` lists before it says "and N more". */
 export const STALE_SUMMARY_MAX_IDS = 20
 

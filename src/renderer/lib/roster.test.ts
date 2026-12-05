@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { defaultRoster, rolePresets, presetFor, roleIdFrom, modelFamilyLabel, orchestrationNote, stripDispatchLines, reorderRoles, orderByRoster, patchRoleIn, removeRoleFrom, migrateLegacyCoordinator, migrateStockCharters, legacyStockCharters, DEFAULT_ROLE_PROMPTS, LEGACY_ROLE_CHARTERS, NO_COMMISSIONING, ROSTER_MODELS, RETIRE_NOTE } from './roster'
+import { defaultRoster, rolePresets, presetFor, roleIdFrom, modelFamilyLabel, orchestrationNote, stripDispatchLines, reorderRoles, orderByRoster, patchRoleIn, removeRoleFrom, migrateLegacyCoordinator, migrateStockCharters, legacyStockCharters, DEFAULT_ROLE_PROMPTS, LEGACY_ROLE_CHARTERS, NO_COMMISSIONING, ROSTER_MODELS, RETIRE_NOTE, SUPERSEDED_COORDINATOR_CHARTERS } from './roster'
 import type { Project, Role } from '../../shared/types'
 
 describe('roster', () => {
@@ -42,9 +42,12 @@ describe('roster', () => {
     expect(note).toContain(code.prompt!.slice(0, 40)) // the charter text itself rides along
     expect(note).toContain('OPERATOR-DISPATCH')
     expect(note).toContain('operated by Operator') // a worker lane is operated, not coordinated
-    // No charter → no dangling charter line.
-    const bare = orchestrationNote('Demo', { ...code, prompt: undefined }, roster)
-    expect(bare).not.toContain('Your role charter:')
+    // No charter of its own → the team's charter for that role.
+    const inherited = orchestrationNote('Demo', { ...code, prompt: undefined }, roster)
+    expect(inherited).toContain(code.prompt!.slice(0, 40))
+    // Cleared by the project ('') or a role the team does not have → no dangling charter line.
+    expect(orchestrationNote('Demo', { ...code, prompt: '' }, roster)).not.toContain('Your role charter:')
+    expect(orchestrationNote('Demo', { id: 'custom-x', name: 'Custom' }, roster)).not.toContain('Your role charter:')
   })
 
   it('the coordinator note is self-referential (you ARE Operator) and lists the team', () => {
@@ -300,27 +303,30 @@ describe('orchestrationNote — the return path', () => {
     // the brakes deliberately tell the sender nothing.
     const note = orchestrationNote('proj', code, roster)
     expect(note).toContain('Delivery is not guaranteed')
-    expect(note).toContain('does NOT replace a result file')
+    expect(note).toContain('A reply does not replace a result file')
   })
 
   it('scopes WHEN to reply, and names the anti-cases', () => {
     // "Post your progress" was noise in a room; addressed to one lane it is an interruption.
     const note = orchestrationNote('proj', code, roster)
-    expect(note).toContain('FINISHED')
-    expect(note).toContain('BLOCKED')
-    expect(note).toContain('CHANGES its work')
-    expect(note).toContain('Do not narrate')
+    // Plain case since 2026-12-04: current models follow the system prompt closely, and
+    // capitalised emphasis makes them over-apply a rule.
+    expect(note).toContain('a task it is waiting on is finished')
+    expect(note).toContain('you are blocked on something that belongs to it')
+    expect(note).toContain('changes its work')
+    expect(note).toContain('Leave out progress narration')
     expect(note).toContain('starting now')
+    expect(note).not.toMatch(/\b(EXACTLY|SPECIFIC|FINISHED|BLOCKED|CHANGES|HELD|ROUTES|CONTENT|THEN|NOT)\b/)
   })
 
   it('tells a LANE its dispatch is held, matching the authority gate', () => {
     // The note used to promise delivery ("typed into it if it's running"), which is true only for
     // the coordinator now — and it contradicted NO_COMMISSIONING in the same prompt.
     const lane = orchestrationNote('proj', code, roster)
-    expect(lane).toContain('HELD for the user to approve')
+    expect(lane).toContain('holds a dispatch from your lane until the user approves it')
     // The coordinator's own note keeps the delivery promise, because for it that is still true.
     expect(orchestrationNote('proj', op, roster)).toContain('either way the work starts')
-    expect(orchestrationNote('proj', op, roster)).not.toContain('HELD for the user to approve')
+    expect(orchestrationNote('proj', op, roster)).not.toContain('holds a dispatch from your lane')
   })
 
   it('still appends NO_COMMISSIONING to every non-coordinator charter', () => {
@@ -418,12 +424,12 @@ describe('orchestrationNote — the artifact plane is asked for', () => {
     expect(n).toContain("`mcp__operator__task_status`(id, 'done')")
     // The REASON, not just the instruction: a lane weighing a tool call against writing the file
     // it was asked for needs to know the file is unreadable elsewhere.
-    expect(n).toContain('unreadable to them')
+    expect(n).toContain('they cannot read a path')
   })
 
   it('…and is NOT told to stop writing result files — both, with a reason for each', () => {
     expect(noteFor('code')).toContain('Still write the file when your brief names one')
-    expect(noteFor('code')).toContain('unreadable')
+    expect(noteFor('code')).toContain('cannot read a path')
   })
 
   it('the COORDINATOR is told it RECEIVES reports, not that it should file them', () => {
@@ -486,9 +492,12 @@ describe('the Infra preset', () => {
   })
 
   it('opens its charter with the purpose line the coordinator routes by', () => {
-    // laneSummary shows the first sentence (≤ 90 chars) in the coordinator's team list.
+    // The coordinator's team list states what the role is for (ROLE_PURPOSE) while the lane has
+    // the stock charter, and the charter's own first sentence once a project rewrote it.
     const note = orchestrationNote('proj', rolePresets()[0], rolePresets())
-    expect(note).toContain('"Infra" (id: infra, Opus) — Own build, CI, release and environment — make it reproducible, never surprising.')
+    expect(note).toContain('"Infra" (id: infra, Opus) — build, CI, release pipeline, dev servers and ports, env vars, dependencies and scripts')
+    const custom = rolePresets().map((r) => (r.id === 'infra' ? { ...r, prompt: 'Only the release pipeline. Nothing else.' } : r))
+    expect(orchestrationNote('proj', custom[0], custom)).toContain('"Infra" (id: infra, Opus) — Only the release pipeline.')
   })
 
   it('holds outward-facing and irreversible steps behind the user\'s go-ahead, and does not commission', () => {
@@ -505,6 +514,25 @@ describe('the Infra preset', () => {
   it('is reachable by dispatch token, by id or name', () => {
     expect(presetFor('infra')?.id).toBe('infra')
     expect(presetFor('Infra')?.id).toBe('infra')
+  })
+})
+
+describe('the coordinator charter rewrite of 2026-12-04', () => {
+  it('asks for an opening line and milestone updates, and no longer repeats the note\'s first line', () => {
+    expect(DEFAULT_ROLE_PROMPTS.operator).toContain('before the first tool call of a turn')
+    expect(DEFAULT_ROLE_PROMPTS.operator).toContain('one-line update at each milestone')
+    expect(DEFAULT_ROLE_PROMPTS.operator).not.toContain('You are Operator')
+  })
+
+  it('moves a lane that still stores the previous stock wording, and leaves an edited one', () => {
+    const before = SUPERSEDED_COORDINATOR_CHARTERS[SUPERSEDED_COORDINATOR_CHARTERS.length - 1]
+    const p = { id: 'p', name: 'p', path: '/p', roster: [
+      { id: 'operator', name: 'Operator', prompt: before },
+      { id: 'code', name: 'Code', prompt: 'mine' },
+    ] } as unknown as Parameters<typeof migrateStockCharters>[0]
+    const out = migrateStockCharters(p)
+    expect(out.roster![0].prompt).toBe(DEFAULT_ROLE_PROMPTS.operator)
+    expect(out.roster![1].prompt).toBe('mine')
   })
 })
 

@@ -248,6 +248,18 @@ declare global {
        *  role id, opaque to Rust exactly like projects.json. */
       saveRoleDefaults?: (defaults: unknown) => void
       loadRoleDefaults?: () => Promise<Record<string, unknown>>
+      /** The app's team (lib/team). Absent on a shell that predates it. */
+      saveTeam?: (team: unknown) => void
+      loadTeam?: () => Promise<Record<string, unknown>>
+      /** A project's CLAUDE.md and Claude Code memory folder: the list, then one file's text. */
+      projectMemory?: (projectPath: string) => Promise<import('../shared/types').ProjectMemory>
+      projectDocRead?: (projectPath: string, path: string) => Promise<string>
+      projectDocWrite?: (projectPath: string, path: string, text: string) => Promise<void>
+      /** Delete one memory file and its line in the index. */
+      projectMemoryDelete?: (projectPath: string, path: string) => Promise<void>
+      /** The instruction sources for one lane: Operator's launch note and every file Claude Code
+       *  loads that can be read from disk. */
+      laneInstructions?: (claudeSessionId: string | undefined, cwd: string) => Promise<import('../shared/types').LaneInstructions>
       /** Copy projects.json to ~/.operator/backups/ before a migration rewrites rosters.
        *  Rejects rather than silently continuing — no backup, no write. */
       backupProjects?: (stamp: string) => Promise<string>
@@ -342,6 +354,10 @@ declare global {
       onMemoryPressure?: (callback: (p: MemoryPressure) => void) => () => void
       /** The latest reading, or null before the first one (and on a platform without it). */
       memoryPressure?: () => Promise<MemoryPressure | null>
+      /** What the app and each lane hold in memory, from one `ps` snapshot. */
+      laneMemory?: () => Promise<import('../shared/types').MemorySnapshot>
+      /** End processes a lane started. Main checks each pid against a fresh snapshot. */
+      laneProcessesEnd?: (terminalId: string, pids: number[]) => Promise<{ ended: number }>
     }
   }
 }
