@@ -1,3 +1,67 @@
+# Handoff — 2026-12-05
+
+`main` = `4b8a72d` (pushed), tagged `electron-v0.30.0`. Release run 47541344380 succeeded on the first
+attempt; v0.30.0 is published on `juanmnl/operator-releases` (not a draft, six assets) and `latest.json`
+serves 0.30.0 with a signature. Not GUI-verified. All of it was written on `main` in one session
+(2026-12-01 to 12-05), with no lanes and no review pass.
+
+## What shipped in 0.30.0 (release notes: `electron/release-notes/0.30.0.md`)
+
+- **Lane MCP server as plain Node.** `ELECTRON_RUN_AS_NODE=1 <binary> out/main/mcp-serve.cjs --mcp-serve`
+  (`mcp-serve-entry.ts`, `launch-args.ts` `mcpConfigArg`, `terminals.ts`). Falls back to the old form
+  when the bundle is missing. The build fails if the bundle requires `electron`; `release.mjs` asserts
+  the packaged form and that passed in CI. Dev measurement: 61 MB, no GPU or network helper (was
+  about 77 MB with both).
+- **Session updates carry only what changed.** `Transcript.tick` emitted every track on each update,
+  ended ones included: 1.15 MB for 14 live lanes, about once a second while any lane worked. It now
+  emits the changed sessions and the window merges them (`src/renderer/lib/session-merge.ts`).
+  `getSessions` still returns all.
+- **Background tasks closed by task id** (`transcript.ts`): a `TaskStop` result and a notification with
+  `<task-id>` but no `<tool-use-id>` now end the task. Three mantel lanes had been held up to 8 days.
+- **Released lanes close automatically** (`lane-lifecycle.ts`): from `waiting`, 10 min after a report or
+  2 h silent, unless background tasks or subagents run. Before, only a dispatch could end one.
+- **Tuning → Memory** (`lane-memory.ts`, `MemorySection.tsx`): totals, per-lane reason for staying up,
+  its child processes, Suspend, two-click End.
+- **Resource log** (`resource-log.ts`): one JSON line every 5 min in `~/.operator/logs/resources.log`,
+  2 MB cap. Read: `jq -c '[.at,.renderer.mb,.renderer.cpu,.updates.kb]' ~/.operator/logs/resources.log`.
+- **Report delivery.** A lane between turns reads `waiting` when its pty has output
+  (`transcript-idle-pty.test.ts`); the tailer follows a `continued-in` record to the new transcript;
+  an unconfirmed announcement is written at most twice; `ReportsWaitingNotice` on coordinators.
+- **Team page** (`lib/team.ts`, `~/.operator/team.json`, `TeamView.tsx`), lane Instructions dialog,
+  charters and protocol notes rewritten in plain case (`roster.ts`; old coordinator wording in
+  `SUPERSEDED_COORDINATOR_CHARTERS` so stored copies migrate).
+- **Design view** (`DesignCanvas.tsx`, `lib/design-board.ts`), also a side-panel tab. **Project Memory
+  tab** (`project-memory.ts`, `ProjectMemoryPanel.tsx`). **Rail**: collapsed by default, no vertical
+  shift on expand.
+
+Tests on `main` @ 4b8a72d: root 2205 passed, Electron 1045 passed, both typechecks clean.
+
+## Verification state
+
+- Nothing in 0.30.0 has been used in the real app. Screens were checked only in `dev/mock.html` with
+  the cached Playwright headless shell.
+- First checks after installing:
+  1. Dispatch to a lane and confirm it reaches Operator's tools. The MCP server change affects every
+     lane; a failure stops dispatches and reports.
+  2. `~/.operator/logs/resources.log` exists after a minute and the process fields are filled in.
+  3. Lanes running from before the update keep their old MCP server and charter until relaunched.
+- Measurements of installed 0.29.0 (10 days up) to compare against: renderer footprint 384–447 MB
+  with swings to 750 MB within minutes, peak 2177 MB; main thread about 13 % busy; tree about 9.1 GB
+  with 12 lanes. The 30–35 MB/h growth of 0.28.x was not present in 0.29.0.
+
+## Open
+
+1. Read the resource log after a day on 0.30.0: did the renderer's swings flatten, and what is its
+   CPU with no lane working. Renderer CPU could not be attributed by function (stripped symbols).
+2. The tailer still keeps ended tracks for the life of the process, and a streaming lane resends its
+   own 80-message tail each second. Dropping ended tracks changes what an ended tab shows; check in
+   the app first.
+3. Worker charters still repeat the no-commissioning rule that the protocol note also states.
+4. Juan's decisions, not made: the proposed prune of this project's Claude memory index
+   (`MEMORY.md`), mantel's `feedback-present-in-html` memory, and whether the Design view stays
+   given pen.dev.
+5. The 2026-11-10 list below still stands, except item 5's "mcp-serve as node", which shipped.
+
 # Handoff — 2026-11-24 (addendum)
 
 No code changes; `main` is still `5f1f522` and the 2026-11-10 open list below still stands (first:
