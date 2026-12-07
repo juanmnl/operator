@@ -799,8 +799,13 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
         {/* A DISPATCH WAITING ON YOU in this project: held for approval, sent and never started, or
             naming no lane. Nothing else on the rail says so, and the work behind it waits until
             you act in the Comms log on Team. ONE mark, a dot in the warning token the log inks
-            those rows with; the count is in the title and the hover card. In flow at 264; at 70
-            it is pinned to the row's corner so the centred name does not move. */}
+            those rows with; the count is in the title and the hover card. In flow at 264.
+            AT 70 IT IS OUT OF FLOW, so the centred name does not move, and pinned TOP-LEFT. There
+            is no `+` at 70, but the top-right corner is the ⋯'s: on hover it is a 14px box at
+            right 2, centred on the 24px row (y 5-19), and a dot at top 3 right 3 (y 3-8) sat on
+            its top 3px. Nothing occupies the left corner. The name's ink cannot reach it either:
+            9px JetBrains Mono capitals on a 24px line run from about y 8.7 to 15.2, so a dot at
+            top 2 (y 2-7) clears them by more than 1.5px even when a long name runs edge to edge. */}
         {stopped > 0 && !closing && (
           <span
             data-rail-stopped={project.id}
@@ -809,7 +814,7 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
               flexShrink: 0, width: 5, height: 5, borderRadius: '50%',
               background: 'var(--color-warning)',
               ...(collapsed
-                ? { position: 'absolute', top: 3, right: 3, pointerEvents: 'none' }
+                ? { position: 'absolute', top: 2, left: 3, pointerEvents: 'none' }
                 : { marginRight: onAdd ? 2 : 8 }),
             }}
           />

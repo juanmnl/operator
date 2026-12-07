@@ -88,6 +88,17 @@ describe('the rail mark for dispatches waiting on you', () => {
     expect(dot.style.position).toBe('absolute')
   })
 
+  // Review L3: at top 3 right 3 the dot sat on the hovered ⋯ (14px box, right 2, centred on the
+  // 24px row). The left corner holds no control, and the dot ends above the name's capitals.
+  it('sits in the top-left corner at 70, clear of the ⋯ and above the name', async () => {
+    await render(true)
+    const dot = host.querySelector('[data-rail-stopped="held"]') as HTMLElement
+    expect(dot.style.right).toBe('')
+    expect(dot.style.left).toBe('3px')
+    const top = parseFloat(dot.style.top), size = parseFloat(dot.style.height)
+    expect(top + size).toBeLessThanOrEqual(7) // 9px capitals on a 24px line start near y 8.7
+  })
+
   it('gives way to the closing chip while the project is closing', async () => {
     await render(false, new Set(['held']))
     expect(marked()).toEqual(['unrouted'])
