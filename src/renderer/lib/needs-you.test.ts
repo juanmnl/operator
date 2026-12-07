@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  needsYouKind, needsYouLanes, notifyStep, noticeFor, emptyNotifyBook, notificationsEnabledFrom,
+  needsYouKind, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, noticeFor, emptyNotifyBook, notificationsEnabledFrom,
   COORDINATOR_SETTLE_MS, type NeedsYouLane, type NotifyBook,
 } from './needs-you'
 
@@ -170,5 +170,36 @@ describe('needsYouLanes', () => {
       { terminalId: 't0', projectId: 'p1', projectName: 'Thing', laneName: 'Operator', roleId: 'operator', status: 'active', phase: 'waiting', question: undefined },
       { terminalId: 't1', projectId: 'p1', projectName: 'Thing', laneName: 'Code', roleId: 'code', status: 'ended', phase: 'asking', question: 'Q?' },
     ])
+  })
+})
+
+describe('the jump (⌘J)', () => {
+  const lanes = [
+    coord('c1', 'waiting', { projectId: 'p2' }),
+    lane('w1', 'waiting'),
+    lane('a2', 'asking', { projectId: 'p2' }),
+    coord('c0', 'running'),
+    lane('a1', 'asking'),
+    coord('c2', 'waiting'),
+  ]
+  const queue = needsYouQueue(lanes, ['p1', 'p2'])
+
+  it('lists askers first, then waiting coordinators, by project, across all projects', () => {
+    expect(queue.map((l) => l.terminalId)).toEqual(['a1', 'a2', 'c2', 'c1'])
+  })
+
+  it('goes to the next one after the current lane, and wraps', () => {
+    expect(nextNeedsYou(queue, 'a1')?.terminalId).toBe('a2')
+    expect(nextNeedsYou(queue, 'c2')?.terminalId).toBe('c1')
+    expect(nextNeedsYou(queue, 'c1')?.terminalId).toBe('a1')
+  })
+
+  it('starts at the first when the current lane needs nothing, or there is none', () => {
+    expect(nextNeedsYou(queue, 'w1')?.terminalId).toBe('a1')
+    expect(nextNeedsYou(queue, null)?.terminalId).toBe('a1')
+  })
+
+  it('is null when nothing needs you', () => {
+    expect(nextNeedsYou(needsYouQueue([lane('w', 'running'), coord('c', 'running')]), 'w')).toBeNull()
   })
 })

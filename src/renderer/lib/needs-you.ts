@@ -1,20 +1,24 @@
 import type { AgentSession, Project, Role } from '../../shared/types'
 import { COORDINATOR_ROLE_IDS } from './dispatch'
 
-// WHICH LANES NEED THE USER, and when to say so outside the window. Pure: the macOS notification
-// and the Dock badge read these functions, and DashboardView only applies them.
+// WHICH LANES NEED THE USER, and when to say so outside the window. Pure: the macOS notification,
+// the Dock badge and the ⌘J jump read these functions, and DashboardView only applies them.
 //
-// Two kinds today:
+// Two kinds today, in the order the jump visits them:
 //   asking       any lane with an open AskUserQuestion. Nothing moves until the user answers.
 //   coordinator  a coordinator lane between turns. Workers finishing a turn are not here: their
 //                result goes to the coordinator, so the user is not what they wait on.
 //
 // EXTENSION POINT: PERMISSION PROMPTS. A lane stopped at a permission prompt reads `running` today
 // (the transcript writes nothing until the prompt is decided; transcript-asking.test.ts). When a
-// phase for it exists, add `'approval'` to `NeedsYouKind` and return it from `needsYouKind`. It
-// should notify at once, like `asking` (`dueAt`).
+// phase for it exists, add `'approval'` to `NeedsYouKind`, return it from `needsYouKind`, and put
+// it between `asking` and `coordinator` in `NEEDS_YOU_ORDER`. It should notify at once, like
+// `asking` (`dueAt`). The coordinator's stall line has its own hook (lib/lane-alerts).
 
 export type NeedsYouKind = 'asking' | 'coordinator'
+
+/** The jump's order. */
+export const NEEDS_YOU_ORDER: readonly NeedsYouKind[] = ['asking', 'coordinator']
 
 /** How long a coordinator must stay between turns before it is announced. A turn that ends and
  *  starts again at once (a queued prompt, an announce line from Operator) is not a stall. */
@@ -72,6 +76,26 @@ export function needsYouKind(lane: Pick<NeedsYouLane, 'status' | 'phase' | 'role
   if (lane.phase === 'asking') return 'asking'
   if (lane.phase === 'waiting' && isCoordinatorRole(lane.roleId)) return 'coordinator'
   return null
+}
+
+/** Every lane that needs the user, across all projects: by kind in `NEEDS_YOU_ORDER`, then by the
+ *  project's place in `projectOrder` (unknown projects last), then in the given lane order. */
+export function needsYouQueue<T extends NeedsYouLane>(lanes: readonly T[], projectOrder: readonly string[] = []): T[] {
+  const kindRank = (l: T) => NEEDS_YOU_ORDER.indexOf(needsYouKind(l) as NeedsYouKind)
+  const projectRank = (l: T) => { const i = projectOrder.indexOf(l.projectId ?? ''); return i < 0 ? projectOrder.length : i }
+  return lanes
+    .map((l, i) => ({ l, i, k: kindRank(l), p: projectRank(l) }))
+    .filter((x) => x.k >= 0)
+    .sort((a, b) => a.k - b.k || a.p - b.p || a.i - b.i)
+    .map((x) => x.l)
+}
+
+/** The lane ⌘J goes to: the one after `current` in the queue, wrapping to the first. The first one
+ *  when `current` is not in the queue. Null when nothing needs the user. */
+export function nextNeedsYou<T extends NeedsYouLane>(queue: readonly T[], current: string | null | undefined): T | null {
+  if (!queue.length) return null
+  const at = queue.findIndex((l) => l.terminalId === current)
+  return queue[(at + 1) % queue.length]
 }
 
 // --- the notification and the badge ----------------------------------------------------------

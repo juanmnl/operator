@@ -83,7 +83,7 @@ import { Toasts, ToastMessage } from '../components/Toast'
 import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities } from '../themes'
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
-import { emptyNotifyBook, needsYouLanes, notifyStep, notificationsEnabled, type NotifyBook } from '../lib/needs-you'
+import { emptyNotifyBook, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, notificationsEnabled, type NotifyBook } from '../lib/needs-you'
 import { alertLine, alertStillTrue, askingDue, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, taskStateWords, type AlertLane, type AskingBook, type LaneAlert } from '../lib/lane-alerts'
 import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
@@ -5752,6 +5752,15 @@ export function DashboardView() {
   }
   const openLaneRef = useRef(openLane)
   openLaneRef.current = openLane
+  /** ⌘J and the palette: open the next lane that needs you, across every project (lib/needs-you):
+   *  lanes asking first, then coordinators waiting on you; wraps. A short toast when there is none. */
+  const jumpToNeedsYou = () => {
+    const lanes = needsYouLanes(terminalsRef.current, sessionsRef.current, projectsRef.current,
+      (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }))
+    const next = nextNeedsYou(needsYouQueue(lanes, projectsRef.current.map((p) => p.id)), activeTerminalIdRef.current)
+    if (next) openLane(next.terminalId)
+    else pushToast({ text: 'No lane needs you right now' })
+  }
 
   // Global keyboard shortcuts: Cmd+N new session, Cmd+W close active session,
   // Cmd+1..9 switch to local terminal by index.
@@ -5778,6 +5787,10 @@ export function DashboardView() {
       } else if (e.key === 'b' || e.key === 'B') {
         e.preventDefault()
         toggleSidebar()
+      } else if (e.key === 'j' || e.key === 'J') {
+        // The next lane that needs you, in any project.
+        e.preventDefault()
+        jumpToNeedsYou()
       } else if (e.key === 'e' || e.key === 'E') {
         // Quick-switch the Preview between Interact and Annotate.
         e.preventDefault()
@@ -6634,6 +6647,7 @@ export function DashboardView() {
       }
     }
     actions.push(
+      { id: 'next-needs-you', group: 'Session', label: 'Go to the next lane that needs you', detail: 'Lanes asking a question, then coordinators waiting on you, in every project', hint: '⌘J', run: jumpToNeedsYou },
       { id: 'toggle-sidebar', group: 'View', label: sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar', run: toggleSidebar },
       { id: 'gallery', group: 'View', label: 'All projects', hint: '⌘⇧O', run: handleShowGallery },
       { id: 'scratch-shell', group: 'New', label: 'Open scratch terminal', run: () => { setShellStarted(true); setShellOpen(true) } },

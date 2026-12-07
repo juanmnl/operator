@@ -16,6 +16,11 @@ describe('isAppChord', () => {
     }
   })
 
+  it('claims Cmd + J (the next lane that needs you), so the terminal lets it through', () => {
+    expect(isAppChord(chord('j', { metaKey: true }))).toBe(true)
+    expect(isAppChord(chord('J', { metaKey: true }))).toBe(true)
+  })
+
   it('matches Cmd + 1..9 but not 0', () => {
     for (let n = 1; n <= 9; n++) expect(isAppChord(chord(String(n), { metaKey: true }))).toBe(true)
     expect(isAppChord(chord('0', { metaKey: true }))).toBe(false)
