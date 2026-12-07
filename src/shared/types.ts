@@ -130,7 +130,7 @@ export interface AgentSession {
    *  consumed inside that turn, so it NEVER shows up in `messages` — this is the only place
    *  delivery of such a message can be observed. Not a reading surface; see delivery-confirm. */
   queued?: NarrationEntry[]
-  /** Latest TodoWrite plan snapshot (Plan tab). */
+  /** Latest TodoWrite plan snapshot (the rail's hover card reads it). */
   todos?: TodoItem[]
   activeSubagents: number
   /** Background Bash commands and background agents this CLI started and has not seen finish

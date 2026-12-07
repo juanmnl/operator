@@ -91,8 +91,8 @@ const OPERATOR_CHARTER =
   'do it yourself. Check returned work against the goal. Say in one line what you are about to do ' +
   'before the first tool call of a turn, and give a one-line update at each milestone: the user ' +
   'sees nothing else until the turn ends. Keep drafted and pending steps in Claude Code’s task ' +
-  'list (TaskCreate/TaskUpdate), which Operator’s Plan tab shows; don’t print that list into chat ' +
-  'or call it private.'
+  'list (TaskCreate/TaskUpdate); the user sees it in your terminal. Don’t print it into chat or ' +
+  'call it private.'
 
 /** The RETURN path, appended to every lane's orchestration note — coordinator included.
  *
@@ -298,6 +298,14 @@ export const SUPERSEDED_COORDINATOR_CHARTERS: string[] = [
     'they show in Operator’s Plan tab; don’t print that list into chat and never label it private. ' +
     'Check returned work against the goal. If no lane fits a task, or the ' +
     'right one isn’t available, do it yourself rather than forcing a bad fit.',
+  // Until 2026-12-07, when the side panel's Plan tab was removed.
+  'Know the team (the lanes below) and route each task to the best-suited lane; several precise ' +
+    'dispatches work better than one vague one. If no lane fits or the right one isn’t available, ' +
+    'do it yourself. Check returned work against the goal. Say in one line what you are about to do ' +
+    'before the first tool call of a turn, and give a one-line update at each milestone: the user ' +
+    'sees nothing else until the turn ends. Keep drafted and pending steps in Claude Code’s task ' +
+    'list (TaskCreate/TaskUpdate), which Operator’s Plan tab shows; don’t print that list into chat ' +
+    'or call it private.',
 ]
 
 /** Every superseded stock wording of a worker charter, verbatim: each legacy body both with and

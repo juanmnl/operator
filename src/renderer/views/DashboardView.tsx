@@ -59,7 +59,6 @@ import { ShellSheet } from '../components/terminal/ShellSheet'
 import { SessionActivityView } from '../components/session/SessionActivityView'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
 import { announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
-import { dispatchedTasks } from '../lib/plan-dispatches'
 import { SessionToolbar } from '../components/session/SessionToolbar'
 import { FooterReading } from '../components/session/FooterReading'
 import { usePlanLimits } from '../lib/plan-limits'
@@ -185,7 +184,7 @@ interface TerminalTab {
 // Height of the actions footer at the bottom of the main view + Canvas panel. The
 // scratch-terminal sheet sits directly above the main footer (bottom = FOOTER_H).
 const FOOTER_H = 34
-/** Default width (CSS px) of the right side panel (Plan / Diff). */
+/** Default width (CSS px) of the right side panel. */
 const CONVERSATION_PANEL_W = 460
 /** The root row's gap: rail · card · side panel. */
 const ROW_GAP = 8
@@ -380,8 +379,8 @@ export function DashboardView() {
   const panelTab: PanelTab = activeLayout?.panelTab ?? DEFAULT_LAYOUT.panelTab
   // (Roster + Moodboard are PROJECT-level now — they live in the ProjectView opened from the
   // project title, not per-session here.)
-  const panelTabs: PanelTab[] = designView ? ['plan', 'diff', 'design', 'preview'] : ['plan', 'diff', 'preview']
-  const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'plan'
+  const panelTabs: PanelTab[] = designView ? ['diff', 'design', 'preview'] : ['diff', 'preview']
+  const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'preview'
   const previewInPanel = panelOpen && effPanelTab === 'preview'
   const patchLayout = useCallback((patch: LayoutPatch) => {
     setSessionLayouts((prev) => {
@@ -503,7 +502,7 @@ export function DashboardView() {
     cancelAnimationFrame(layoutSettleRaf.current)
     setLayoutMove(null)
   }, [layoutMove, activeMove])
-  // Open/close the right side panel (Plan / Diff / Preview). Per-session (ref avoids a stale id).
+  // Open/close the right side panel (Diff / Preview). Per-session (ref avoids a stale id).
   // The card changes by the panel's docked share of the row, or not at all when it overlays.
   // SESSION STATE THROUGH REFS, here and in every callback below that reads `sessions`,
   // `terminals`, `sessionLayouts` or `savedSessions`. A memoised callback keeps the render that
@@ -2422,7 +2421,7 @@ export function DashboardView() {
       const routedRole = route.kind === 'unassigned' ? undefined : route.role
       const preview = d.task.length > 60 ? d.task.slice(0, 60) + '…' : d.task
       // A bus request's id is `bus-<n>` (the launch and approval paths both carry it through), so
-      // its tasks are marked as the coordinator's dispatched work for the Plan tab.
+      // its tasks are marked as dispatched over MCP (`ProjectTask.source`).
       const source: ProjectTask['source'] = id.startsWith('bus-') ? 'mcp-dispatch' : undefined
       // On approval the record already exists — UPDATE it in place, so the log keeps one row per
       // dispatch and re-approving a delivered one has nothing left to find (that is what makes
@@ -6550,8 +6549,7 @@ export function DashboardView() {
       if (designView) view('design', 'Show Design', 'screens and flows')
       view('preview', 'Show Preview')
       actions.push(
-        { id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel (Plan / Diff / Preview)', run: togglePanel },
-        { id: 'panel-plan', group: 'View', label: 'Side panel: Plan', run: () => setPanelOpen(true, { panelTab: 'plan' }) },
+        { id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel (Diff / Preview)', run: togglePanel },
         { id: 'panel-diff', group: 'View', label: 'Side panel: Diff', run: () => setPanelOpen(true, { panelTab: 'diff' }) },
         // One patch, so the move out of the main view and the open land together.
         { id: 'panel-preview', group: 'View', label: 'Side panel: Preview', run: () => setPanelOpen(true, { panelTab: 'preview' }) },
@@ -7590,7 +7588,7 @@ export function DashboardView() {
         )}
       </div>
 
-      {/* Right side panel — the "working" surfaces (Plan / Diff / Preview). A sibling of the
+      {/* Right side panel — the "working" surfaces (Diff / Preview). A sibling of the
           content card so it sits to its right. Resizable via the left-edge handle; opened/closed
           from the toolbar's panel button, sliding in and out through `SidePanelSlot`. */}
       <SidePanelSlot
@@ -7618,9 +7616,6 @@ export function DashboardView() {
             // Preview has to stay in the panel while it slides out, or the panel leaves blank.
             preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession) : undefined}
             design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
-            dispatched={activeSession?.projectId && isCoordinator(activeSession.roleId ?? '')
-              ? dispatchedTasks(projects, activeSession.projectId, reports)
-              : undefined}
           />
         </>)}
       </SidePanelSlot>

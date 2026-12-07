@@ -5,7 +5,7 @@
 /** The main content area. Console = the raw terminal, always mounted underneath. */
 export type MainView = 'terminal' | 'design' | 'preview'
 /** The right side panel's tabs. */
-export type PanelTab = 'plan' | 'diff' | 'design' | 'preview'
+export type PanelTab = 'diff' | 'design' | 'preview'
 /** A panel tab that reads the session rather than showing its app. */
 export type ReadingTab = Exclude<PanelTab, 'preview' | 'design'>
 /** The two tabs that show the project's app (Preview, and the Design board's frames of it). Each
@@ -28,8 +28,8 @@ export type SessionLayout = {
 export const DEFAULT_LAYOUT: SessionLayout = {
   mainView: 'terminal',
   panelOpen: false,
-  panelTab: 'plan',
-  readingTab: 'plan',
+  panelTab: 'preview',
+  readingTab: 'diff',
   tools: { grid: false, redlines: false },
 }
 
@@ -73,8 +73,9 @@ export function applyLayout(prev: SessionLayout, patch: LayoutPatch): SessionLay
 }
 
 const MAIN_VIEWS: MainView[] = ['terminal', 'design', 'preview']
-const PANEL_TABS: PanelTab[] = ['plan', 'diff', 'design', 'preview']
-const READING_TABS: ReadingTab[] = ['plan', 'diff']
+// 'plan' was a panel tab until 2026-12-07; a stored one coerces to the defaults.
+const PANEL_TABS: PanelTab[] = ['diff', 'design', 'preview']
+const READING_TABS: ReadingTab[] = ['diff']
 
 /** A layout as it shows while the Design view is turned off (lib/design-view): Design in the main
  *  view shows the Console, Design in the panel shows the last reading tab. */
@@ -122,13 +123,13 @@ export function coerceLayouts(raw: unknown, opts: { design?: boolean } = {}): Re
 }
 
 // --- Side panel width -------------------------------------------------------------------------
-// ONE width for every tab (the user's call, 2026-09-14): switching Plan ⇄ Diff ⇄ Preview never
+// ONE width for every tab (the user's call, 2026-09-14): switching Diff ⇄ Preview never
 // resizes the panel, so the Console never refits on a tab switch. The tab only decides what the
 // resize handle may reach while the user is dragging it. The one thing that changes the width the
 // panel is DRAWN at is the console's minimum (`placePanel` below); the stored width is left alone,
 // so a wider window gives it back. The preview scales to whatever width it gets.
 
-/** Narrowest a drag may make the panel on a reading tab (Plan, Diff). */
+/** Narrowest a drag may make the panel on a reading tab (Diff). */
 export const PANEL_MIN_W = 300
 /** Widest a drag may make the panel on a reading tab. */
 export const PANEL_MAX_W = 1000

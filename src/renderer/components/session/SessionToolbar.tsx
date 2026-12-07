@@ -85,7 +85,7 @@ interface SessionToolbarProps {
   onSelectMainView?: (v: 'terminal' | 'design' | 'preview') => void
   /** The Design tab is drawn only while the Design view setting is on (lib/design-view). */
   designView?: boolean
-  /** Right side panel (Plan / Diff) open state + toggle. */
+  /** Right side panel (Diff / Preview) open state + toggle. */
   panelOpen?: boolean
   onTogglePanel?: () => void
   /** Sidebar collapse/expand — a persistent toggle left of the title (works in both states). */
@@ -565,11 +565,11 @@ export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, te
             >⋯</button>
           )}
 
-          {/* Right side-panel toggle (Plan / Diff) — accent when open. */}
+          {/* Right side-panel toggle (Diff / Preview) — accent when open. */}
           {onTogglePanel && (
             <button
               onClick={onTogglePanel}
-              title={panelOpen ? 'Hide side panel' : 'Show side panel (Plan / Diff / Preview)'}
+              title={panelOpen ? 'Hide side panel' : 'Show side panel (Diff / Preview)'}
               style={{
                 ...chipBase,
                 width: CHIP_H, padding: 0, marginLeft: 4,
