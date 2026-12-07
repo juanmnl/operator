@@ -275,13 +275,6 @@ declare global {
        *  disabled the saved-session prune's backup — "no backup, no prune". A path the backend
        *  already knows belongs on the seam, not in a view. */
       operatorHome: () => Promise<string>
-      /** Lazily create + return ~/.operator/projects/<id>/ (moodboard/context asset dir). */
-      projectAssetDir: (id: string) => Promise<string>
-      /** Project-scoped moodboard: copy an image in (→ filename), list, load one, remove. */
-      moodboardAdd: (id: string, dataB64: string, ext: string) => Promise<string>
-      moodboardList: (id: string) => Promise<string[]>
-      moodboardImage: (id: string, name: string) => Promise<string>
-      moodboardRemove: (id: string, name: string) => Promise<void>
       /** Preview inspector window (Stage 3): open on the app URL with an injected inspector. */
       previewInspectOpen: (url: string, x: number, y: number, w: number, h: number) => Promise<void>
       previewInspectMove: (x: number, y: number, w: number, h: number) => void

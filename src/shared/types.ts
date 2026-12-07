@@ -130,7 +130,7 @@ export interface AgentSession {
    *  consumed inside that turn, so it NEVER shows up in `messages` — this is the only place
    *  delivery of such a message can be observed. Not a reading surface; see delivery-confirm. */
   queued?: NarrationEntry[]
-  /** Latest TodoWrite plan snapshot (Plan tab). */
+  /** Latest TodoWrite plan snapshot (the rail's hover card reads it). */
   todos?: TodoItem[]
   activeSubagents: number
   /** Background Bash commands and background agents this CLI started and has not seen finish
@@ -274,7 +274,7 @@ export interface SessionConfig {
 }
 
 /** A project = a folder/repo (its canonical git root) that owns many sessions over time.
- *  The durable home for a repo's sessions, defaults, roster, and — later — moodboard/context. */
+ *  The durable home for a repo's sessions, defaults and roster. */
 /** Claude Code's four listing modes for a skill. Absent = on.
  *
  *  Its own words, from the CLI binary — kept verbatim because the UI copy must describe the
@@ -670,9 +670,9 @@ export interface Project {
   /** The Design view's board: this project's screens, grouped into flows. Per PROJECT, so every
    *  lane sees the same board. Read through `coerceDesignBoard` (lib/design-board). */
   design?: DesignBoard
-  // The moodboard is BUILT — it just isn't a field here: its images live on disk under the
-  // project's asset dir, reached by id via moodboardAdd/moodboardList, so nothing about it
-  // needs to ride in projects.json. Remaining deferred seam: chatThreadId.
+  // The moodboard (removed 2026-12-07) kept its images on disk under
+  // `~/.operator/projects/<id>/`, never in projects.json; those files are left in place.
+  // Remaining deferred seam: chatThreadId.
 }
 
 /** An edit to a project: either a fixed patch, or one computed from the project as it is
@@ -1078,6 +1078,9 @@ export interface WorktreeDiff {
   branch?: string
   files: FileChange[]
   diff: string
+  /** `worktreeDiff` was given a base git could not resolve, so the diff is against HEAD: only the
+   *  uncommitted changes. */
+  baseMissing?: boolean
 }
 
 // Usage & cost (parsed from ~/.claude transcripts)

@@ -114,20 +114,11 @@ const MEMBER_BOX = 36
  *  optical-centre rule and it is untouched — only the axis it is measured from moved. */
 const MEMBER_INSET_L = AXIS - MEMBER_BOX / 2
 const ORB = 24
-/** The `+`'s ink, EXPANDED. Sized against the orb's painted extent, measured rather than chosen:
- *  the disc paints 24×24 and the plus at 24 painted 24×24 too — the same extent, which is exactly
- *  why it read heavier. A cross reaches the corners of its box; a disc of dots does not, so equal
- *  extents are not equal mass (405px² of ink against 92px²). At 20 it is 83% of the disc and reads
- *  as its junior, which is what it is.
- *
- *  IT IS LEFT-ALIGNED IN THE COLUMN, not centred. Shrinking a centred glyph moves its left ink
- *  edge — measured 8 → 9 → 10 → 11 as the svg went 24 → 22 → 20 → 18 — and that edge is the one
- *  thing FIX-5 put there. So the mark column stays 24 wide (the labels after it stay on one x) and
- *  the glyph hugs its left. */
-const ADD_GLYPH = 20
-/** COLLAPSED the `+` stands alone under the discs, so it is drawn smaller than they are: 14px of
- *  ink centred in the 36px box, on the axis. */
-const ADD_GLYPH_COLLAPSED = 14
+/** The `+` on a project's title row at 264: its hit box and its ink. The row is 24 high and its
+ *  name is 11px type, so the glyph is sized to the type, not to the 24px orb it sat beside when it
+ *  was a member row. There is no `+` at 70 (see the render). */
+const ADD_BOX = 20
+const ADD_GLYPH = 12
 /** Air between member rows, expanded. The tinted rows used to stack flush, so a selected row's
  *  fill butted against its neighbours and each member stopped reading as its own object.
  *
@@ -246,7 +237,9 @@ export interface ProjectRailProps {
    *  rendered by the view, like every other menu here: the strip is a clipping scroller at the
    *  window's edge, so a popover parented to a row would be cut off at 70. */
   onAgentMenu?: (projectId: string, anchor: { top: number; left: number }) => void
-  onAddLane?: () => void
+  /** Open THIS project's roster with its add-lane menu. Takes the id because the `+` is on every
+   *  project's header, not only the open one's. */
+  onAddLane?: (projectId: string) => void
   /** Reorder two AD-HOC session rows. Lane rows are ordered by the roster instead. */
   onReorderSession?: (draggedId: string, targetId: string, edge: 'before' | 'after') => void
   /** Reorder two LANE rows — by `roleId`, because the ROSTER is what orders them, and by
@@ -471,9 +464,9 @@ export function ProjectRail({
             ...live.filter((s) => !s.roleId).map((s) => ({ id: s.id, name: sessionLabel({ session: s, customName: customNames[s.id] }) })),
           ]) : {}
           const initialFor = (s: AgentSession) => initials[s.roleId ?? s.id]
-          // Not rendered as rows any more — only counted, to decide whether the row below offers
+          // Not rendered as rows any more — only counted, to decide whether the header's `+` offers
           // lanes to start or only offers to create one.
-          const idleLanes = open ? roster.filter((r) => !liveRoles.has(r.id)) : []
+          const idleLanes = roster.filter((r) => !liveRoles.has(r.id))
           return (
             <div
               key={p.id}
@@ -529,6 +522,14 @@ export function ProjectRail({
                 menuOpen={menuProjectId === p.id}
                 onRestore={onRestoreProject && (() => onRestoreProject(p.id))}
                 closing={closingIds?.has(p.id)}
+                idleLanes={idleLanes.length}
+                // The menu when there are lanes to start; straight to the roster when there are
+                // none, because a menu holding a single item is a dialog box for nothing. Not on a
+                // project that is closing: a lane started now would land in the teardown.
+                onAdd={!closingIds?.has(p.id) && (onAddLane || onAgentMenu) ? ((anchor) => {
+                  if (idleLanes.length && onAgentMenu) onAgentMenu(p.id, anchor)
+                  else onAddLane?.(p.id)
+                }) : undefined}
               />
 
               {/* HOME, iff nothing is live here. It is a place, not an agent — so it never
@@ -595,50 +596,6 @@ export function ProjectRail({
                   those agents" switched the active project instead. Nothing is hidden now, so
                   there is no count to show and no second verb to confuse it with. */}
 
-              {/* AT BOTH WIDTHS. It was expanded-only, so ⌘B added a row to the open group and
-                  moved every group below it. Collapsed it is the same row with the glyph alone,
-                  centred on the axis like the Home mark. */}
-              {open && (onAddLane || onAgentMenu) && (
-                /* INSIDE the group, so it plainly adds to THIS project — which the
-                   header-adjacent `+` never quite did.
-                   TWO VERBS, NEVER SHARING A GLYPH: this opens a MENU that names both, rather
-                   than being one control that guesses. With lanes waiting it reads "Start an
-                   agent" and lists them; with none it reads "Add an agent" and goes straight to
-                   the roster, because a menu holding a single item is a dialog box for nothing.
-                   Each label is exactly true of what pressing it does. */
-                <button
-                  data-rail-add-lane
-                  data-rail-idle-lanes={idleLanes.length}
-                  onClick={(e) => {
-                    if (idleLanes.length && onAgentMenu) {
-                      const r = e.currentTarget.getBoundingClientRect()
-                      onAgentMenu(p.id, { top: r.top, left: r.right + 8 })
-                    } else onAddLane?.()
-                  }}
-                  title={idleLanes.length ? 'Start one of this project’s agents, or add a new one' : 'Add or edit lanes on the roster'}
-                  aria-label={idleLanes.length ? 'Start an agent' : 'Add an agent on the roster'}
-                  style={{
-                    flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, width: '100%',
-                    height: MEMBER_BOX, padding: `0 8px 0 ${collapsed ? MEMBER_INSET_L : ROW_INSET_L}px`, boxSizing: 'border-box',
-                    background: 'transparent', border: 'none', borderRadius: 8,
-                    color: 'var(--fg-muted)', cursor: 'pointer', outline: 'none',
-                    fontFamily: 'var(--font-body)', fontSize: 12, textAlign: 'left',
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--overlay-subtle)'; e.currentTarget.style.color = 'var(--fg)' }}
-                  onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--fg-muted)' }}
-                >
-                  {/* `ADD_GLYPH` of ink, LEFT-ALIGNED in the disc's 24px column: its left ink edge
-                      lands on the strip's one left edge, the label after it stays on the same x as
-                      every lane's, and the glyph itself is the orb's junior rather than its equal.
-                      The stroke is scaled so the painted line stays 1.2 whatever the size is. */}
-                  <span style={{ width: collapsed ? MEMBER_BOX : ORB, display: 'grid', placeItems: collapsed ? 'center' : 'center start', flexShrink: 0 }}>
-                    <svg width={collapsed ? ADD_GLYPH_COLLAPSED : ADD_GLYPH} height={collapsed ? ADD_GLYPH_COLLAPSED : ADD_GLYPH} viewBox="0 0 16 16" fill="none">
-                      <path d="M8 0.4v15.2M0.4 8h15.2" stroke="currentColor" strokeWidth={16 * 1.2 / (collapsed ? ADD_GLYPH_COLLAPSED : ADD_GLYPH)} strokeLinecap="round" />
-                    </svg>
-                  </span>
-                  {expanded && <span style={{ transition: REVEAL, whiteSpace: 'nowrap' }}>{idleLanes.length ? 'Start an agent' : 'Add an agent'}</span>}
-                </button>
-              )}
               </div>
             </div>
           )
@@ -688,7 +645,7 @@ export function ProjectRail({
  *  Measured at 60, every single-token name in the real store fit and only the hyphenated compounds
  *  ellipsised, with the hover card carrying those whole. The strip is 70 now, so that bound only
  *  loosens — `EL-ENCANTO` fits where it used to clip — and nothing here had to change for it. */
-function GroupHeader({ project, activity, open, collapsed, draggable, dragging, onDragStart, onDragEnd, onOpen, onMenu, menuOpen, onRestore, closing }: {
+function GroupHeader({ project, activity, open, collapsed, draggable, dragging, onDragStart, onDragEnd, onOpen, onMenu, menuOpen, onRestore, closing, idleLanes, onAdd }: {
   project: Project
   activity: ProjectActivity
   open: boolean
@@ -703,6 +660,9 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
   onRestore?: () => void
   /** Teardown in flight — mirrors the gallery card's chip. See the render below. */
   closing?: boolean
+  /** Roster lanes not running here — decides what the `+` says and opens. */
+  idleLanes: number
+  onAdd?: (anchor: { top: number; left: number }) => void
 }) {
   const [hover, setHover] = useState(false)
   const hoverCard = useHoverCard(`rail:${project.id}`)
@@ -818,7 +778,8 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
             }}
             style={{
               position: 'absolute', top: '50%', transform: 'translateY(-50%)',
-              right: collapsed ? 2 : 4,
+              // Left of the `+`, which is in flow at the row's right end at 264.
+              right: collapsed ? 2 : 4 + (onAdd ? ADD_BOX : 0),
               width: collapsed ? 14 : 18, height: collapsed ? 14 : 16,
               display: hover || menuOpen ? 'flex' : 'none',
               alignItems: 'center', justifyContent: 'center',
@@ -869,6 +830,45 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
               cursor: 'pointer', outline: 'none',
             }}
           >previous</button>
+        )}
+        {/* ADD AN AGENT, on EVERY project's title row at 264, open or not. It was a row of its own
+            in the open group only, so opening another project removed a row from one group, added
+            one to the other and moved every group below. A row that exists in every state cannot
+            do that. In flow at the right end.
+            NOT AT 70 (coordinator's call, 2026-12-07, pending the user's look). In flow there it
+            took 14px from the name, which then sat 7px left of the axis every collapsed item is
+            held to and was cut sooner. At 70 the project's ⋯ menu carries "Add an agent" as its
+            first entry instead (DashboardView `railMenuItems`), so the name is centred and cut
+            exactly as before the `+` existed.
+            TWO VERBS, NEVER SHARING A GLYPH: with lanes waiting it opens a menu that names both
+            ("Start …" and "Add an agent on the roster…"); with none it goes straight to the
+            roster. The label says which. */}
+        {onAdd && !collapsed && (
+          <button
+            data-rail-add-lane={project.id}
+            data-rail-idle-lanes={idleLanes}
+            onClick={(e) => {
+              e.stopPropagation()
+              setHover(false)
+              hoverCard.dismiss()
+              const r = e.currentTarget.getBoundingClientRect()
+              onAdd({ top: r.top, left: r.right + 8 })
+            }}
+            title={idleLanes ? `Start one of ${project.name}’s agents, or add a new one` : `Add an agent to ${project.name}’s roster`}
+            aria-label={idleLanes ? `Start an agent in ${project.name}` : `Add an agent to ${project.name}`}
+            style={{
+              flexShrink: 0, width: ADD_BOX, height: 24, marginRight: 4,
+              display: 'grid', placeItems: 'center', padding: 0,
+              background: 'transparent', border: 'none', borderRadius: 6,
+              color: 'var(--fg-muted)', cursor: 'pointer', outline: 'none',
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--overlay-subtle)'; e.currentTarget.style.color = 'var(--fg)' }}
+            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--fg-muted)' }}
+          >
+            <svg width={ADD_GLYPH} height={ADD_GLYPH} viewBox="0 0 16 16" fill="none">
+              <path d="M8 0.4v15.2M0.4 8h15.2" stroke="currentColor" strokeWidth={16 * 1.2 / ADD_GLYPH} strokeLinecap="round" />
+            </svg>
+          </button>
         )}
       </div>
       {/* NO PATH LINE HERE. It used to sit under the open group's name at 264 only, so ⌘B added a
@@ -1255,7 +1255,7 @@ function RailFoot({ collapsed, planText, agentsActive, onOpenAgents, tuningActiv
           attr="data-rail-agents"
           label="Agents"
           title="Agents"
-          hint="what is running across your projects"
+          hint="the team's roles"
           active={agentsActive}
           onClick={onOpenAgents}
         >

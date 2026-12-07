@@ -25,7 +25,6 @@ import * as store from './store'
 import * as prefs from './folder-prefs'
 import * as agents from './agents'
 import * as wt from './worktree'
-import * as moodboard from './moodboard'
 import { fetchPlanLimits } from './plan-limits'
 import { computeUsage, computeInsights, computeTuning } from './usage'
 import { checkUpdate, installUpdate, type InstallHost } from './updater'
@@ -412,11 +411,6 @@ export function registerIpc(d: Deps): void {
     // --- project assets ----------------------------------------------------------------
     operatorHome: async () => store.operatorDir(),
     previewInspectOpen: async (url, x, y, w, h) => { if (!previewCdp?.isAttached()) previewApi.open(url, x, y, w, h) },
-    projectAssetDir: (id) => moodboard.projectAssetDir(id),
-    moodboardAdd: (id, dataB64, ext) => moodboard.moodboardAdd(id, dataB64, ext),
-    moodboardList: (id) => moodboard.moodboardList(id),
-    moodboardImage: (id, name) => moodboard.moodboardImage(id, name),
-    moodboardRemove: (id, name) => moodboard.moodboardRemove(id, name),
 
     // --- OS surface --------------------------------------------------------------------
     pickFolder: async () => {

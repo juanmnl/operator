@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import type { WorktreeDiff, FileChange } from '../../../shared/types'
 
 // Shared diff renderer: summary bar + per-file collapsible sections with tinted +/− rows.
-// Used by CanvasDiffPanel (live session diff) and TaskDiffCard (a task's change). The raw
+// Used by DiffPanel (the footer's Review) and TaskDiffCard (a task's change). The raw
 // unified diff is parsed into per-file bodies; noise headers are stripped.
 
 export interface DiffFile {

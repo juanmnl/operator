@@ -113,8 +113,6 @@ export function installRealBridge() {
     worktreeStatus: async () => ({ exists: false }),
     worktreeDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
     branchDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
-    moodboardList: async () => [],
-    projectAssetDir: async () => '/tmp/qa-real',
     pickFolder: async () => PROJECT_PATH,
 
     terminalWrite: (id: string, data: string) => { calls.push({ fn: 'terminalWrite', id, data, at: Date.now() }) },

@@ -40,18 +40,30 @@ const laneCalls: LaneMergeCalls = {
 
 export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClose, onSessionEnded, terminalId, laneRunning = false }: DiffPanelProps) {
   const [data, setData] = useState<WorktreeDiff | null>(null)
+  // Uncommitted changes in the worktree, from `git status`. The diff spans committed work too, so
+  // its file count cannot say whether there is anything left to commit.
+  const [uncommitted, setUncommitted] = useState(0)
   const [commitMessage, setCommitMessage] = useState('')
   const [busy, setBusy] = useState<null | 'commit' | 'merge' | 'discard'>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
 
+  // Against the lane's BASE branch, from their merge-base: lanes commit before they release a
+  // worktree, and against HEAD that committed work read as "0 files". Without a base it is the
+  // uncommitted diff, as before. A base git cannot find also gives the uncommitted diff, and the
+  // panel says so (`baseMissing`).
   const reload = useCallback(async () => {
-    setData(await window.operator.worktreeDiff(worktreePath))
-  }, [worktreePath])
+    const [diff, status] = await Promise.all([
+      window.operator.worktreeDiff(worktreePath, baseBranch),
+      window.operator.worktreeStatus(worktreePath).catch(() => null),
+    ])
+    setData(diff)
+    setUncommitted(status?.changes ?? 0)
+  }, [worktreePath, baseBranch])
 
   useEffect(() => { reload() }, [reload])
 
-  const hasChanges = (data?.files.length ?? 0) > 0
+  const hasChanges = uncommitted > 0
   const canMerge = !!sourceRoot && !!branch && !!baseBranch
 
   const handleCommit = async () => {
@@ -137,6 +149,15 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
           ×
         </button>
       </div>
+
+      {data?.baseMissing && baseBranch && (
+        <div data-base-missing style={{
+          padding: '6px 14px', flexShrink: 0, fontSize: 11,
+          color: 'var(--color-warning)', borderBottom: '1px solid var(--border)',
+        }}>
+          {`Base ${baseBranch} not found: showing uncommitted changes only`}
+        </div>
+      )}
 
       {/* Body — the one diff renderer. */}
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>

@@ -25,7 +25,9 @@ import type { PreviousRunInfo, SavedSession } from '../../shared/types'
  *  for "a lane was focused" — which is the one value that cannot be restored as-is. */
 export type WorkspaceMode = 'gallery' | 'project' | 'agents' | 'tuning' | 'prefs' | 'globalPrefs' | 'session'
 
-export type WorkspaceProjectTab = 'board' | 'team' | 'memory' | 'moodboard'
+export type WorkspaceProjectTab = 'board' | 'team' | 'memory'
+/** 'moodboard' was a tab until 2026-12-07; a stored one restores as the board. */
+const PROJECT_TABS: WorkspaceProjectTab[] = ['board', 'team', 'memory']
 
 /** The snapshot, written on change (never only at quit — an app that records where you were
  *  solely on a clean exit loses exactly the case this feature exists for). */
@@ -191,7 +193,8 @@ export function planRestore({ workspace, projectIds, savedSessions, missingPaths
     mode = workspace.mode
   }
 
-  return { projectId, mode, projectTab: workspace.projectTab ?? 'board', lanes, focused, notes }
+  const projectTab = PROJECT_TABS.includes(workspace.projectTab) ? workspace.projectTab : 'board'
+  return { projectId, mode, projectTab, lanes, focused, notes }
 }
 
 /** One line for the user, or null when there is nothing worth saying. Kept here rather than in

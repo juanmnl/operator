@@ -117,7 +117,7 @@ const after = await p.evaluate(() => window.__calls.filter(c => c.fn === 'termin
 console.log('10 idle lane launched:', after === before + 1, `(${before} → ${after})`)
 
 // 11. BACK TO PROJECT HOME from a focused session (release blocker 2026-07-28). The session
-// view was the only level with no up-navigation, so Project Home — and the moodboard behind
+// view was the only level with no up-navigation, so Project Home — and everything behind
 // it — appeared only as a side effect of unfocusing. Must survive a collapsed sidebar and
 // must not disturb scope.
 await p.locator('[data-session-row="s-code"]').click()
@@ -128,7 +128,7 @@ await p.keyboard.press('Meta+b'); await p.waitForTimeout(700)
 console.log('11 survives collapsed sidebar:', (await p.locator('[data-back-to-project]').count()) === 1)
 await p.locator('[data-back-to-project]').first().click()
 await p.waitForTimeout(900)
-console.log('11 lands on Project Home:', await p.evaluate(() => /AGENTS|MOODBOARD/i.test(document.body.innerText)))
+console.log('11 lands on Project Home:', await p.evaluate(() => /AGENTS|MEMORY/i.test(document.body.innerText)))
 console.log('11 scope undisturbed:', scopeBefore === await p.evaluate(() => localStorage.getItem('operator.activeProjectId')))
 await p.keyboard.press('Meta+b'); await p.waitForTimeout(500)
 
@@ -180,7 +180,7 @@ await p.locator('[data-sidebar-project]').click()
 await p.waitForTimeout(900)
 const afterClick = await p.evaluate(() => ({
   tab: document.querySelector('[data-project-tab-active]')?.getAttribute('data-project-tab'),
-  atHome: /AGENTS|MOODBOARD/i.test(document.body.innerText),
+  atHome: /AGENTS|MEMORY/i.test(document.body.innerText),
   header: document.querySelector('[data-toolbar-header]')?.getAttribute('data-toolbar-header'),
   xterm: !!document.querySelector('.xterm'),
   kills: window.__calls.filter(c => c.fn === 'terminalKill').length,
@@ -213,7 +213,7 @@ await p.locator('[data-sidebar-project]').click({ force: true })
 await p.waitForTimeout(700)
 const idle = await p.evaluate(() => ({
   tab: document.querySelector('[data-project-tab-active]')?.getAttribute('data-project-tab'),
-  atHome: /AGENTS|MOODBOARD/i.test(document.body.innerText),
+  atHome: /AGENTS|MEMORY/i.test(document.body.innerText),
 }))
 console.log('12 inert at home, but still declared:',
   homeState.role === 'button' && homeState.disabled === 'true' && homeState.tabindex === '0' && homeState.cursor !== 'pointer',

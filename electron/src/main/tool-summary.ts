@@ -1,8 +1,8 @@
 // How a tool call is NAMED. Ported from `summarize` in `src-tauri/src/core.rs`.
 //
-// One summarizer, two surfaces: the activity timeline and the chat transcript both render a
-// call through this, which is what makes them name the same call identically. That shared-ness
-// is the reason it is its own module rather than an inline switch.
+// It names each tool call in a session's activity record (transcript.ts). The two surfaces that
+// drew those records, the chat transcript and the footer's activity timeline, were removed (0.21.0
+// and 2026-12-07); the session card on the activity dashboard still shows the latest one.
 export interface ToolSummary { action: string; target?: string; preview?: string; severity: string }
 
 const strField = (input: unknown, key: string): string | undefined => {

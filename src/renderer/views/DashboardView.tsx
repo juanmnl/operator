@@ -56,10 +56,8 @@ import { TerminalSurface } from '../components/terminal/TerminalSurface'
 import { GridTerminalPane } from '../components/terminal/GridTerminalPane'
 import { getTerminal } from '../lib/terminal-registry'
 import { ShellSheet } from '../components/terminal/ShellSheet'
-import { SessionActivityView } from '../components/session/SessionActivityView'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
 import { announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
-import { dispatchedTasks } from '../lib/plan-dispatches'
 import { SessionToolbar } from '../components/session/SessionToolbar'
 import { FooterReading } from '../components/session/FooterReading'
 import { usePlanLimits } from '../lib/plan-limits'
@@ -87,6 +85,7 @@ import { Toasts, ToastMessage } from '../components/Toast'
 import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities } from '../themes'
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
+import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
 import { isAppChord } from '../lib/key-routing'
 import { loadForgottenProjects, rememberProjectForgotten, rememberProjectOpened } from '../lib/forgotten-projects'
@@ -101,7 +100,7 @@ import { isStaleTask, taskAgeDays, splitStale, describeSkipped } from '../lib/ta
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
-  applyLayout, coerceLayouts, panelDragBounds, clampPanelW, halfPanelW, DEFAULT_LAYOUT, PANEL_MIN_W,
+  applyLayout, coerceLayouts, shownLayout, panelTabsFor, panelToggleBlocked, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
   PREVIEW_PANEL_MIN_W, consoleMinWidth, placePanel,
   type MainView, type PanelTab, type SessionLayout, type LayoutPatch,
 } from '../lib/session-layout'
@@ -184,7 +183,7 @@ interface TerminalTab {
 // Height of the actions footer at the bottom of the main view + Canvas panel. The
 // scratch-terminal sheet sits directly above the main footer (bottom = FOOTER_H).
 const FOOTER_H = 34
-/** Default width (CSS px) of the right side panel (Plan / Diff). */
+/** Default width (CSS px) of the right side panel. */
 const CONVERSATION_PANEL_W = 460
 /** The root row's gap: rail · card · side panel. */
 const ROW_GAP = 8
@@ -225,7 +224,7 @@ const LAYOUT_KEY = 'operator.sessionLayouts'
 function loadLayouts(): Record<string, SessionLayout> {
   let raw: unknown
   try { raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}') } catch { return {} }
-  return coerceLayouts(raw)
+  return coerceLayouts(raw, { design: designViewEnabled() })
 }
 
 /** `roleOf` and `accentOf` are built out here, not with `useCallback` in the component. A callback
@@ -233,6 +232,15 @@ function loadLayouts(): Record<string, SessionLayout> {
  *  which dispatch and task traffic updates between lane switches: two sets of callbacks recreated
  *  at different moments hold each other's renders in a chain (renderer leak, see `setPanelOpen`).
  *  Made here they hold only their arguments, and their identity still changes when those do. */
+/** A project's roster lanes with nothing live: the ones "Start …" can launch. A lane suspended
+ *  while idle is on the rail, and opening it resumes it; it is not one to start. */
+function idleRoles(project: Project, sessions: readonly AgentSession[]): Role[] {
+  const liveRoles = new Set(
+    sessions.filter((s) => s.projectId === project.id && (s.status !== 'ended' || s.suspended)).map((s) => s.roleId),
+  )
+  return (project.roster ?? []).filter((r) => !liveRoles.has(r.id))
+}
+
 function roleLookup(projects: readonly Project[]) {
   return (session: AgentSession): Role | undefined => {
     if (!session.roleId) return undefined
@@ -300,7 +308,7 @@ export function DashboardView() {
   })
   // Which tab of Project Home is showing. Independent of scope, so leaving and returning
   // to a project puts you back on the tab you were reading.
-  const [projectTab, setProjectTab] = useState<'board' | 'team' | 'memory' | 'moodboard'>('board')
+  const [projectTab, setProjectTab] = useState<'board' | 'team' | 'memory'>('board')
   // Gallery sub-view: the project grid, or the cross-project ActivityDashboard behind the
   // rollup chip. That read is legitimate HERE (launcher level) and nowhere inside a project.
   const [galleryTab, setGalleryTab] = useState<GalleryTab>('projects')
@@ -344,7 +352,6 @@ export function DashboardView() {
   chatterPausedRef.current = chatterPaused
   // Project-switcher popover (sidebar header, ⌘⇧P).
   const [reviewingTerminalId, setReviewingTerminalId] = useState<string | null>(null)
-  const [activityViewingTerminalId, setActivityViewingTerminalId] = useState<string | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [toasts, setToasts] = useState<ToastMessage[]>([])
   // Sidebar hide/show — persisted so it survives restarts. The collapse itself is the rail's
@@ -355,21 +362,32 @@ export function DashboardView() {
   })
   // Reading panel (ConversationPanel) + Canvas surface — now PER SESSION (each
   // session keeps its own open-state and tab). Keyed by session id, persisted.
+  // The Design view setting (lib/design-view), off by default. Held here so the Preferences switch
+  // applies at once: off hides the Design tabs and shows a layout stored on Design as the Console.
+  const [designView, setDesignView] = useState(designViewEnabled)
+  const designViewRef = useRef(designView)
+  designViewRef.current = designView
+  const toggleDesignView = useCallback(() => {
+    const next = !designViewRef.current
+    setDesignViewEnabled(next)
+    setDesignView(next)
+  }, [])
   const [sessionLayouts, setSessionLayouts] = useState<Record<string, SessionLayout>>(loadLayouts)
   const sessionLayoutsRef = useRef(sessionLayouts)
   sessionLayoutsRef.current = sessionLayouts
   const activeSessionIdRef = useRef<string | null>(null)
   useEffect(() => { activeSessionIdRef.current = activeSessionId }, [activeSessionId])
-  const activeLayout = activeSessionId ? sessionLayouts[activeSessionId] : undefined
-  const mainView: MainView = activeLayout?.mainView ?? DEFAULT_LAYOUT.mainView
-  const panelOpen = activeLayout?.panelOpen ?? DEFAULT_LAYOUT.panelOpen
+  const activeLayout = shownLayout(activeSessionId ? sessionLayouts[activeSessionId] : undefined, designView)
+  const mainView: MainView = activeLayout.mainView
+  const panelOpen = activeLayout.panelOpen
   const panelOpenRef = useRef(panelOpen)
   panelOpenRef.current = panelOpen
-  const panelTab: PanelTab = activeLayout?.panelTab ?? DEFAULT_LAYOUT.panelTab
-  // (Roster + Moodboard are PROJECT-level now — they live in the ProjectView opened from the
+  const panelTab: PanelTab = activeLayout.panelTab
+  const panelToggleOff = panelToggleBlocked(activeLayout, designView)
+  // (The roster is PROJECT-level now — it lives in the ProjectView opened from the
   // project title, not per-session here.)
-  const panelTabs: PanelTab[] = ['plan', 'diff', 'design', 'preview']
-  const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'plan'
+  const panelTabs = panelTabsFor(designView)
+  const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'preview'
   const previewInPanel = panelOpen && effPanelTab === 'preview'
   const patchLayout = useCallback((patch: LayoutPatch) => {
     setSessionLayouts((prev) => {
@@ -377,7 +395,7 @@ export function DashboardView() {
       if (!sid) return prev
       // Through `applyLayout`, never a bare spread: choosing Preview in one slot has to move it
       // out of the other.
-      const next = { ...prev, [sid]: applyLayout({ ...DEFAULT_LAYOUT, ...prev[sid] }, patch) }
+      const next = { ...prev, [sid]: applyLayout(shownLayout(prev[sid], designViewRef.current), patch) }
       try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(next)) } catch { /* quota */ }
       return next
     })
@@ -408,8 +426,8 @@ export function DashboardView() {
   ), [winW])
   const placeFor = useCallback((railCollapsed: boolean) => placePanel({
     wantW: panelW, rowW: rowWFor(railCollapsed), gap: ROW_GAP,
-    minPanelW: effPanelTab === 'preview' || effPanelTab === 'design' ? PREVIEW_PANEL_MIN_W : PANEL_MIN_W, minConsoleW,
-  }), [panelW, rowWFor, effPanelTab, minConsoleW])
+    minPanelW: PREVIEW_PANEL_MIN_W, minConsoleW,
+  }), [panelW, rowWFor, minConsoleW])
   /** The content card's width for a rail state and a panel state. An overlaid panel takes none. */
   const cardWFor = useCallback((railCollapsed: boolean, open: boolean) => {
     const place = placeFor(railCollapsed)
@@ -417,7 +435,6 @@ export function DashboardView() {
   }, [placeFor, rowWFor])
   const panelPlace = placeFor(sidebarCollapsed)
   const panelPlaceRef = useRef(panelPlace); panelPlaceRef.current = panelPlace
-  const panelTabRef = useRef(effPanelTab); panelTabRef.current = effPanelTab
   // The content card, measured at the start of a panel drag: card + panel = the row they share.
   const cardRef = useRef<HTMLDivElement>(null)
   // True while dragging the panel divider — the terminal suspends its fit during the drag.
@@ -490,7 +507,7 @@ export function DashboardView() {
     cancelAnimationFrame(layoutSettleRaf.current)
     setLayoutMove(null)
   }, [layoutMove, activeMove])
-  // Open/close the right side panel (Plan / Diff / Preview). Per-session (ref avoids a stale id).
+  // Open/close the right side panel (Preview, and Design when it is on). Per-session (ref avoids a stale id).
   // The card changes by the panel's docked share of the row, or not at all when it overlays.
   // SESSION STATE THROUGH REFS, here and in every callback below that reads `sessions`,
   // `terminals`, `sessionLayouts` or `savedSessions`. A memoised callback keeps the render that
@@ -500,7 +517,7 @@ export function DashboardView() {
   // (dev/results/renderer-leak-live-lanes-2026-10-26.md).
   const setPanelOpen = useCallback((open: boolean, patch: LayoutPatch = {}) => {
     const sid = activeSessionIdRef.current
-    const cur = sid ? (sessionLayoutsRef.current[sid]?.panelOpen ?? DEFAULT_LAYOUT.panelOpen) : false
+    const cur = sid ? shownLayout(sessionLayoutsRef.current[sid], designViewRef.current).panelOpen : false
     if (sid && cur !== open) {
       const delta = cardWFor(sidebarCollapsed, open) - cardWFor(sidebarCollapsed, cur)
       beginLayoutMove('panel', delta, open ? PANEL_OPEN_SETTLE_FALLBACK_MS : undefined)
@@ -509,7 +526,10 @@ export function DashboardView() {
   }, [patchLayout, beginLayoutMove, cardWFor, sidebarCollapsed])
   const togglePanel = useCallback(() => {
     const sid = activeSessionIdRef.current
-    setPanelOpen(!(sid ? sessionLayoutsRef.current[sid]?.panelOpen : false))
+    if (!sid) return
+    const shown = shownLayout(sessionLayoutsRef.current[sid], designViewRef.current)
+    if (panelToggleBlocked(shown, designViewRef.current)) return
+    setPanelOpen(!shown.panelOpen)
   }, [setPanelOpen])
   // Scratch terminal (ShellSheet) — opens as a bottom sheet from the main actions
   // footer. `shellStarted` keeps it MOUNTED after first open (so the shell +
@@ -532,8 +552,8 @@ export function DashboardView() {
 
   // Drag the right panel's left edge to resize it — rAF-throttled, and the terminal
   // suspends fitting until release for a smooth drag.
-  // The bounds depend on the tab showing (Preview may grow until the Console is MIN_CONSOLE_W) and
-  // apply only to what the drag produces: a click without movement leaves the width as it was.
+  // The bounds (the panel may grow until the Console is MIN_CONSOLE_W) apply only to what the drag
+  // produces: a click without movement leaves the width as it was.
   const startPanelResize = useCallback((e: React.MouseEvent) => {
     e.preventDefault()
     const startX = e.clientX
@@ -546,12 +566,12 @@ export function DashboardView() {
     // an `onDoubleClick`: the first click mounts the full-window drag overlay, which can end up as
     // the second click's target, and then no dblclick reaches the handle.
     if (e.detail >= 2) {
-      const half = halfPanelW(panelTabRef.current, rowW)
+      const half = halfPanelW(rowW)
       setPanelW(half)
       persist(half)
       return
     }
-    const bounds = panelDragBounds(panelTabRef.current, rowW)
+    const bounds = panelDragBounds(rowW)
     setResizingPanel(true)
     let raf = 0
     let target = startW
@@ -990,8 +1010,12 @@ export function DashboardView() {
 
   /** …and the same landing WITH the add-lane menu opened. The sidebar's `+` and its
    *  empty-state control are the callers; the rail's foot button is not — that one says
-   *  "open the roster", which is navigation, and it already has a visible result. */
-  const handleAddLane = useCallback(() => {
+   *  "open the roster", which is navigation, and it already has a visible result.
+   *  The rail's `+` is on every project's header, so it names its project: that project becomes the
+   *  open one. Set directly, not through `handleOpenProject`, whose landing rule would put the
+   *  view on the board or a lane instead of the roster. */
+  const handleAddLane = useCallback((projectId?: string) => {
+    if (projectId) setActiveProjectId(projectId)
     handleOpenProjectTeam()
     setAddLaneRequest(true)
   }, [handleOpenProjectTeam])
@@ -2405,7 +2429,7 @@ export function DashboardView() {
       const routedRole = route.kind === 'unassigned' ? undefined : route.role
       const preview = d.task.length > 60 ? d.task.slice(0, 60) + '…' : d.task
       // A bus request's id is `bus-<n>` (the launch and approval paths both carry it through), so
-      // its tasks are marked as the coordinator's dispatched work for the Plan tab.
+      // its tasks are marked as dispatched over MCP (`ProjectTask.source`).
       const source: ProjectTask['source'] = id.startsWith('bus-') ? 'mcp-dispatch' : undefined
       // On approval the record already exists — UPDATE it in place, so the log keeps one row per
       // dispatch and re-approving a delivered one has nothing left to find (that is what makes
@@ -5889,16 +5913,18 @@ export function DashboardView() {
     if (activeProjectId && projects.some((p) => p.id === activeProjectId)) return 'project'
     return 'gallery'
   }, [prefsViewActive, agentsViewActive, tuningViewActive, globalPrefsActive, activeFolderPrefs, activeTerminalId, terminals, activeProjectId, projects])
+  /** The rail is at 70: always on the gallery, and wherever ⌘B collapsed it. */
+  const railCollapsed = contentMode === 'gallery' || sidebarCollapsed
 
   // KEYBOARD FOCUS ON APP ACTIVATION (lib/use-refocus-on-activate, rules in lib/refocus). A lane counts as
   // on screen only when its terminal is what you see: the session view, the terminal main view, a live
-  // tab, and neither the activity timeline nor the diff review laid over it. The board and settings
+  // tab, and not the diff review laid over it. The board and settings
   // offer their own primary input instead (`data-primary-input`).
   const activationViewRef = useRef<ActivationView>({})
   {
     const tab = terminals.find((t) => t.id === activeTerminalId)
     const onScreen = contentMode === 'localTerminal' && mainView === 'terminal' && !!tab && !tab.ended
-      && activityViewingTerminalId !== activeTerminalId && reviewingTerminalId !== activeTerminalId
+      && reviewingTerminalId !== activeTerminalId
     activationViewRef.current = { laneOnScreen: onScreen ? tab!.id : undefined }
   }
   useRefocusOnActivate(() => activationViewRef.current)
@@ -6530,12 +6556,10 @@ export function DashboardView() {
         run: () => selectMainView(v),
       })
       view('terminal', 'Show Console')
-      view('design', 'Show Design', 'screens and flows')
+      if (designView) view('design', 'Show Design', 'screens and flows')
       view('preview', 'Show Preview')
       actions.push(
-        { id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel (Plan / Diff / Preview)', run: togglePanel },
-        { id: 'panel-plan', group: 'View', label: 'Side panel: Plan', run: () => setPanelOpen(true, { panelTab: 'plan' }) },
-        { id: 'panel-diff', group: 'View', label: 'Side panel: Diff', run: () => setPanelOpen(true, { panelTab: 'diff' }) },
+        ...(panelToggleOff ? [] : [{ id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel', run: togglePanel }]),
         // One patch, so the move out of the main view and the open land together.
         { id: 'panel-preview', group: 'View', label: 'Side panel: Preview', run: () => setPanelOpen(true, { panelTab: 'preview' }) },
         { id: 'close-session', group: 'Session', label: 'Close this session', hint: '⌘W', run: () => closeOrArmRef.current(activeSession, false, (name) => `Choose Close this session again, or press ⌘W, to close ${name} — it is mid-turn`) },
@@ -6635,7 +6659,7 @@ export function DashboardView() {
     // Static entries
     actions.push(
       { id: 'new-session', group: 'New', label: 'New session (pick folder)', hint: '⌘N', run: handleNewSession },
-      { id: 'agents', group: 'Settings', label: 'Agents — fleet across all projects', run: handleOpenAgents },
+      { id: 'agents', group: 'Settings', label: 'Agents — one team for the whole app', run: handleOpenAgents },
       { id: 'tuning', group: 'Settings', label: 'Tuning — where the window went', run: handleOpenTuning },
       { id: 'prefs', group: 'Settings', label: 'Operator preferences', run: handleOpenPrefs },
       { id: 'globals', group: 'Settings', label: 'Global settings (~/.claude)', run: handleOpenGlobalPrefs },
@@ -6668,7 +6692,7 @@ export function DashboardView() {
     return actions
   }, [allSidebarSessions, customNames, recentProjects, restorableSessions, resumeOffered, noTurnIds, currentTheme, handleSelectSession, handleOpenFolderPrefs, handleNewSession, handleNewSessionInFolder, handleRestoreSession, handleOpenAgents, handleOpenPrefs, handleOpenGlobalPrefs, handleToggleTheme, handleSelectTheme, runUpdateCheck,
       activeSession, activeTerminalId, handleDumpBuffer, mainView, panelOpen, previewInPanel, previewAnnotate, sidebarCollapsed, projects, terminals,
-      gridOn, gridSpec, toggleGrid, changeGridSpec, editGrid, redlinesOn, toggleRedlines, previewAnchored,
+      gridOn, gridSpec, toggleGrid, changeGridSpec, editGrid, redlinesOn, toggleRedlines, previewAnchored, designView,
       selectMainView, selectPanelTab, patchLayout, togglePanel, setPanelOpen, toggleSidebar, handleShowGallery, handleCloseSession, handleOpenProject, handleLaunchRole, startProjectTasks, handleResumeProject, restoreProject, handleOpenTuning,
       installedClaudeVersion, restartCandidateOf, handleRestartLane, sessions, projectActivities, activeProjectId, requestCloseProject])
 
@@ -6681,6 +6705,9 @@ export function DashboardView() {
   //   Reveal in Finder / Project settings…      carry straight over: they act on the folder, need
   //                                             no room, and are the two things you want about a
   //                                             project you are working beside.
+  //   Add an agent…                             at 70 only, first. The `+` that does this sits on
+  //                                             the title row at 264; at 70 it would take width
+  //                                             from the name and push it off the axis.
   //   Close project · end N agents              the one verb that belongs HERE rather than there:
   //                                             the rail is where you notice a project is still
   //                                             live, because a tile only appears while it is.
@@ -6700,7 +6727,19 @@ export function DashboardView() {
     const lost = !project.path
     // Suspended lanes count: Close ends them too (QA O4).
     const live = lanesToEnd(projectActivities[project.id])
+    const at = railMenu ? { top: railMenu.top, left: railMenu.left } : null
     return [
+      // What the 264 title row's `+` does: the agents menu when lanes are idle, the roster when none
+      // are. The agents menu opens where this one was. Not while the project is closing, as the
+      // `+` is not.
+      ...(railCollapsed && at && !closingProjects.has(project.id) ? [{
+        id: 'add-agent',
+        label: 'Add an agent…',
+        onClick: () => {
+          if (idleRoles(project, allSidebarSessions).length) setLaneMenu({ projectId: project.id, ...at })
+          else handleAddLane(project.id)
+        },
+      }] : []),
       { label: 'Reveal in Finder', onClick: () => { void window.operator.revealPath?.(project.path) }, disabled: lost },
       { label: 'Project settings…', onClick: () => handleOpenFolderPrefs(project.path, project.name), disabled: lost },
       // Lanes of this project still on an older Claude Code than the one installed. Listed while
@@ -6736,7 +6775,7 @@ export function DashboardView() {
         separator: true,
       },
     ]
-  }, [railMenuProject, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, restartCandidateOf, handleRestartLane])
+  }, [railMenuProject, railMenu, railCollapsed, closingProjects, handleAddLane, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, restartCandidateOf, handleRestartLane])
 
   /** ONE LANE'S ACTIONS (lifecycle audit B1 and task 9). One list for the toolbar's ⋯ and the rail's
    *  right-click. Close arms when the lane has anything to lose (running or suspended); ⌘W is
@@ -6781,11 +6820,7 @@ export function DashboardView() {
   const laneMenuItems = useMemo((): CardMenuItem[] => {
     const project = laneMenuProject
     if (!project) return []
-    // A lane suspended while idle is on the rail, and opening it resumes it; it is not one to start.
-    const liveRoles = new Set(
-      allSidebarSessions.filter((s) => s.projectId === project.id && (s.status !== 'ended' || s.suspended)).map((s) => s.roleId),
-    )
-    const idle = (project.roster ?? []).filter((r) => !liveRoles.has(r.id))
+    const idle = idleRoles(project, allSidebarSessions)
     return [
       ...idle.map((role) => ({
         label: `Start ${role.name}`,
@@ -6793,7 +6828,7 @@ export function DashboardView() {
       })),
       // The other verb, named, under a hairline — never sharing a glyph or a word with the four
       // above it.
-      { label: 'Add an agent on the roster…', onClick: handleAddLane, separator: idle.length > 0 },
+      { label: 'Add an agent on the roster…', onClick: () => handleAddLane(project.id), separator: idle.length > 0 },
     ]
   }, [laneMenuProject, allSidebarSessions, handleLaunchRole, handleAddLane])
 
@@ -6935,7 +6970,7 @@ export function DashboardView() {
           set `collapsed`; the strip animates its own width and NOTHING unmounts, which is what
           keeps the theme toggle, Preferences and both `.claude` shortcuts on screen at 60px. */}
       <ProjectRail
-        collapsed={contentMode === 'gallery' || sidebarCollapsed}
+        collapsed={railCollapsed}
         // A move cancelled by a lane switch snaps the strip to its end width (see `moveFor`).
         animate={!(layoutMove && !activeMove)}
         // THE PLAN READING, only while no session is open. The session footer owns it otherwise,
@@ -7110,15 +7145,7 @@ export function DashboardView() {
 
         {contentMode === 'agents' && (
           <AppShell onToggleSidebar={toggleSidebar} sidebarCollapsed={sidebarCollapsed}>
-          <AgentsHubView
-            projects={projects}
-            sessions={allSidebarSessions}
-            accentOf={accentOf}
-            customNames={customNames}
-            onFocusSession={handleSelectSession}
-            onLaunchRole={(project, role) => { void handleLaunchRole(project, role, undefined, false, { focus: true }) }}
-            onOpenProject={handleOpenProject}
-          />
+          <AgentsHubView projects={projects} />
           </AppShell>
         )}
 
@@ -7208,7 +7235,10 @@ export function DashboardView() {
 
         {contentMode === 'prefs' && (
           <AppShell onToggleSidebar={toggleSidebar} sidebarCollapsed={sidebarCollapsed}>
-          <PrefsView currentTheme={currentTheme} onSelectTheme={handleSelectTheme} onToggleTheme={handleToggleTheme} />
+          <PrefsView
+            currentTheme={currentTheme} onSelectTheme={handleSelectTheme} onToggleTheme={handleToggleTheme}
+            designView={designView} onToggleDesignView={toggleDesignView}
+          />
           </AppShell>
         )}
 
@@ -7236,8 +7266,10 @@ export function DashboardView() {
               branch={tab?.worktreeBranch}
               mainView={mainView}
               onSelectMainView={selectMainView}
+              designView={designView}
               panelOpen={panelOpen}
               onTogglePanel={togglePanel}
+              panelToggleDisabled={panelToggleOff}
               sidebarCollapsed={sidebarCollapsed}
               onToggleSidebar={toggleSidebar}
               // A second click on ⋯ closes it: the trigger is not "outside" for the menu's dismiss.
@@ -7257,11 +7289,6 @@ export function DashboardView() {
             />
           )
         })()}
-
-        {/* Activity timeline — overlays the terminal when viewing activity */}
-        {contentMode === 'localTerminal' && activityViewingTerminalId === activeTerminalId && activeSession && (
-          <SessionActivityView session={activeSession} />
-        )}
 
         {/* Diff review panel — overlays the terminal when reviewing */}
         {contentMode === 'localTerminal' && reviewingTerminalId === activeTerminalId && (() => {
@@ -7292,7 +7319,7 @@ export function DashboardView() {
         })()}
 
         {/* Terminal panes stay mounted across mode changes so xterm state persists.
-            Hidden when reviewing diff, viewing activity, or in another content mode. */}
+            Hidden when reviewing diff, or in another content mode. */}
         {terminals.length > 0 && (
           <div ref={stackRef} style={{
             flex: 1,
@@ -7303,7 +7330,6 @@ export function DashboardView() {
             marginBottom: 8,
             display: contentMode === 'localTerminal'
               && reviewingTerminalId !== activeTerminalId
-              && activityViewingTerminalId !== activeTerminalId
               ? 'block' : 'none',
           }}>
             {/* THE PIN. Every pane and the main-view Preview are `inset: 0` inside this box, and
@@ -7411,10 +7437,9 @@ export function DashboardView() {
             {/* Main-view overlay — Preview covers the (still-mounted, still-sized) terminal in
                 the SAME area. OVERLAYING it (rather than display:none-ing) means the terminal
                 never resizes on a Console⇄Preview switch, so it can't trip the ghostty
-                resize/render hang. Hidden while reviewing a diff / viewing activity. */}
+                resize/render hang. Hidden while reviewing a diff. */}
             {mainView !== 'terminal' && activeSession
-              && reviewingTerminalId !== activeTerminalId
-              && activityViewingTerminalId !== activeTerminalId && (
+              && reviewingTerminalId !== activeTerminalId && (
               // A FLEX COLUMN, for the same reason the panel body is one: the surfaces mounted
               // here ask for their height with `flex: 1`, and a plain block gives them nothing —
               // they size to their content, overflow this box, and get clipped. Column keeps
@@ -7474,7 +7499,7 @@ export function DashboardView() {
         )}
 
         {/* Consolidated action bar — the SINGLE place for session actions (scratch Terminal,
-            Review changes, Activity timeline) + the working dir. Replaces the old
+            Review changes) + the working dir. Replaces the old
             SessionInfoBar strip (deleted — it had no consumer and kept being read as the bottom
             bar), so there's one action surface, not three. It ends in the session's reading:
             context, model · effort, and the plan. */}
@@ -7482,7 +7507,6 @@ export function DashboardView() {
           const tab = terminals.find((t) => t.id === activeTerminalId)
           const worktreePath = tab?.worktreeBranch ? tab.cwd : null
           const reviewing = reviewingTerminalId === activeTerminalId
-          const activityOn = activityViewingTerminalId === activeTerminalId
           return (
           <div className="actions-footer" style={{ marginTop: 'auto', zIndex: 31, background: 'var(--bg-terminal)' }}>
             <button
@@ -7499,19 +7523,10 @@ export function DashboardView() {
             {worktreePath && (
               <button
                 className={`actions-footer-btn${reviewing ? ' is-active' : ''}`}
-                onClick={() => { setReviewingTerminalId(reviewing ? null : activeTerminalId); setActivityViewingTerminalId(null) }}
+                onClick={() => setReviewingTerminalId(reviewing ? null : activeTerminalId)}
                 title="Review working-tree changes (commit / merge / discard)"
               >
                 Review
-              </button>
-            )}
-            {(activeSession.activity?.length ?? 0) > 0 && (
-              <button
-                className={`actions-footer-btn${activityOn ? ' is-active' : ''}`}
-                onClick={() => { if (activityOn) setActivityViewingTerminalId(null); else { setActivityViewingTerminalId(activeTerminalId); setReviewingTerminalId(null) } }}
-                title="View the activity timeline"
-              >
-                Activity
               </button>
             )}
             {/* THE WORKING DIRECTORY TRUNCATES FIRST as the footer narrows — the reading beside
@@ -7569,7 +7584,7 @@ export function DashboardView() {
         )}
       </div>
 
-      {/* Right side panel — the "working" surfaces (Plan / Diff / Preview). A sibling of the
+      {/* Right side panel — the "working" surfaces (Preview, and Design when it is on). A sibling of the
           content card so it sits to its right. Resizable via the left-edge handle; opened/closed
           from the toolbar's panel button, sliding in and out through `SidePanelSlot`. */}
       <SidePanelSlot
@@ -7589,7 +7604,6 @@ export function DashboardView() {
             title="Drag to resize"
           />
           <CanvasPanel
-            session={activeSession}
             tabs={panelTabs}
             mode={effPanelTab}
             onSelectMode={selectPanelTab}
@@ -7597,9 +7611,6 @@ export function DashboardView() {
             // Preview has to stay in the panel while it slides out, or the panel leaves blank.
             preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession) : undefined}
             design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
-            dispatched={activeSession?.projectId && isCoordinator(activeSession.roleId ?? '')
-              ? dispatchedTasks(projects, activeSession.projectId, reports)
-              : undefined}
           />
         </>)}
       </SidePanelSlot>

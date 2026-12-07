@@ -7,7 +7,7 @@ import '../src/renderer/styles.css'
 import REAL from '../src/renderer/components/session/__fixtures__/real-git.diff?raw'
 
 // DEV-ONLY diff harness. Mounts the REAL <DiffBody> — which after move 04 is the only diff
-// renderer in the app (DiffPanel, CanvasDiffPanel and TaskDiffCard all go through it) — against
+// renderer in the app (DiffPanel and TaskDiffCard go through it) — against
 // the same real `git diff` fixture the parser test uses. Never bundled into the shipped app.
 //
 // It exists to measure `--add-fg` / `--del-fg` / `--add-bg` / `--del-bg` as PAINTED PIXELS in

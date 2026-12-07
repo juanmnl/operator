@@ -1,104 +1,79 @@
 import { describe, it, expect } from 'vitest'
 import {
-  applyLayout, coerceLayouts, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
-  DEFAULT_LAYOUT, PANEL_MIN_W, PANEL_MAX_W, PREVIEW_PANEL_MIN_W, MIN_CONSOLE_W,
-  type SessionLayout, type MainView, type PanelTab, type ReadingTab,
+  applyLayout, coerceLayouts, withoutDesign, shownLayout, panelToggleBlocked, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
+  DEFAULT_LAYOUT, PREVIEW_PANEL_MIN_W, MIN_CONSOLE_W,
+  type SessionLayout, type MainView, type PanelTab,
 } from './session-layout'
 
 const layout = (over: Partial<SessionLayout>): SessionLayout => ({ ...DEFAULT_LAYOUT, ...over })
 
-// Every state the three enums and the open flag can spell, INCLUDING the ones that break the rule
+// Every state the enums and the open flag can spell, INCLUDING the ones that break the rule
 // (a stored layout can hold one), so the invariant test covers recovery as well as prevention.
 const ALL_STATES: SessionLayout[] = (() => {
   const out: SessionLayout[] = []
-  for (const mainView of ['terminal', 'preview'] as MainView[])
+  for (const mainView of ['terminal', 'design', 'preview'] as MainView[])
     for (const panelOpen of [false, true])
-      for (const panelTab of ['plan', 'diff', 'preview'] as PanelTab[])
-        for (const readingTab of ['plan', 'diff'] as ReadingTab[])
-          out.push(layout({ mainView, panelOpen, panelTab, readingTab }))
+      for (const panelTab of ['design', 'preview'] as PanelTab[])
+        out.push(layout({ mainView, panelOpen, panelTab }))
   return out
 })()
 
 /** The user actions of the design's §1 table, as the patches DashboardView sends. */
 const ACTIONS: Record<string, (prev: SessionLayout) => Partial<SessionLayout>> = {
   'toolbar Preview': () => ({ mainView: 'preview' }),
+  'toolbar Design': () => ({ mainView: 'design' }),
   'toolbar Console': () => ({ mainView: 'terminal' }),
   'panel tab PREVIEW': () => ({ panelTab: 'preview' }),
-  'panel tab PLAN': () => ({ panelTab: 'plan' }),
-  'panel tab DIFF': () => ({ panelTab: 'diff' }),
+  'panel tab DESIGN': () => ({ panelTab: 'design' }),
   'panel toggle': (prev) => ({ panelOpen: !prev.panelOpen }),
   '⌘K Side panel: Preview': () => ({ panelTab: 'preview', panelOpen: true }),
 }
 
-describe('applyLayout — one preview surface per session', () => {
-  it('never leaves the preview in both slots, from any state, after any action', () => {
+describe('applyLayout — one surface per session', () => {
+  it('never leaves an app surface in both slots, from any state, after any action', () => {
     for (const prev of ALL_STATES) {
       for (const [name, patchOf] of Object.entries(ACTIONS)) {
         const next = applyLayout(prev, patchOf(prev))
         expect(previewInBothSlots(next), `${name} from ${JSON.stringify(prev)}`).toBe(false)
+        expect(surfaceInBothSlots(next), `${name} from ${JSON.stringify(prev)}`).toBe(false)
       }
     }
   })
 
-  it('toolbar Preview moves the preview out of the panel, which stays open on the reading tab', () => {
-    const prev = layout({ mainView: 'terminal', panelOpen: true, panelTab: 'preview', readingTab: 'diff' })
-    expect(applyLayout(prev, { mainView: 'preview' })).toMatchObject({ mainView: 'preview', panelOpen: true, panelTab: 'diff' })
+  it('toolbar Preview moves the preview out of the panel, which closes: it has nothing else to show', () => {
+    const prev = layout({ mainView: 'terminal', panelOpen: true, panelTab: 'preview' })
+    expect(applyLayout(prev, { mainView: 'preview' })).toMatchObject({ mainView: 'preview', panelOpen: false, panelTab: 'preview' })
   })
 
-  it('toolbar Preview also clears a closed panel\'s Preview tab, so opening the panel cannot collide', () => {
-    const prev = layout({ mainView: 'terminal', panelOpen: false, panelTab: 'preview', readingTab: 'plan' })
-    expect(applyLayout(prev, { mainView: 'preview' })).toMatchObject({ mainView: 'preview', panelOpen: false, panelTab: 'plan' })
-  })
-
-  it('toolbar Preview leaves a reading tab alone', () => {
-    const prev = layout({ mainView: 'terminal', panelOpen: true, panelTab: 'diff' })
-    expect(applyLayout(prev, { mainView: 'preview' })).toMatchObject({ mainView: 'preview', panelOpen: true, panelTab: 'diff' })
+  it('toolbar Preview leaves a panel on Design alone', () => {
+    const prev = layout({ mainView: 'terminal', panelOpen: true, panelTab: 'design' })
+    expect(applyLayout(prev, { mainView: 'preview' })).toMatchObject({ mainView: 'preview', panelOpen: true, panelTab: 'design' })
   })
 
   it('toolbar Console touches nothing in the panel', () => {
-    const prev = layout({ mainView: 'preview', panelOpen: true, panelTab: 'plan' })
+    const prev = layout({ mainView: 'preview', panelOpen: true, panelTab: 'design' })
     expect(applyLayout(prev, { mainView: 'terminal' })).toEqual({ ...prev, mainView: 'terminal' })
   })
 
   it('panel tab PREVIEW moves the preview out of the main view: Console and Preview side by side', () => {
-    const prev = layout({ mainView: 'preview', panelOpen: true, panelTab: 'plan' })
-    expect(applyLayout(prev, { panelTab: 'preview' })).toMatchObject({ mainView: 'terminal', panelOpen: true, panelTab: 'preview', readingTab: 'plan' })
-  })
-
-  it('panel tab PREVIEW with the Console showing only changes the tab', () => {
-    const prev = layout({ mainView: 'terminal', panelOpen: true, panelTab: 'diff', readingTab: 'diff' })
-    expect(applyLayout(prev, { panelTab: 'preview' })).toMatchObject({ mainView: 'terminal', panelTab: 'preview', readingTab: 'diff' })
+    const prev = layout({ mainView: 'preview', panelOpen: true, panelTab: 'design' })
+    expect(applyLayout(prev, { panelTab: 'preview' })).toMatchObject({ mainView: 'terminal', panelOpen: true, panelTab: 'preview' })
   })
 
   it('⌘K Side panel: Preview opens a closed panel and moves the preview', () => {
-    const prev = layout({ mainView: 'preview', panelOpen: false, panelTab: 'diff' })
+    const prev = layout({ mainView: 'preview', panelOpen: false, panelTab: 'design' })
     expect(applyLayout(prev, { panelTab: 'preview', panelOpen: true })).toMatchObject({ mainView: 'terminal', panelOpen: true, panelTab: 'preview' })
   })
 
-  it('panel tabs PLAN / DIFF record the reading tab and leave the main view', () => {
-    const prev = layout({ mainView: 'preview', panelOpen: true, panelTab: 'plan', readingTab: 'plan' })
-    expect(applyLayout(prev, { panelTab: 'diff' })).toMatchObject({ mainView: 'preview', panelTab: 'diff', readingTab: 'diff' })
-    expect(applyLayout(prev, { panelTab: 'plan' })).toMatchObject({ readingTab: 'plan' })
-  })
-
   it('panel toggle only toggles', () => {
-    const prev = layout({ mainView: 'terminal', panelOpen: true, panelTab: 'preview', readingTab: 'diff' })
+    const prev = layout({ mainView: 'terminal', panelOpen: true, panelTab: 'preview' })
     expect(applyLayout(prev, { panelOpen: false })).toEqual({ ...prev, panelOpen: false })
     expect(applyLayout({ ...prev, panelOpen: false }, { panelOpen: true })).toEqual(prev)
   })
 
-  it('a patch that would reopen onto both slots keeps the panel and shows the Console', () => {
-    // Unreachable through the actions above; possible from a stored layout.
+  it('opening a panel that holds the main view\'s surface keeps the panel and shows the Console', () => {
     const prev = layout({ mainView: 'preview', panelOpen: false, panelTab: 'preview' })
     expect(applyLayout(prev, { panelOpen: true })).toMatchObject({ mainView: 'terminal', panelOpen: true, panelTab: 'preview' })
-  })
-
-  it('round trip main → panel → main lands the panel on the last reading tab', () => {
-    let l = layout({ mainView: 'preview', panelOpen: true, panelTab: 'diff', readingTab: 'diff' })
-    l = applyLayout(l, { panelTab: 'preview' })
-    expect(l).toMatchObject({ mainView: 'terminal', panelTab: 'preview', readingTab: 'diff' })
-    l = applyLayout(l, { mainView: 'preview' })
-    expect(l).toMatchObject({ mainView: 'preview', panelOpen: true, panelTab: 'diff' })
   })
 
   it('merges a tools patch field by field', () => {
@@ -114,38 +89,37 @@ describe('applyLayout — one preview surface per session', () => {
 
 describe('applyLayout — the Design board follows the same one-surface rule', () => {
   it('choosing Design in the panel while it is the main view returns the main view to the Console', () => {
-    const next = applyLayout(layout({ mainView: 'design', panelOpen: true, panelTab: 'plan' }), { panelTab: 'design' })
-    expect(next).toMatchObject({ mainView: 'terminal', panelTab: 'design', readingTab: 'plan' })
+    const next = applyLayout(layout({ mainView: 'design', panelOpen: true, panelTab: 'preview' }), { panelTab: 'design' })
+    expect(next).toMatchObject({ mainView: 'terminal', panelTab: 'design' })
   })
 
-  it('choosing Design as the main view while the panel shows it sends the panel to its reading tab', () => {
-    const next = applyLayout(layout({ mainView: 'terminal', panelOpen: true, panelTab: 'design', readingTab: 'diff' }), { mainView: 'design' })
-    expect(next).toMatchObject({ mainView: 'design', panelTab: 'diff', panelOpen: true })
+  it('choosing Design as the main view while the panel shows it closes the panel', () => {
+    const next = applyLayout(layout({ mainView: 'terminal', panelOpen: true, panelTab: 'design' }), { mainView: 'design' })
+    expect(next).toMatchObject({ mainView: 'design', panelTab: 'design', panelOpen: false })
   })
 
   it('Design in the panel and Preview in the main view can be shown together', () => {
-    const next = applyLayout(layout({ mainView: 'preview', panelOpen: true, panelTab: 'plan' }), { panelTab: 'design' })
+    const next = applyLayout(layout({ mainView: 'preview', panelOpen: true, panelTab: 'preview' }), { panelTab: 'design' })
     expect(next).toMatchObject({ mainView: 'preview', panelTab: 'design' })
     expect(surfaceInBothSlots(next)).toBe(false)
   })
 
-  it('a stored layout with Design in both slots is resolved to the Console, and Design drags like Preview', () => {
-    const got = coerceLayouts({ a: { mainView: 'design', panelOpen: true, panelTab: 'design', readingTab: 'plan' } })
-    expect(got.a).toMatchObject({ mainView: 'terminal', panelTab: 'design', readingTab: 'plan' })
-    expect(panelDragBounds('design', 1400)).toEqual(panelDragBounds('preview', 1400))
+  it('a stored layout with Design in both slots is resolved to the Console', () => {
+    const got = coerceLayouts({ a: { mainView: 'design', panelOpen: true, panelTab: 'design' } })
+    expect(got.a).toMatchObject({ mainView: 'terminal', panelTab: 'design', panelOpen: true })
   })
 })
 
 describe('coerceLayouts', () => {
-  it('fills readingTab and tools on a layout written before they existed', () => {
-    expect(coerceLayouts({ s1: { mainView: 'preview', panelOpen: true, panelTab: 'diff' } })).toEqual({
-      s1: { mainView: 'preview', panelOpen: true, panelTab: 'diff', readingTab: 'diff', tools: { grid: false, redlines: false } },
+  it('fills tools on a layout written before they existed, and drops a stored readingTab', () => {
+    expect(coerceLayouts({ s1: { mainView: 'terminal', panelOpen: true, panelTab: 'preview', readingTab: 'diff' } })).toEqual({
+      s1: { mainView: 'terminal', panelOpen: true, panelTab: 'preview', tools: { grid: false, redlines: false } },
     })
   })
 
-  it('accepts the preview tab and keeps a stored reading tab', () => {
-    expect(coerceLayouts({ s1: { mainView: 'terminal', panelOpen: true, panelTab: 'preview', readingTab: 'diff', tools: { grid: true, redlines: true } } }).s1)
-      .toEqual({ mainView: 'terminal', panelOpen: true, panelTab: 'preview', readingTab: 'diff', tools: { grid: true, redlines: true } })
+  it('keeps stored tools', () => {
+    expect(coerceLayouts({ s1: { mainView: 'terminal', panelOpen: true, panelTab: 'preview', tools: { grid: true, redlines: true } } }).s1)
+      .toEqual({ mainView: 'terminal', panelOpen: true, panelTab: 'preview', tools: { grid: true, redlines: true } })
   })
 
   it('resolves a stored layout with the preview in both slots to the Console beside the panel', () => {
@@ -156,6 +130,13 @@ describe('coerceLayouts', () => {
   it('keeps the preview in the main view when the panel holding the Preview tab is closed', () => {
     expect(coerceLayouts({ s1: { mainView: 'preview', panelOpen: false, panelTab: 'preview' } }).s1)
       .toMatchObject({ mainView: 'preview', panelOpen: false, panelTab: 'preview' })
+  })
+
+  it('closes a panel stored on a removed tab (Plan, Diff) and keeps the main view', () => {
+    for (const panelTab of ['plan', 'diff']) {
+      expect(coerceLayouts({ s1: { mainView: 'preview', panelOpen: true, panelTab, readingTab: 'plan' } }).s1)
+        .toEqual({ ...DEFAULT_LAYOUT, mainView: 'preview', panelOpen: false, panelTab: 'preview' })
+    }
   })
 
   it('coerces removed and junk values to defaults', () => {
@@ -170,18 +151,107 @@ describe('coerceLayouts', () => {
   })
 })
 
+describe('the Design view turned off (lib/design-view)', () => {
+  it('coerces a stored Design main view to the Console and a Design panel tab to Preview', () => {
+    const raw = { s1: { mainView: 'design', panelOpen: true, panelTab: 'preview' }, s2: { mainView: 'terminal', panelOpen: true, panelTab: 'design' } }
+    expect(coerceLayouts(raw, { design: false })).toMatchObject({
+      s1: { mainView: 'terminal', panelTab: 'preview', panelOpen: true },
+      s2: { mainView: 'terminal', panelTab: 'preview', panelOpen: true },
+    })
+  })
+
+  it('closes a panel on Design when the main view already shows Preview', () => {
+    expect(withoutDesign(layout({ mainView: 'preview', panelOpen: true, panelTab: 'design' })))
+      .toMatchObject({ mainView: 'preview', panelOpen: false, panelTab: 'preview' })
+  })
+
+  it('keeps Design when the view is on, and by default', () => {
+    const raw = { s1: { mainView: 'design', panelOpen: false, panelTab: 'preview' } }
+    expect(coerceLayouts(raw).s1.mainView).toBe('design')
+    expect(coerceLayouts(raw, { design: true }).s1.mainView).toBe('design')
+  })
+
+  it('returns a layout without Design unchanged', () => {
+    const l = layout({ mainView: 'preview', panelTab: 'preview' })
+    expect(withoutDesign(l)).toBe(l)
+  })
+})
+
+describe('shownLayout: controls read the layout on screen (Review M2, 2026-12-07)', () => {
+  // Stored: main view Preview, panel open on Design. The Design view is then turned off, and the
+  // screen shows the panel closed. Read raw, the panel counted as open: the panel toggle's first
+  // press "closed" it (no change on screen), and ⌘K Side panel: Preview started no panel move.
+  const stored = layout({ mainView: 'preview', panelOpen: true, panelTab: 'design' })
+
+  it('shows the panel closed while the stored layout says open', () => {
+    expect(stored.panelOpen).toBe(true)
+    expect(shownLayout(stored, false)).toMatchObject({ mainView: 'preview', panelOpen: false, panelTab: 'preview' })
+  })
+
+  it('opening the panel from the shown layout is a change: Preview moves to the panel', () => {
+    const shown = shownLayout(stored, false)
+    expect(applyLayout(shown, { panelOpen: true, panelTab: 'preview' })).toMatchObject({ mainView: 'terminal', panelOpen: true, panelTab: 'preview' })
+  })
+
+  it('is the stored layout with defaults while Design is on', () => {
+    expect(shownLayout(stored, true)).toEqual(stored)
+    expect(shownLayout(undefined, true)).toEqual(DEFAULT_LAYOUT)
+    expect(shownLayout(undefined, false)).toEqual(DEFAULT_LAYOUT)
+  })
+
+  it('agrees with the screen on every state', () => {
+    for (const prev of ALL_STATES) {
+      expect(shownLayout(prev, false), JSON.stringify(prev)).toEqual(withoutDesign(prev))
+      expect(shownLayout(prev, true), JSON.stringify(prev)).toEqual(prev)
+    }
+  })
+})
+
+describe('the panel toggle with nothing to open (Review M1, 2026-12-07)', () => {
+  // With the Design view off the panel's only tab is Preview. On main-view Preview, opening it
+  // moved Preview into the panel and sent the main view to the Console; a second press closed the
+  // panel and left the Console. The toggle is disabled there instead.
+  it('is blocked on main-view Preview with Design off', () => {
+    expect(panelToggleBlocked(layout({ mainView: 'preview', panelOpen: false, panelTab: 'preview' }), false)).toBe(true)
+  })
+
+  it('is blocked whatever tab is stored, because the screen shows the panel on Preview', () => {
+    const shown = shownLayout(layout({ mainView: 'preview', panelOpen: false, panelTab: 'design' }), false)
+    expect(panelToggleBlocked(shown, false)).toBe(true)
+  })
+
+  it('is not blocked on the Console or on Design', () => {
+    expect(panelToggleBlocked(layout({ mainView: 'terminal' }), false)).toBe(false)
+    expect(panelToggleBlocked(layout({ mainView: 'design', panelTab: 'preview' }), true)).toBe(false)
+  })
+
+  it('is not blocked with Design on: the panel can show Design beside Preview', () => {
+    expect(panelToggleBlocked(layout({ mainView: 'preview', panelOpen: false, panelTab: 'design' }), true)).toBe(false)
+  })
+
+  it('never stops an open panel from closing', () => {
+    expect(panelToggleBlocked(layout({ mainView: 'terminal', panelOpen: true, panelTab: 'preview' }), false)).toBe(false)
+  })
+
+  it('every unblocked toggle with Design off keeps Preview where it was', () => {
+    for (const prev of ALL_STATES) {
+      const shown = shownLayout(prev, false)
+      if (panelToggleBlocked(shown, false)) continue
+      const next = applyLayout(shown, { panelOpen: !shown.panelOpen })
+      const previewWas = shown.mainView === 'preview' ? 'main' : shown.panelOpen ? 'panel' : 'none'
+      const previewIs = next.mainView === 'preview' ? 'main' : next.panelOpen ? 'panel' : 'none'
+      if (previewWas === 'main') expect(previewIs, JSON.stringify(prev)).toBe('main')
+    }
+  })
+})
+
 describe('side panel width', () => {
-  it('reading tabs keep the existing 300–1000 drag range whatever the row', () => {
-    expect(panelDragBounds('plan', 3000)).toEqual({ min: PANEL_MIN_W, max: PANEL_MAX_W })
-    expect(panelDragBounds('diff', 600)).toEqual({ min: 300, max: 1000 })
+  it('the panel may grow until the card is MIN_CONSOLE_W wide', () => {
+    expect(panelDragBounds(2000)).toEqual({ min: PREVIEW_PANEL_MIN_W, max: 2000 - MIN_CONSOLE_W })
   })
 
-  it('the Preview tab may grow until the card is MIN_CONSOLE_W wide', () => {
-    expect(panelDragBounds('preview', 2000)).toEqual({ min: PREVIEW_PANEL_MIN_W, max: 2000 - MIN_CONSOLE_W })
-  })
-
-  it('the Preview minimum wins in a row too narrow for both', () => {
-    expect(panelDragBounds('preview', 700)).toEqual({ min: 360, max: 360 })
+  it('the panel minimum wins in a row too narrow for both', () => {
+    expect(panelDragBounds(700)).toEqual({ min: 360, max: 360 })
   })
 
   it('clamps and rounds', () => {
@@ -190,11 +260,9 @@ describe('side panel width', () => {
     expect(clampPanelW(512.6, { min: 300, max: 1000 })).toBe(513)
   })
 
-  it('double-click splits the row in half, within the tab\'s bounds', () => {
-    expect(halfPanelW('preview', 1400)).toBe(700)
-    expect(halfPanelW('plan', 1400)).toBe(700)
-    expect(halfPanelW('plan', 2600)).toBe(1000)
-    expect(halfPanelW('preview', 2600)).toBe(1300)
-    expect(halfPanelW('plan', 500)).toBe(300)
+  it('double-click splits the row in half, within the bounds', () => {
+    expect(halfPanelW(1400)).toBe(700)
+    expect(halfPanelW(2600)).toBe(1300)
+    expect(halfPanelW(700)).toBe(360)
   })
 })

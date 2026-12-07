@@ -48,6 +48,15 @@ describe('planRestore', () => {
     expect(plan).toMatchObject({ projectId: 'p1', mode: 'project', projectTab: 'team' })
   })
 
+  it('restores a stored Moodboard tab (removed 2026-12-07) as the board', () => {
+    const plan = planRestore({
+      workspace: ws({ mode: 'project', projectTab: 'moodboard' as Workspace['projectTab'] }),
+      projectIds: ['p1'],
+      savedSessions: [],
+    })
+    expect(plan).toMatchObject({ projectId: 'p1', mode: 'project', projectTab: 'board' })
+  })
+
   it('PROJECT GONE: falls back to the gallery instead of scoping to nothing', () => {
     const plan = planRestore({ workspace: ws({ projectId: 'deleted' }), projectIds: ['p1'], savedSessions: [] })
     expect(plan).toMatchObject({ projectId: null, mode: 'gallery' })

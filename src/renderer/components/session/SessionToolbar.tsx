@@ -55,9 +55,9 @@ const chipBase: React.CSSProperties = {
 interface SessionToolbarProps {
   projectPath: string
   projectName: string
-  /** Up one level: back to Project Home (agents, tasks, moodboard). The session view was
+  /** Up one level: back to Project Home (agents, tasks, memory). The session view was
    *  the only level with no up-navigation — Project Home appeared solely as a side effect of
-   *  unfocusing the session, which is why the moodboard read as missing. */
+   *  unfocusing the session. */
   onOpenProjectHome?: () => void
   /** Terminal id of the active session — used to resolve its reserved dev port. */
   terminalId?: string | null
@@ -83,9 +83,14 @@ interface SessionToolbarProps {
   /** Main-view segmented toggle: Console (terminal) · Preview. */
   mainView?: 'terminal' | 'design' | 'preview'
   onSelectMainView?: (v: 'terminal' | 'design' | 'preview') => void
-  /** Right side panel (Plan / Diff) open state + toggle. */
+  /** The Design tab is drawn only while the Design view setting is on (lib/design-view). */
+  designView?: boolean
+  /** Right side panel (Preview, and Design when it is on) open state + toggle. */
   panelOpen?: boolean
   onTogglePanel?: () => void
+  /** The panel has nothing to show beside the main view (lib/session-layout `panelToggleBlocked`):
+   *  with the Design view off, the main view already shows Preview, the panel's only tab. */
+  panelToggleDisabled?: boolean
   /** Sidebar collapse/expand — a persistent toggle left of the title (works in both states). */
   sidebarCollapsed?: boolean
   onToggleSidebar?: () => void
@@ -101,7 +106,7 @@ interface SessionToolbarProps {
   laneActionsOpen?: boolean
 }
 
-export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, terminalId, detectedDevPort, effortLevel: effortLevelProp, model: modelProp, phase, onModelChange, onEffortChange, permissionMode, lastToolName, branch, mainView, onSelectMainView, panelOpen, onTogglePanel, sidebarCollapsed, onToggleSidebar, cliUpdate, checkoutGone, onLaneActions, laneActionsOpen }: SessionToolbarProps) {
+export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, terminalId, detectedDevPort, effortLevel: effortLevelProp, model: modelProp, phase, onModelChange, onEffortChange, permissionMode, lastToolName, branch, mainView, onSelectMainView, designView, panelOpen, onTogglePanel, panelToggleDisabled, sidebarCollapsed, onToggleSidebar, cliUpdate, checkoutGone, onLaneActions, laneActionsOpen }: SessionToolbarProps) {
   const [effortLevel, setEffortLevel] = useState<string | null>(effortLevelProp ?? null)
   const [mcpServers, setMcpServers] = useState<McpServerInfo[]>([])
   const [mcpExpanded, setMcpExpanded] = useState(false)
@@ -267,7 +272,7 @@ export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, te
             <button
               data-back-to-project
               onClick={onOpenProjectHome}
-              title={`Back to ${projectName} — its agents, tasks and moodboard`}
+              title={`Back to ${projectName} — its agents, tasks and memory`}
               aria-label={`Back to ${projectName}`}
               style={{
                 display: 'inline-flex', alignItems: 'center', gap: 4,
@@ -308,11 +313,11 @@ export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, te
         </span>
         {onSelectMainView && (
           <ToolbarTabs
-            tabs={[
+            tabs={([
               { id: 'terminal', label: 'Console', title: 'Console view' },
               { id: 'design', label: 'Design', title: 'Design view: this project\u2019s screens and flows' },
               { id: 'preview', label: 'Preview', title: 'Preview view' },
-            ] as const}
+            ] as const).filter((t) => designView || t.id !== 'design')}
             active={mainView ?? 'terminal'}
             onSelect={onSelectMainView}
             dataAttr="data-main-view"
@@ -563,18 +568,21 @@ export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, te
             >⋯</button>
           )}
 
-          {/* Right side-panel toggle (Plan / Diff) — accent when open. */}
+          {/* Right side-panel toggle — accent when open. */}
           {onTogglePanel && (
             <button
               onClick={onTogglePanel}
-              title={panelOpen ? 'Hide side panel' : 'Show side panel (Plan / Diff / Preview)'}
+              disabled={panelToggleDisabled}
+              title={panelToggleDisabled
+                ? 'Preview is already in the main view, and the side panel has nothing else to show'
+                : panelOpen ? 'Hide side panel' : 'Show side panel'}
               style={{
                 ...chipBase,
                 width: CHIP_H, padding: 0, marginLeft: 4,
                 justifyContent: 'center',
                 borderRadius: 4,
-                cursor: 'pointer', outline: 'none',
-                color: panelOpen ? 'var(--accent)' : 'var(--fg-muted)',
+                cursor: panelToggleDisabled ? 'default' : 'pointer', outline: 'none',
+                color: panelOpen ? 'var(--accent)' : panelToggleDisabled ? 'color-mix(in srgb, var(--fg-muted) 65%, var(--bg-surface))' : 'var(--fg-muted)',
               }}
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none">

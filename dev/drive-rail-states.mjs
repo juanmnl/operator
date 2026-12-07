@@ -19,10 +19,14 @@ const notes = []
 
 /** One scene. `fixture` shapes what the mock bridge answers with, so each state is produced by
  *  DATA rather than by poking the DOM into a shape the app would never reach on its own. */
-async function scene(name, { projects = [], sessions = [], collapsed = true, slowSessions = false, open = null, update = null, act }) {
+async function scene(name, { projects = [], sessions = [], collapsed = true, slowSessions = false, open = null, update = null, mock = false, act }) {
   const browser = await webkit.launch()
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', deviceScaleFactor: 2 })
-  await ctx.addInitScript(([ps, ss, col, slow, openId, upd]) => {
+  // `mock: true` keeps the harness's own projects and sessions and sets only the strip's width.
+  if (mock) await ctx.addInitScript((col) => {
+    try { localStorage.setItem('operator.sidebarCollapsed', col ? '1' : '0') } catch { /* quota */ }
+  }, collapsed)
+  else await ctx.addInitScript(([ps, ss, col, slow, openId, upd]) => {
     try {
       localStorage.setItem('operator.theme', 'mission-control-dark')
       localStorage.setItem('operator.sidebarCollapsed', col ? '1' : '0')
@@ -109,7 +113,7 @@ await scene('hydration', {
 })
 
 // ---- 2. The open project with ZERO lanes -----------------------------------------------------
-// A brand-new project: no roster, nothing running. Header + Home + `Add an agent`, and NO orphan
+// A brand-new project: no roster, nothing running. Header (with its `+`) + Home, and NO orphan
 // hairline above a group that is the only one there.
 await scene('zero-lanes', {
   projects: [proj('z1', 'brand-new')],
@@ -122,13 +126,13 @@ await scene('zero-lanes', {
       groups: document.querySelectorAll('[data-rail-group]').length,
       homes: document.querySelectorAll('[data-rail-home]').length,
       lanes: document.querySelectorAll('[data-lane-row]').length,
-      add: document.querySelector('[data-rail-add-lane]')?.textContent.trim() ?? null,
+      add: document.querySelector('[data-rail-add-lane]')?.getAttribute('aria-label') ?? null,
       hairlines: [...document.querySelectorAll('[data-rail-group]')]
         .filter((g) => getComputedStyle(g).boxShadow !== 'none').length,
     }))
-    notes.push(`zero-lanes: ${s.groups} group, ${s.homes} home, ${s.lanes} idle rows, + row reads "${s.add}", ${s.hairlines} hairline(s)`)
-    // No roster at all → nothing to start, so the row names the only verb it has.
-    if (s.add !== 'Add an agent') fails.push(`zero-lanes — the + row reads "${s.add}", expected "Add an agent"`)
+    notes.push(`zero-lanes: ${s.groups} group, ${s.homes} home, ${s.lanes} idle rows, + is labelled "${s.add}", ${s.hairlines} hairline(s)`)
+    // No roster at all → nothing to start, so the `+` names the only verb it has.
+    if (s.add !== 'Add an agent to brand-new') fails.push(`zero-lanes — the + is labelled "${s.add}", expected "Add an agent to brand-new"`)
     if (s.homes !== 1) fails.push(`zero-lanes — expected exactly 1 Home row, got ${s.homes}`)
     if (!s.add) fails.push('zero-lanes — no "Add an agent" in a project with no lanes')
     if (s.lanes) fails.push(`zero-lanes — ${s.lanes} idle lane row(s); the strip lists only what is live`)
@@ -200,7 +204,7 @@ await scene('twenty-lanes', {
 })
 
 // ---- 4b. ONE live agent, five roster lanes ---------------------------------------------------
-// The withdrawn half of the membership rule, asserted: header + that agent + the `+` row, and NOT
+// The withdrawn half of the membership rule, asserted: header (with its `+`) + that agent, and NOT
 // the four quiet lanes. The launch those rows used to carry moves INTO the `+`, which says so.
 await scene('live-only', {
   projects: [proj('a1', 'active', { roster: lanes(5) })],
@@ -215,20 +219,20 @@ await scene('live-only', {
         orbs: document.querySelectorAll('[data-rail-orb]').length,
         idle: document.querySelectorAll('[data-lane-row]').length,
         homes: document.querySelectorAll('[data-rail-home]').length,
-        add: add?.textContent.trim() ?? null,
+        add: add?.getAttribute('aria-label') ?? null,
         idleCount: Number(add?.getAttribute('data-rail-idle-lanes') ?? -1),
       }
     })
-    notes.push(`live-only: ${s.orbs} agent, ${s.idle} idle rows, ${s.homes} home, + row reads "${s.add}" over ${s.idleCount} idle lane(s)`)
+    notes.push(`live-only: ${s.orbs} agent, ${s.idle} idle rows, ${s.homes} home, + is labelled "${s.add}" over ${s.idleCount} idle lane(s)`)
     if (s.orbs !== 1) fails.push(`live-only — ${s.orbs} agent rows, expected 1`)
     if (s.idle) fails.push(`live-only — ${s.idle} IDLE rows still render`)
     if (s.homes) fails.push('live-only — Home is drawn beside a live agent')
-    if (s.idleCount !== 5) fails.push(`live-only — the + row sees ${s.idleCount} idle lanes, expected 5`)
-    // The row must NAME the launch, or the capability the idle rows carried is stranded behind a
+    if (s.idleCount !== 5) fails.push(`live-only — the + sees ${s.idleCount} idle lanes, expected 5`)
+    // The `+` must NAME the launch, or the capability the idle rows carried is stranded behind a
     // control that says it only creates.
-    if (s.add !== 'Start an agent') fails.push(`live-only — the + row reads "${s.add}", expected "Start an agent"`)
+    if (s.add !== 'Start an agent in active') fails.push(`live-only — the + is labelled "${s.add}", expected "Start an agent in active"`)
     // …and pressing it must OFFER those lanes.
-    await p.click('[data-rail-add-lane]')
+    await p.click('[data-rail-add-lane="a1"]')
     await p.waitForTimeout(300)
     const menu = await p.evaluate(() => [...document.querySelectorAll('[data-card-menu] button, [role="menu"] button')]
       .map((b) => b.textContent.trim()))
@@ -238,6 +242,48 @@ await scene('live-only', {
     return s
   },
 })
+
+// ---- 4b'. SELECTING A LANE IN ANOTHER PROJECT MOVES NOTHING (reported 2026-12-07) ------------
+// The `+` used to be a row drawn only in the open group, so selecting a lane in another project
+// took a row out of one group, added one to the other and moved every group below. This runs on
+// the harness's own projects (`mock: true`, no fixture): read every header, orb and `+` top, click
+// an orb in a group that is not open, read them again. At both widths.
+for (const collapsed of [false, true]) {
+  const w = collapsed ? 70 : 264
+  await scene(`select-other-${w}`, {
+    mock: true,
+    collapsed,
+    act: async (p) => {
+      await p.waitForTimeout(1500)
+      const tops = () => p.evaluate(() => Object.fromEntries(
+        [...document.querySelectorAll('[data-rail-project-header], [data-rail-orb], [data-rail-add-lane]')].map((el) => {
+          const a = ['data-rail-project-header', 'data-rail-orb', 'data-rail-add-lane'].find((n) => el.hasAttribute(n))
+          return [`${a}=${el.getAttribute(a)}`, Math.round(el.getBoundingClientRect().top * 100) / 100]
+        })))
+      const target = await p.evaluate(() => {
+        const groups = [...document.querySelectorAll('[data-rail-group]')]
+        const openIdx = groups.findIndex((g) => g.querySelector('[aria-current="true"]'))
+        const other = groups.find((g, i) => i !== openIdx && g.querySelector('[data-rail-orb]'))
+        const orb = other?.querySelector('[data-rail-orb]')
+        return orb ? { group: other.getAttribute('data-rail-group'), orb: orb.getAttribute('data-rail-orb'), openIdx, groups: groups.length } : null
+      })
+      if (!target) { fails.push(`select-other @${w} — no lane in a second project to select`); return }
+      const before = await tops()
+      // The orb is the disc; its clickable row or button is the nearest button around it.
+      await p.evaluate((id) => document.querySelector(`[data-rail-orb="${id}"]`).closest('button, [role="button"]').click(), target.orb)
+      await p.waitForTimeout(800)
+      const nowOpen = await p.evaluate(() => [...document.querySelectorAll('[data-rail-group]')]
+        .find((g) => g.querySelector('[aria-current="true"]'))?.getAttribute('data-rail-group') ?? null)
+      const after = await tops()
+      const keys = Object.keys({ ...before, ...after })
+      const moved = keys.filter((k) => before[k] !== after[k])
+      notes.push(`select-other @${w}: ${target.groups} groups, opened ${target.group} (was group ${target.openIdx}, now ${nowOpen}), ${keys.length} tops compared, ${moved.length} moved`)
+      if (nowOpen !== target.group) fails.push(`select-other @${w} — selecting the lane did not open its project (open: ${nowOpen})`)
+      if (keys.length < 6) fails.push(`select-other @${w} — measured only ${keys.length} elements`)
+      for (const k of moved) fails.push(`select-other @${w} — ${k} top ${before[k]} → ${after[k]}`)
+    },
+  })
+}
 
 // ---- 4c. THE VERSION LINE, with and without the update affordance ---------------------------
 // It is the last thing in the strip to reach the axis, and it went unmeasured for as long as it

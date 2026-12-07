@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-/** The tabs of a toolbar band: Console / Design / Preview, Board / Team / Moodboard, Plan / Diff /
+/** The tabs of a toolbar band: Console / Design / Preview, Board / Team / Memory, Design /
  *  Preview. One component so the three bands cannot drift apart; they had three paddings, two
  *  letter-spacings and one of them a border box. Pages inside a `PageShell` use its underlined
  *  tabs instead, which are a different level (a page's sections, not a band's views). */

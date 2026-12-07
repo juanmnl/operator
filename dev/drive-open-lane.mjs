@@ -33,7 +33,7 @@ const where = () => p.evaluate(() => {
   const accent = getComputedStyle(probe).color
   document.body.removeChild(probe)
   const tabs = header ? Array.from(header.querySelectorAll('button'))
-    .filter((btn) => ['Board', 'Team', 'Moodboard'].includes(btn.textContent?.trim() || ''))
+    .filter((btn) => ['Board', 'Team', 'Memory'].includes(btn.textContent?.trim() || ''))
     .map((btn) => ({ label: btn.textContent.trim(), on: getComputedStyle(btn).color })) : []
   return {
     projectHome: !!header,

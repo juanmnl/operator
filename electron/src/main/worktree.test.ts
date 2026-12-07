@@ -431,6 +431,72 @@ describe('merge, discard, and the guards around them', () => {
     expect(vsBase.files.map((f) => f.path)).toEqual(expect.arrayContaining(['committed.txt', 'uncommitted.txt']))
   })
 
+  it('worktreeDiff against a BASE lists a lane whose changes are ALL committed (Review, 2026-12-07)', async () => {
+    const repo = scratchRepo()
+    const lane = await wt.createWorktree(repo)
+    writeFileSync(join(lane.path, 'new.txt'), 'one\ntwo\n')
+    writeFileSync(join(lane.path, 'a.txt'), 'one\nchanged\n')
+    await wt.commitAll(lane.path, 'lane work')
+
+    // Nothing uncommitted: against HEAD this is the "0 files" Review used to show.
+    expect((await wt.worktreeStatus(lane.path)).changes).toBe(0)
+    expect((await wt.worktreeDiff(lane.path)).files).toEqual([])
+
+    const d = await wt.worktreeDiff(lane.path, lane.baseBranch ?? 'main')
+    expect(d.files.map((f) => f.path).sort()).toEqual(['a.txt', 'new.txt'])
+    expect(d.files.find((f) => f.path === 'new.txt')!.added).toBe(2)
+    expect(d.diff).toContain('+changed')
+  })
+
+  it('worktreeDiff flags a base it cannot resolve instead of falling back to HEAD silently (Review M4)', async () => {
+    const repo = scratchRepo()
+    const lane = await wt.createWorktree(repo)
+    writeFileSync(join(lane.path, 'committed.txt'), 'already in\n')
+    await wt.commitAll(lane.path, 'lane work')
+    writeFileSync(join(lane.path, 'uncommitted.txt'), 'not yet\n')
+
+    // A base that was renamed or deleted in the source repo: merge-base fails.
+    const gone = await wt.worktreeDiff(lane.path, 'renamed-away')
+    expect(gone.baseMissing).toBe(true)
+    expect(gone.files.map((f) => f.path)).toEqual(['uncommitted.txt'])
+
+    // A base that resolves, and no base at all, carry no flag.
+    expect((await wt.worktreeDiff(lane.path, 'main')).baseMissing).toBeUndefined()
+    expect((await wt.worktreeDiff(lane.path)).baseMissing).toBeUndefined()
+  })
+
+  it('worktreeDiff against a BASE gives committed files their own status letter, and a rename its new path (Review L1)', async () => {
+    const repo = scratchRepo()
+    // Seed two more files on main so the lane has something to delete and rename.
+    writeFileSync(join(repo, 'gone.txt'), 'bye\n')
+    writeFileSync(join(repo, 'old-name.txt'), 'same\ncontent\nhere\nso\ngit\nsees\na\nrename\n')
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '-m', 'more seed'])
+    const lane = await wt.createWorktree(repo)
+    writeFileSync(join(lane.path, 'created.txt'), 'new\n')
+    writeFileSync(join(lane.path, 'a.txt'), 'one\ntwo\n')
+    rmSync(join(lane.path, 'gone.txt'))
+    renameSync(join(lane.path, 'old-name.txt'), join(lane.path, 'new name.txt'))
+    await wt.commitAll(lane.path, 'lane work')
+
+    const d = await wt.worktreeDiff(lane.path, 'main')
+    const status = Object.fromEntries(d.files.map((f) => [f.path, f.status.trim()]))
+    expect(status).toEqual({ 'created.txt': 'A', 'a.txt': 'M', 'gone.txt': 'D', 'new name.txt': 'R' })
+    // The rename's block in the diff is under the same path, so DiffBody pairs them.
+    expect(d.diff).toContain('diff --git a/old-name.txt b/new name.txt')
+    expect(d.files.find((f) => f.path === 'a.txt')!.added).toBe(1)
+    expect(d.files.find((f) => f.path === 'created.txt')!.added).toBe(1)
+    expect(d.files.find((f) => f.path === 'gone.txt')!.removed).toBe(1)
+  })
+
+  it('worktreeDiff keeps `??` for an untracked file', async () => {
+    const repo = scratchRepo()
+    const lane = await wt.createWorktree(repo)
+    writeFileSync(join(lane.path, 'loose.txt'), 'x\n')
+    const d = await wt.worktreeDiff(lane.path, 'main')
+    expect(d.files).toEqual([{ path: 'loose.txt', status: '??', added: 1, removed: 0 }])
+  })
+
   it('counts added/removed lines per file', async () => {
     const repo = scratchRepo()
     const lane = await wt.createWorktree(repo)

@@ -81,7 +81,7 @@ export const MOCK_PROJECTS = [
     // to no terminal, and the handler used to stop there. Without this fixture the harness only
     // ever saw the live case, which is the case that already worked.
     dispatches: [
-      { id: 'd-stranded', at: earlier, fromRoleId: 'operator', toRoleId: 'design', task: 'Take the moodboard pass on the empty states', outcome: 'undelivered' },
+      { id: 'd-stranded', at: earlier, fromRoleId: 'operator', toRoleId: 'design', task: 'Take the design pass on the empty states', outcome: 'undelivered' },
       // …and one aimed at a LIVE lane (code = t1). The shipped fixture only had the idle case,
       // which is the branch that was already fixed — so the remaining dead path had no fixture.
       { id: 'd-stranded-live', at: earlier, fromRoleId: 'operator', toRoleId: 'code', task: 'Extract the dispatch router (retry probe)', outcome: 'undelivered' },
@@ -745,8 +745,6 @@ export function installMockBridge() {
     pathExists: async (path: string) => !((window as unknown as { __missingPaths?: string[] }).__missingPaths ?? []).includes(path),
     worktreeDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
     branchDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
-    moodboardList: async () => [],
-    projectAssetDir: async () => '/tmp/mock',
     operatorHome: async () => '/tmp/mock-operator-home',
     pickFolder: async () => PROJECT_PATH,
 
@@ -843,7 +841,13 @@ export function installMockBridge() {
     replyRows.set(pid, rows)
     replyCb?.(r)
   }
+  // An unmocked `on…` subscription returns a no-op unsubscribe, as the real preload does. It used
+  // to return a Promise like every other method, and unmounting a component that subscribed (the
+  // Preview, now the side panel's default tab) threw "unsub is not a function" and took the tree.
   ;(window as unknown as { operator: unknown }).operator = new Proxy(bridge, {
-    get: (t, p: string) => (p in t ? t[p] : (...args: unknown[]) => { calls.push({ fn: p, args }); return Promise.resolve(undefined) }),
+    get: (t, p: string) => (p in t ? t[p] : (...args: unknown[]) => {
+      calls.push({ fn: p, args })
+      return /^on[A-Z]/.test(p) ? () => {} : Promise.resolve(undefined)
+    }),
   })
 }

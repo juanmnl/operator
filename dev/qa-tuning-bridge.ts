@@ -133,8 +133,6 @@ export function installTuningBridge() {
     worktreeStatus: async () => ({ exists: false }),
     worktreeDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
     branchDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
-    moodboardList: async () => [],
-    projectAssetDir: async () => '/tmp/qa-tuning',
     pickFolder: async () => chosen.project.path,
 
     terminalWrite: (id: string, data: string) => { calls.push({ fn: 'terminalWrite', id, data, at: Date.now() }) },

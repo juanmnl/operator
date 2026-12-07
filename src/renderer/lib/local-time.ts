@@ -21,10 +21,8 @@
  *  midnight, where `hour12: false` renders `24:00` under some ICU versions. Same platform
  *  conversion, same DST handling, one fewer edge case.
  *
- *  This is a deliberate small divergence from `SessionActivityView`, which passes only
- *  `{hour, minute}` and therefore follows the locale into 12-hour time
- *  ("05:12 PM"). Those surfaces are prose-adjacent and can afford it; the channel and
- *  the dispatch log are dense mono columns whose current look is 24h, and the brief keeps it. */
+ *  Always 24-hour, not the locale's 12-hour form ("05:12 PM"): the channel and the dispatch log
+ *  are dense mono columns whose current look is 24h, and the brief keeps it. */
 export function localTime(iso: string, timeZone?: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''

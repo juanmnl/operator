@@ -145,7 +145,7 @@ export async function deleteShot(project: string, id: string): Promise<void> {
 }
 
 /** A stored shot as a data URL, for the renderer's <img> (a `file://` src is refused by the app's
- *  navigation guard, the moodboard's reason too). Empty when there is none. */
+ *  navigation guard). Empty when there is none. */
 export async function shotDataUrl(project: string, id: string): Promise<string> {
   const p = await findShot(project, id)
   if (!p) return ''
