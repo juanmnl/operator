@@ -221,6 +221,10 @@ export interface SubmitQueueDeps {
   /** Where every submission not written yet is recorded, so a renderer crash or reload does not
    *  lose it (review F1). DashboardView sends these to main; see `SubmissionLedger`. */
   ledger?: SubmissionLedger
+  /** Hold a terminal's writes until `blocked` has been told its state once (review H1). The app's
+   *  queue sets it: after a renderer reload a lane already at a prompt sends no session update, so a
+   *  lane nobody has described yet must read as held, not as free. Absent in tests of other rules. */
+  holdUntilKnown?: boolean
 }
 
 /** The submissions a lane is still owed, as the queue tells them to whoever keeps them outside the
@@ -373,7 +377,9 @@ export interface SubmitQueue {
    *  into its queue; a permission prompt takes the paste's Return as its answer, and its
    *  highlighted option is "Yes". `submit`, `attachImages`, `draft` and `clearComposer` wait for it
    *  to clear, in order, with no timeout; `submitTyped` refuses; the rescue CR waits too. Operator
-   *  never answers the prompt: the person does, in the pane. */
+   *  never answers the prompt: the person does, in the pane.
+   *
+   *  With `holdUntilKnown`, a terminal this was never called for is held as if blocked. */
   blocked(id: string, blocked: boolean): void
   /** How many submissions are waiting because the lane is `blocked`: `unwritten` while the chain is
    *  held on it, else 0. */
@@ -425,13 +431,17 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   const working = new Set<string>()
   // Terminals showing a prompt or dialog that takes the keys — see `blocked`.
   const dialogs = new Set<string>()
+  // Terminals whose state `blocked` has been told at least once — see `holdUntilKnown`.
+  const known = new Set<string>()
+  /** Must Operator's writes to `id` wait? A prompt or dialog, or (`holdUntilKnown`) no state yet. */
+  const holds = (id: string) => dialogs.has(id) || (!!deps.holdUntilKnown && !known.has(id))
   // Terminals whose chain is waiting on `dialogs` right now — see `heldForDialog`.
   const dialogHeld = new Set<string>()
   /** Wait, in the chain, until `id` no longer shows a prompt or dialog. */
   const untilTypeable = async (id: string) => {
-    if (!dialogs.has(id)) return
+    if (!holds(id)) return
     dialogHeld.add(id)
-    try { while (dialogs.has(id)) await sleep(DIALOG_POLL_MS) } finally { dialogHeld.delete(id) }
+    try { while (holds(id)) await sleep(DIALOG_POLL_MS) } finally { dialogHeld.delete(id) }
     // The person's answer is the last thing that touched the pane, so the gap runs from it.
     lastAt.set(id, now())
   }
@@ -549,7 +559,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           if (since < gapMs) await sleep(gapMs - since)
         }
         // A slash command typed into a prompt is an answer to it: refused, like over a draft.
-        if (hasDraft(id) || dialogs.has(id)) return false
+        if (hasDraft(id) || holds(id)) return false
         // Refused by main too: the lane shows a prompt the session updates have not reported yet.
         if (!(await put(id, typedSequence(text)))) return false
         lastAt.set(id, now())
@@ -595,7 +605,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       const draftHolds = () => !diverted.has(id) && seq > (forced.get(id) ?? 0) && hasDraft(id)
       // HELD ON A PROMPT OR DIALOG (`blocked`). Not released by `deliverNow`: that forces past the
       // person's draft, and nothing may force past a prompt.
-      const dialogHolds = () => !diverted.has(id) && dialogs.has(id)
+      const dialogHolds = () => !diverted.has(id) && holds(id)
       const prev = chains.get(id) ?? Promise.resolve()
       const next = prev
         .then(async () => {
@@ -677,7 +687,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           // through main's gate, and a refusal waits here again.
           let rescued = false
           for (;;) {
-            while (dialogs.has(id) && !confirmed() && !cancelled()) {
+            while (holds(id) && !confirmed() && !cancelled()) {
               dialogHeld.add(id)
               await sleep(DIALOG_POLL_MS)
             }
@@ -781,6 +791,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       else working.delete(id)
     },
     blocked(id, blocked) {
+      known.add(id)
       if (blocked) dialogs.add(id)
       else dialogs.delete(id)
     },
@@ -850,6 +861,7 @@ export const submitQueue = createSubmitQueue({
   onSubmit: (id, text) => submitHandler?.(id, text),
   hasUnsentInput,
   clearUnsentInput,
+  holdUntilKnown: true,
   ledger: {
     owe: (id, key, text, opts) => ledgerHandler?.owe(id, key, text, opts),
     settle: (id, key) => ledgerHandler?.settle(id, key),

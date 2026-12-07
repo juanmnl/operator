@@ -668,9 +668,37 @@ export function DashboardView() {
   }, [])
 
   useEffect(() => {
+    /** What the submit queue is told about a lane from its session: whether a turn can be watched
+     *  for, whether it is mid-turn, and whether Operator's writes must wait. */
+    const tellQueue = (s: AgentSession & { terminalId: string }) => {
+      // A tracked session means a transcript is being tailed, which is what makes waiting for a
+      // turn worth doing at all. Told to the queue so it can wait patiently here and NOT on a
+      // pty nobody is reading — see `rescueDelayFor`.
+      if (!s.id.startsWith('local-')) submitQueue.observable(s.terminalId)
+      // …and whether it is mid-turn, which is what tells the queue that silence is not yet a
+      // verdict. A lane whose pty is gone is never "busy": that submission has nothing left to
+      // wait for and must be reported.
+      // `asking` and `approval` are mid-turn too (both read `running` before they had a name), so the
+      // queue keeps waiting. Anything not between turns counts: an unknown phase is busy, not idle.
+      submitQueue.busy(s.terminalId, isMidTurnForDelivery(s))
+      // A PROMPT OR DIALOG IN THE LANE: nothing Operator sends may reach it until it closes, since
+      // a Return would answer it (lib/comms `holdsTyping`). This is the gate every delivery path
+      // passes through: dispatches, replies, announcements, alerts, queued tasks, held keys.
+      submitQueue.blocked(s.terminalId, holdsTyping(s))
+    }
+    // Lanes an update has described already: the snapshot below is older than that update.
+    const updated = new Set<string>()
     // Updates carry only what changed (lib/session-merge), so the full list goes under any that
     // arrived first.
-    window.operator.getSessions().then((snapshot) => setSessions((received) => mergeSnapshot(snapshot, received)))
+    //
+    // THE SNAPSHOT ALSO TELLS THE QUEUE (review H1). A lane already at a permission prompt when this
+    // renderer loaded sends no update while the prompt waits, so without this the queue would never
+    // hear of it and would type into the prompt. Until a lane's state arrives by either route, the
+    // queue holds it (`holdUntilKnown`).
+    window.operator.getSessions().then((snapshot) => {
+      setSessions((received) => mergeSnapshot(snapshot, received))
+      for (const s of snapshot) if (s.terminalId && !updated.has(s.terminalId)) tellQueue({ ...s, terminalId: s.terminalId })
+    })
 
     // Push-only: the transcript tailer (transcript.rs) emits `session:update`
     // whenever anything actually changes — transcript lines AND pty-activity phase
@@ -689,25 +717,13 @@ export function DashboardView() {
       setSessions((prev) => mergeSessionUpdate(prev, next))
       for (const s of next) {
         if (!s.terminalId) continue
-        // A tracked session means a transcript is being tailed, which is what makes waiting for a
-        // turn worth doing at all. Told to the queue so it can wait patiently here and NOT on a
-        // pty nobody is reading — see `rescueDelayFor`.
-        if (!s.id.startsWith('local-')) submitQueue.observable(s.terminalId)
+        updated.add(s.terminalId)
+        tellQueue({ ...s, terminalId: s.terminalId })
         // A resumed lane whose transcript moved came back (lib/idle-suspend `failedResume`).
         const resumed = resumeWatchRef.current.get(s.terminalId)
         // `lastRecordAt`, not `lastActivityAt`: that one reads "now" before any record is read, so a
         // `--resume` that found nothing read as having come back (QA D2).
         if (resumed && tookTurnSince(s.lastRecordAt, resumed.spawnedAt)) resumeWatchRef.current.delete(s.terminalId)
-        // …and whether it is mid-turn, which is what tells the queue that silence is not yet a
-        // verdict. A lane whose pty is gone is never "busy": that submission has nothing left to
-        // wait for and must be reported.
-        // `asking` and `approval` are mid-turn too (both read `running` before they had a name), so the
-        // queue keeps waiting. Anything not between turns counts: an unknown phase is busy, not idle.
-        submitQueue.busy(s.terminalId, isMidTurnForDelivery(s))
-        // A PROMPT OR DIALOG IN THE LANE: nothing Operator sends may reach it until it closes, since
-        // a Return would answer it (lib/comms `holdsTyping`). This is the gate every delivery path
-        // passes through: dispatches, replies, announcements, alerts, queued tasks, held keys.
-        submitQueue.blocked(s.terminalId, holdsTyping(s))
         const waiting = submitQueue.pending(s.terminalId)
         if (!waiting) continue
         // Turns AND queued prompts: a message typed into a working lane is accepted into its
@@ -726,6 +742,9 @@ export function DashboardView() {
       // swapped for the resumed one (see handleRestartLane).
       // Its composer went with the process, so a draft flagged on it can no longer hold messages.
       clearUnsentInput(id)
+      // An ended pty shows no prompt, and a lane that ends before its first session update would
+      // otherwise stay held (`holdUntilKnown`): what waits goes to main, which answers `gone`.
+      submitQueue.blocked(id, false)
       if (restartedFromRef.current.has(id)) { submitQueue.busy(id, false); return }
       // Don't drop the tab — unmounting the pane blanks the final output. xterm
       // keeps its buffer after the pty dies, so mark the tab ended and leave it

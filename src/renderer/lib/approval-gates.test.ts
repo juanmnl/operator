@@ -331,3 +331,71 @@ describe('no write path bypasses the submit queue', () => {
     expect(found).toEqual({ 'lib/submit-queue.ts': 1 })
   })
 })
+
+describe('after a renderer reload, a lane already at a prompt (review H1)', () => {
+  function reloaded() {
+    const c = clock()
+    const writes: string[] = []
+    const q = createSubmitQueue({ write: (_id, data) => { writes.push(data) }, holdUntilKnown: true, ...c })
+    return { q, writes }
+  }
+
+  it('holds every write to a lane whose state has not arrived yet', async () => {
+    const { q, writes } = reloaded()
+    let done = false
+    void q.submit('t1', 'hello').then(() => { done = true })
+    void q.draft('t1', 'keys')
+    await turns()
+    expect(writes).toEqual([])
+    expect(done).toBe(false)
+    // A slash command is refused rather than held (its own lane: t1's chain is waiting).
+    expect(await q.submitTyped('t2', '/effort high')).toBe(false)
+  })
+
+  it('stays held when the first state says approval, as the startup snapshot does', async () => {
+    const { q, writes } = reloaded()
+    void q.submit('t1', 'hello')
+    q.busy('t1', isMidTurnForDelivery(APPROVAL))
+    q.blocked('t1', holdsTyping(APPROVAL))
+    await turns(40)
+    expect(writes).toEqual([])
+  })
+
+  it('writes once the lane is known to be typeable', async () => {
+    const { q, writes } = reloaded()
+    const p = q.submit('t1', 'hello')
+    await turns()
+    q.blocked('t1', false)
+    q.cancelNudge('t1', 'interrupt')
+    await turns(40)
+    expect(writes[0]).toBe(submitSequence('hello'))
+    void p
+  })
+
+  it('a diverted lane is not held for its state: the message goes to the wake', async () => {
+    const { q, writes } = reloaded()
+    const woke: string[] = []
+    q.divert('t1', (t) => woke.push(t))
+    expect(await q.submit('t1', 'hello')).toBe(true)
+    expect(woke).toEqual(['hello'])
+    expect(writes).toEqual([])
+  })
+})
+
+describe('DashboardView wiring for the reload case (review H1)', () => {
+  const view = (import.meta.glob('../views/DashboardView.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../views/DashboardView.tsx']
+  const queueSrc = (import.meta.glob('./submit-queue.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['./submit-queue.ts']
+
+  it('the startup snapshot tells the queue every lane it has not heard of by an update', () => {
+    expect(view).toMatch(/getSessions\(\)\.then\(\(snapshot\) => \{[\s\S]{0,200}for \(const s of snapshot\) if \(s\.terminalId && !updated\.has\(s\.terminalId\)\) tellQueue\(\{ \.\.\.s, terminalId: s\.terminalId \}\)/)
+    expect(view).toMatch(/const tellQueue = [\s\S]{0,1600}submitQueue\.blocked\(s\.terminalId, holdsTyping\(s\)\)/)
+  })
+
+  it('the app-wide queue holds lanes until their state is known', () => {
+    expect(queueSrc).toMatch(/export const submitQueue = createSubmitQueue\(\{[\s\S]*holdUntilKnown: true/)
+  })
+
+  it('a lane that ends is released from the hold, so what waits is reported rather than stuck', () => {
+    expect(view).toMatch(/onTerminalExit\([\s\S]{0,800}submitQueue\.blocked\(id, false\)/)
+  })
+})
