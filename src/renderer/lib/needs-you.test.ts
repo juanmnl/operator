@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   needsYouKind, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, noticeFor, emptyNotifyBook, notificationsEnabledFrom,
+  markShown, badgeOf,
   COORDINATOR_SETTLE_MS, type NeedsYouLane, type NotifyBook,
 } from './needs-you'
 
@@ -9,14 +10,17 @@ const lane = (terminalId: string, phase: string, extra: Partial<NeedsYouLane> = 
 })
 const coord = (terminalId: string, phase: string, extra: Partial<NeedsYouLane> = {}) => lane(terminalId, phase, { roleId: 'operator', laneName: 'Operator', ...extra })
 
-/** Run `notifyStep` over a sequence of (lanes, now, focused) and collect what it said. */
-function run(steps: Array<{ lanes: NeedsYouLane[]; now: number; focused?: boolean; enabled?: boolean }>) {
+/** Run `notifyStep` over a sequence of (lanes, now, focused) and collect what it said. Main shows
+ *  each notice unless the step says `shown: false`, and the badge is then re-read, as DashboardView
+ *  does when main answers. */
+function run(steps: Array<{ lanes: NeedsYouLane[]; now: number; focused?: boolean; enabled?: boolean; shown?: boolean }>) {
   let book: NotifyBook = emptyNotifyBook()
   const out: Array<{ notices: string[]; badge: number }> = []
   for (const s of steps) {
     const r = notifyStep(book, s.lanes, s.now, s.focused ?? false, s.enabled ?? true)
     book = r.book
-    out.push({ notices: r.notices.map((n) => n.terminalId), badge: r.badge })
+    if (s.shown !== false) for (const n of r.notices) book = markShown(book, n.terminalId, book.stalls[n.terminalId]?.since)
+    out.push({ notices: r.notices.map((n) => n.terminalId), badge: badgeOf(book, s.focused ?? false, s.enabled ?? true) })
   }
   return out
 }
@@ -130,6 +134,27 @@ describe('notifyStep — the badge', () => {
       { lanes: [], now: 3 },
     ])
     expect(r.map((x) => x.badge)).toEqual([0, 1, 0, 0])
+  })
+})
+
+// Review L3.
+describe('the badge counts only what main showed', () => {
+  it('a notice main refused is never counted, on this pass or after the next blur', () => {
+    const r = run([
+      { lanes: [lane('a', 'running')], now: 0 },
+      { lanes: [lane('a', 'asking')], now: 1, shown: false },
+      { lanes: [lane('a', 'asking')], now: 2 },
+    ])
+    expect(r.map((x) => x.notices)).toEqual([[], ['a'], []])
+    expect(r.map((x) => x.badge)).toEqual([0, 0, 0])
+  })
+
+  it('markShown marks only the stall it was sent for', () => {
+    const book = notifyStep(emptyNotifyBook(), [lane('a', 'running')], 0, false, true).book
+    const asking = notifyStep(book, [lane('a', 'asking')], 1, false, true).book
+    expect(markShown(asking, 'a', 99)).toBe(asking)
+    expect(markShown(asking, 'zz', 1)).toBe(asking)
+    expect(markShown(asking, 'a', 1).stalls.a.shown).toBe(true)
   })
 })
 

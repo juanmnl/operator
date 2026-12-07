@@ -83,7 +83,7 @@ import { Toasts, ToastMessage } from '../components/Toast'
 import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities } from '../themes'
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
-import { emptyNotifyBook, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, notificationsEnabled, type NotifyBook } from '../lib/needs-you'
+import { badgeOf, emptyNotifyBook, markShown, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, notificationsEnabled, type NotifyBook } from '../lib/needs-you'
 import { alertLine, alertStillTrue, askingDue, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, reportQueryFor, stillOwed, taskStateWords, type AlertLane, type AskingBook, type LaneAlert, type ReportQuery } from '../lib/lane-alerts'
 import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
@@ -5741,9 +5741,20 @@ export function DashboardView() {
     const pass = () => {
       const lanes = needsYouLanes(terminalsRef.current, sessionsRef.current, projectsRef.current,
         (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }))
-      const r = notifyStep(notifyBookRef.current, lanes, Date.now(), document.hasFocus(), notificationsEnabled())
+      const focused = document.hasFocus()
+      const enabled = notificationsEnabled()
+      const r = notifyStep(notifyBookRef.current, lanes, Date.now(), focused, enabled)
       notifyBookRef.current = r.book
-      for (const n of r.notices) window.operator.needsYouNotify?.(n)
+      // The badge counts a stall only once main says it showed the notification (lib/needs-you
+      // `markShown`), and is re-sent then rather than waiting for the next pass.
+      for (const n of r.notices) {
+        const since = r.book.stalls[n.terminalId]?.since
+        void window.operator.needsYouNotify?.(n).then((shown) => {
+          if (!shown) return
+          notifyBookRef.current = markShown(notifyBookRef.current, n.terminalId, since)
+          window.operator.needsYouBadge?.(badgeOf(notifyBookRef.current, document.hasFocus(), notificationsEnabled()))
+        }, () => { /* not shown: not counted */ })
+      }
       window.operator.needsYouBadge?.(r.badge)
     }
     const soon = () => { window.setTimeout(pass, 0) }

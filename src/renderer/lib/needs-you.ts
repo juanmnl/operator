@@ -111,8 +111,11 @@ export interface Stall {
   /** Settled: notified, or judged seen (the window had focus, notifications were off, or the stall
    *  was already there when Operator first saw the lane). Never notified twice. */
   decided: boolean
-  /** An OS notification went out for it. */
+  /** A notification was sent to main for it. */
   notified: boolean
+  /** Main says it showed that notification (`markShown`). Main can refuse one the renderer sent:
+   *  the window is focused while focus is in a native view, or notifications are unsupported. */
+  shown?: boolean
   /** The window had focus after the notification, so the badge no longer counts it. */
   acknowledged: boolean
 }
@@ -155,11 +158,24 @@ export function noticeFor(lane: NeedsYouLane, kind: NeedsYouKind): Notice {
 
 const clip = (s: string, max: number) => ([...s].length > max ? `${[...s].slice(0, max - 1).join('')}…` : s)
 
+/** Main showed the notification for this lane's stall: the badge may count it. Only the stall it
+ *  was sent for (`since`); a newer stall on the same lane waits for its own answer. */
+export function markShown(book: NotifyBook, terminalId: string, since: number | undefined): NotifyBook {
+  const s = book.stalls[terminalId]
+  if (!s || s.since !== since || s.shown) return book
+  return { ...book, stalls: { ...book.stalls, [terminalId]: { ...s, shown: true } } }
+}
+
+/** The Dock badge for a book: see `notifyStep`. */
+export function badgeOf(book: NotifyBook, focused: boolean, enabled: boolean): number {
+  return !enabled || focused ? 0 : Object.values(book.stalls).filter((s) => s.shown && !s.acknowledged).length
+}
+
 /** One step of the notifier. Returns the next book, the notifications to show now, and the Dock
  *  badge count.
  *
- *  THE BADGE RULE: it counts lanes that were notified while the window was unfocused and still need
- *  the user. It drops as each is answered (or its coordinator starts a turn, or the lane ends), and
+ *  THE BADGE RULE: it counts lanes whose notification main showed while the window was unfocused
+ *  (`markShown`) and that still need the user. It drops as each is answered (or its coordinator starts a turn, or the lane ends), and
  *  goes to zero when the window gets focus, since the user is then looking at the app. A stall seen
  *  that way is not counted again on the next blur. With notifications off it is always zero. */
 export function notifyStep(
@@ -192,8 +208,8 @@ export function notifyStep(
     if (focused && s.notified) s.acknowledged = true
     stalls[id] = s
   }
-  const badge = !enabled || focused ? 0 : Object.values(stalls).filter((s) => s.notified && !s.acknowledged).length
-  return { book: { phase, stalls }, notices, badge }
+  const next = { phase, stalls }
+  return { book: next, notices, badge: badgeOf(next, focused, enabled) }
 }
 
 /** The notifications setting. On unless turned off: the key holds '0' only after the switch. */

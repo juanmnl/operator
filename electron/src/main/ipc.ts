@@ -252,6 +252,8 @@ export function registerIpc(d: Deps): void {
       })
     },
     artifactPendingStatus: async () => d.artifacts.pendingStatus(),
+    // Whether main showed it: the renderer's badge counts only those (review L3).
+    needsYouNotify: async (notice) => d.needsYou?.notify(notice) ?? false,
     artifactAckStatus: async (ids) => { d.artifacts.markApplied(ids) },
 
     // --- folder prefs / agents / mcp ---------------------------------------------------
@@ -573,7 +575,6 @@ export function registerIpc(d: Deps): void {
     // renderer's 1/s call is not an unhandled-channel warning every second.
     rendererHeartbeat: () => {},
     announceLog: (line) => { void logAnnounce(String(line)) },
-    needsYouNotify: (notice) => { d.needsYou?.notify(notice) },
     needsYouBadge: (count) => { d.needsYou?.badge(Number(count)) },
   }
 

@@ -75,7 +75,7 @@ export const SPEC: Record<ApiMethod, MethodSpec> = {
   onWindowResize:       { delivery: 'event',  impl: 'native', rust: 'core' },
   onFileDrop:           { delivery: 'local',  impl: 'native', rust: 'core' },
   setDockIcon:          { delivery: 'send',   impl: 'native', rust: 'lib.rs' },
-  needsYouNotify:       { delivery: 'send',   impl: 'native' },
+  needsYouNotify:       { delivery: 'invoke', impl: 'native' },
   needsYouBadge:        { delivery: 'send',   impl: 'native' },
   onNeedsYouOpen:       { delivery: 'event',  impl: 'native' },
   rendererHeartbeat:    { delivery: 'send',   impl: 'native', rust: 'lib.rs' },

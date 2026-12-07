@@ -128,7 +128,7 @@ declare global {
       setDockIcon: (variant: 'light' | 'dark') => void
       /** Show a macOS notification for a lane that needs the user (lib/needs-you). Main shows
        *  nothing while the window has focus. Electron only. */
-      needsYouNotify?: (notice: { laneKey: string; title: string; body: string }) => void
+      needsYouNotify?: (notice: { laneKey: string; title: string; body: string }) => Promise<boolean>
       /** The Dock badge: lanes that need the user and were notified while unfocused. Electron only. */
       needsYouBadge?: (count: number) => void
       /** A needs-you notification was clicked: main has focused the window; open this lane. */
