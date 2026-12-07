@@ -87,6 +87,7 @@ import { Toasts, ToastMessage } from '../components/Toast'
 import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities } from '../themes'
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
+import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
 import { isAppChord } from '../lib/key-routing'
 import { loadForgottenProjects, rememberProjectForgotten, rememberProjectOpened } from '../lib/forgotten-projects'
@@ -101,7 +102,7 @@ import { isStaleTask, taskAgeDays, splitStale, describeSkipped } from '../lib/ta
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
-  applyLayout, coerceLayouts, panelDragBounds, clampPanelW, halfPanelW, DEFAULT_LAYOUT, PANEL_MIN_W,
+  applyLayout, coerceLayouts, withoutDesign, panelDragBounds, clampPanelW, halfPanelW, DEFAULT_LAYOUT, PANEL_MIN_W,
   PREVIEW_PANEL_MIN_W, consoleMinWidth, placePanel,
   type MainView, type PanelTab, type SessionLayout, type LayoutPatch,
 } from '../lib/session-layout'
@@ -225,7 +226,7 @@ const LAYOUT_KEY = 'operator.sessionLayouts'
 function loadLayouts(): Record<string, SessionLayout> {
   let raw: unknown
   try { raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}') } catch { return {} }
-  return coerceLayouts(raw)
+  return coerceLayouts(raw, { design: designViewEnabled() })
 }
 
 /** `roleOf` and `accentOf` are built out here, not with `useCallback` in the component. A callback
@@ -355,12 +356,23 @@ export function DashboardView() {
   })
   // Reading panel (ConversationPanel) + Canvas surface — now PER SESSION (each
   // session keeps its own open-state and tab). Keyed by session id, persisted.
+  // The Design view setting (lib/design-view), off by default. Held here so the Preferences switch
+  // applies at once: off hides the Design tabs and shows a layout stored on Design as the Console.
+  const [designView, setDesignView] = useState(designViewEnabled)
+  const designViewRef = useRef(designView)
+  designViewRef.current = designView
+  const toggleDesignView = useCallback(() => {
+    const next = !designViewRef.current
+    setDesignViewEnabled(next)
+    setDesignView(next)
+  }, [])
   const [sessionLayouts, setSessionLayouts] = useState<Record<string, SessionLayout>>(loadLayouts)
   const sessionLayoutsRef = useRef(sessionLayouts)
   sessionLayoutsRef.current = sessionLayouts
   const activeSessionIdRef = useRef<string | null>(null)
   useEffect(() => { activeSessionIdRef.current = activeSessionId }, [activeSessionId])
-  const activeLayout = activeSessionId ? sessionLayouts[activeSessionId] : undefined
+  const storedLayout = activeSessionId ? sessionLayouts[activeSessionId] : undefined
+  const activeLayout = storedLayout && !designView ? withoutDesign(storedLayout) : storedLayout
   const mainView: MainView = activeLayout?.mainView ?? DEFAULT_LAYOUT.mainView
   const panelOpen = activeLayout?.panelOpen ?? DEFAULT_LAYOUT.panelOpen
   const panelOpenRef = useRef(panelOpen)
@@ -368,7 +380,7 @@ export function DashboardView() {
   const panelTab: PanelTab = activeLayout?.panelTab ?? DEFAULT_LAYOUT.panelTab
   // (Roster + Moodboard are PROJECT-level now — they live in the ProjectView opened from the
   // project title, not per-session here.)
-  const panelTabs: PanelTab[] = ['plan', 'diff', 'design', 'preview']
+  const panelTabs: PanelTab[] = designView ? ['plan', 'diff', 'design', 'preview'] : ['plan', 'diff', 'preview']
   const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'plan'
   const previewInPanel = panelOpen && effPanelTab === 'preview'
   const patchLayout = useCallback((patch: LayoutPatch) => {
@@ -377,7 +389,8 @@ export function DashboardView() {
       if (!sid) return prev
       // Through `applyLayout`, never a bare spread: choosing Preview in one slot has to move it
       // out of the other.
-      const next = { ...prev, [sid]: applyLayout({ ...DEFAULT_LAYOUT, ...prev[sid] }, patch) }
+      const base = { ...DEFAULT_LAYOUT, ...prev[sid] }
+      const next = { ...prev, [sid]: applyLayout(designViewRef.current ? base : withoutDesign(base), patch) }
       try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(next)) } catch { /* quota */ }
       return next
     })
@@ -6534,7 +6547,7 @@ export function DashboardView() {
         run: () => selectMainView(v),
       })
       view('terminal', 'Show Console')
-      view('design', 'Show Design', 'screens and flows')
+      if (designView) view('design', 'Show Design', 'screens and flows')
       view('preview', 'Show Preview')
       actions.push(
         { id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel (Plan / Diff / Preview)', run: togglePanel },
@@ -6672,7 +6685,7 @@ export function DashboardView() {
     return actions
   }, [allSidebarSessions, customNames, recentProjects, restorableSessions, resumeOffered, noTurnIds, currentTheme, handleSelectSession, handleOpenFolderPrefs, handleNewSession, handleNewSessionInFolder, handleRestoreSession, handleOpenAgents, handleOpenPrefs, handleOpenGlobalPrefs, handleToggleTheme, handleSelectTheme, runUpdateCheck,
       activeSession, activeTerminalId, handleDumpBuffer, mainView, panelOpen, previewInPanel, previewAnnotate, sidebarCollapsed, projects, terminals,
-      gridOn, gridSpec, toggleGrid, changeGridSpec, editGrid, redlinesOn, toggleRedlines, previewAnchored,
+      gridOn, gridSpec, toggleGrid, changeGridSpec, editGrid, redlinesOn, toggleRedlines, previewAnchored, designView,
       selectMainView, selectPanelTab, patchLayout, togglePanel, setPanelOpen, toggleSidebar, handleShowGallery, handleCloseSession, handleOpenProject, handleLaunchRole, startProjectTasks, handleResumeProject, restoreProject, handleOpenTuning,
       installedClaudeVersion, restartCandidateOf, handleRestartLane, sessions, projectActivities, activeProjectId, requestCloseProject])
 
@@ -7212,7 +7225,10 @@ export function DashboardView() {
 
         {contentMode === 'prefs' && (
           <AppShell onToggleSidebar={toggleSidebar} sidebarCollapsed={sidebarCollapsed}>
-          <PrefsView currentTheme={currentTheme} onSelectTheme={handleSelectTheme} onToggleTheme={handleToggleTheme} />
+          <PrefsView
+            currentTheme={currentTheme} onSelectTheme={handleSelectTheme} onToggleTheme={handleToggleTheme}
+            designView={designView} onToggleDesignView={toggleDesignView}
+          />
           </AppShell>
         )}
 
@@ -7240,6 +7256,7 @@ export function DashboardView() {
               branch={tab?.worktreeBranch}
               mainView={mainView}
               onSelectMainView={selectMainView}
+              designView={designView}
               panelOpen={panelOpen}
               onTogglePanel={togglePanel}
               sidebarCollapsed={sidebarCollapsed}

@@ -83,6 +83,8 @@ interface SessionToolbarProps {
   /** Main-view segmented toggle: Console (terminal) · Preview. */
   mainView?: 'terminal' | 'design' | 'preview'
   onSelectMainView?: (v: 'terminal' | 'design' | 'preview') => void
+  /** The Design tab is drawn only while the Design view setting is on (lib/design-view). */
+  designView?: boolean
   /** Right side panel (Plan / Diff) open state + toggle. */
   panelOpen?: boolean
   onTogglePanel?: () => void
@@ -101,7 +103,7 @@ interface SessionToolbarProps {
   laneActionsOpen?: boolean
 }
 
-export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, terminalId, detectedDevPort, effortLevel: effortLevelProp, model: modelProp, phase, onModelChange, onEffortChange, permissionMode, lastToolName, branch, mainView, onSelectMainView, panelOpen, onTogglePanel, sidebarCollapsed, onToggleSidebar, cliUpdate, checkoutGone, onLaneActions, laneActionsOpen }: SessionToolbarProps) {
+export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, terminalId, detectedDevPort, effortLevel: effortLevelProp, model: modelProp, phase, onModelChange, onEffortChange, permissionMode, lastToolName, branch, mainView, onSelectMainView, designView, panelOpen, onTogglePanel, sidebarCollapsed, onToggleSidebar, cliUpdate, checkoutGone, onLaneActions, laneActionsOpen }: SessionToolbarProps) {
   const [effortLevel, setEffortLevel] = useState<string | null>(effortLevelProp ?? null)
   const [mcpServers, setMcpServers] = useState<McpServerInfo[]>([])
   const [mcpExpanded, setMcpExpanded] = useState(false)
@@ -308,11 +310,11 @@ export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, te
         </span>
         {onSelectMainView && (
           <ToolbarTabs
-            tabs={[
+            tabs={([
               { id: 'terminal', label: 'Console', title: 'Console view' },
               { id: 'design', label: 'Design', title: 'Design view: this project\u2019s screens and flows' },
               { id: 'preview', label: 'Preview', title: 'Preview view' },
-            ] as const}
+            ] as const).filter((t) => designView || t.id !== 'design')}
             active={mainView ?? 'terminal'}
             onSelect={onSelectMainView}
             dataAttr="data-main-view"

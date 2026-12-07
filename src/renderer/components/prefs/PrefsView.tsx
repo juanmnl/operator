@@ -149,10 +149,13 @@ type CheckState =
   | { kind: 'available'; version: string }
   | { kind: 'error' }
 
-export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme }: {
+export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designView, onToggleDesignView }: {
   currentTheme: OperatorTheme
   onSelectTheme: (key: string) => void
   onToggleTheme: () => void
+  /** The Design view setting (lib/design-view). DashboardView owns it so the switch applies at once. */
+  designView?: boolean
+  onToggleDesignView?: () => void
 }) {
   const mode: 'light' | 'dark' = currentTheme.isDark ? 'dark' : 'light'
   const [version, setVersion] = useState<string | null>(null)
@@ -381,6 +384,43 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme }: {
             ))}
           </div>
         </section>
+
+        {onToggleDesignView && (
+          <section style={{ marginBottom: SECTION_GAP }}>
+            <h3 data-section-header style={sectionHeader}>
+              Views
+            </h3>
+            <p data-section-desc style={sectionDesc}>
+              The Design view is a board of live frames of the project’s app, in the session toolbar
+              and the side panel. It is off by default. Boards you made are kept while it is off.
+            </p>
+            <button
+              onClick={onToggleDesignView}
+              data-design-view={designView ? 'on' : 'off'}
+              role="switch"
+              aria-checked={!!designView}
+              style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
+                width: '100%', maxWidth: 320, padding: '10px 12px', cursor: 'pointer',
+                background: 'var(--bg-surface)', border: '1px solid var(--border)',
+                borderRadius: 8, fontFamily: 'inherit', textAlign: 'left',
+              }}
+            >
+              <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--fg)' }}>Show the Design view</span>
+              <span style={{
+                position: 'relative', width: 32, height: 18, borderRadius: 999, flexShrink: 0,
+                background: designView ? 'var(--accent)' : 'var(--overlay-medium)',
+                transition: 'background 0.15s',
+              }}>
+                <span style={{
+                  position: 'absolute', top: 2, left: designView ? 16 : 2, width: 14, height: 14,
+                  borderRadius: '50%', background: designView ? 'var(--fg-on-accent)' : 'var(--fg-muted)',
+                  transition: 'left 0.15s, background 0.15s',
+                }} />
+              </span>
+            </button>
+          </section>
+        )}
 
         <section style={{ marginBottom: SECTION_GAP }}>
           <h3 data-section-header style={sectionHeader}>

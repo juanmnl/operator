@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  applyLayout, coerceLayouts, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
+  applyLayout, coerceLayouts, withoutDesign, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
   DEFAULT_LAYOUT, PANEL_MIN_W, PANEL_MAX_W, PREVIEW_PANEL_MIN_W, MIN_CONSOLE_W,
   type SessionLayout, type MainView, type PanelTab, type ReadingTab,
 } from './session-layout'
@@ -167,6 +167,27 @@ describe('coerceLayouts', () => {
     expect(coerceLayouts({ s1: null, s2: 'x', s3: {} })).toEqual({ s3: DEFAULT_LAYOUT })
     expect(coerceLayouts(null)).toEqual({})
     expect(coerceLayouts('nope')).toEqual({})
+  })
+})
+
+describe('the Design view turned off (lib/design-view)', () => {
+  it('coerces a stored Design main view to the Console and a Design panel tab to the reading tab', () => {
+    const raw = { s1: { mainView: 'design', panelOpen: true, panelTab: 'diff' }, s2: { mainView: 'terminal', panelOpen: true, panelTab: 'design', readingTab: 'diff' } }
+    expect(coerceLayouts(raw, { design: false })).toMatchObject({
+      s1: { mainView: 'terminal', panelTab: 'diff', panelOpen: true },
+      s2: { mainView: 'terminal', panelTab: 'diff', panelOpen: true },
+    })
+  })
+
+  it('keeps Design when the view is on, and by default', () => {
+    const raw = { s1: { mainView: 'design', panelOpen: false, panelTab: 'plan' } }
+    expect(coerceLayouts(raw).s1.mainView).toBe('design')
+    expect(coerceLayouts(raw, { design: true }).s1.mainView).toBe('design')
+  })
+
+  it('returns a layout without Design unchanged', () => {
+    const l = layout({ mainView: 'preview', panelTab: 'diff' })
+    expect(withoutDesign(l)).toBe(l)
   })
 })
 

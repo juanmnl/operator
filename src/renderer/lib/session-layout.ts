@@ -76,6 +76,17 @@ const MAIN_VIEWS: MainView[] = ['terminal', 'design', 'preview']
 const PANEL_TABS: PanelTab[] = ['plan', 'diff', 'design', 'preview']
 const READING_TABS: ReadingTab[] = ['plan', 'diff']
 
+/** A layout as it shows while the Design view is turned off (lib/design-view): Design in the main
+ *  view shows the Console, Design in the panel shows the last reading tab. */
+export function withoutDesign(l: SessionLayout): SessionLayout {
+  if (l.mainView !== 'design' && l.panelTab !== 'design') return l
+  return {
+    ...l,
+    mainView: l.mainView === 'design' ? 'terminal' : l.mainView,
+    panelTab: l.panelTab === 'design' ? l.readingTab : l.panelTab,
+  }
+}
+
 /** Persisted layouts, COERCED to values this build still has.
  *
  *  `mainView` used to include `'chat'` and `'files'`, and every install that ever opened one has
@@ -86,8 +97,10 @@ const READING_TABS: ReadingTab[] = ['plan', 'diff']
  *
  *  Layouts written before the preview could sit in the panel have no `readingTab` or `tools`;
  *  they get the defaults. A layout that shows the preview in both slots is resolved the way
- *  `applyLayout` resolves it. */
-export function coerceLayouts(raw: unknown): Record<string, SessionLayout> {
+ *  `applyLayout` resolves it.
+ *
+ *  `design: false` (the Design view is turned off) treats Design like a retired value. */
+export function coerceLayouts(raw: unknown, opts: { design?: boolean } = {}): Record<string, SessionLayout> {
   if (!raw || typeof raw !== 'object') return {}
   const out: Record<string, SessionLayout> = {}
   for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
@@ -103,7 +116,7 @@ export function coerceLayouts(raw: unknown): Record<string, SessionLayout> {
     }
     if (!isAppSurface(layout.panelTab)) layout.readingTab = layout.panelTab
     if (surfaceInBothSlots(layout)) layout.mainView = 'terminal'
-    out[id] = layout
+    out[id] = opts.design === false ? withoutDesign(layout) : layout
   }
   return out
 }
