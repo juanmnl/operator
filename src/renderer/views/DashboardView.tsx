@@ -84,6 +84,7 @@ import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
 import { emptyNotifyBook, needsYouLanes, notifyStep, notificationsEnabled, type NotifyBook } from '../lib/needs-you'
+import { alertLine, alertStillTrue, askingDue, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, taskStateWords, type AlertLane, type AskingBook, type LaneAlert } from '../lib/lane-alerts'
 import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
 import { isAppChord } from '../lib/key-routing'
@@ -1686,11 +1687,13 @@ export function DashboardView() {
       : p)))
   }, [])
   // Record a task that's ALREADY running (orchestrator dispatched it straight to a live lane).
-  const addRunningTask = useCallback((projectId: string, text: string, roleId: string, terminalId: string, lane?: TaskLane, source?: ProjectTask['source']): string | undefined => {
+  // `fromRoleId`: the role of the lane that dispatched it, so a coordinator can be told when this
+  // lane stalls or ends without a report (lib/lane-alerts).
+  const addRunningTask = useCallback((projectId: string, text: string, roleId: string, terminalId: string, lane?: TaskLane, source?: ProjectTask['source'], fromRoleId?: string): string | undefined => {
     const t = text.trim()
     if (!t) return undefined
     const now = new Date().toISOString()
-    const task: ProjectTask = { id: crypto.randomUUID(), text: t, roleId, status: 'running', terminalId, claudeSessionId: claudeIdOf(terminalId), createdAt: now, startedAt: now, ...(lane ?? {}), ...(source ? { source } : {}) }
+    const task: ProjectTask = { id: crypto.randomUUID(), text: t, roleId, status: 'running', terminalId, claudeSessionId: claudeIdOf(terminalId), createdAt: now, startedAt: now, ...(lane ?? {}), ...(source ? { source } : {}), ...(fromRoleId ? { fromRoleId } : {}) }
     setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, tasks: [...(p.tasks ?? []), task] } : p)))
     // Returned for the bus dispatch path, which has to tell the lane which task its own
     // `SendMessage` result belongs to. Every other caller ignores it.
@@ -1774,6 +1777,8 @@ export function DashboardView() {
       return
     }
     const tab = terminals.find((t) => t.id === id)
+    // Before its tasks are closed, so the line says what the task was when the lane ended.
+    if (tab) laneGoneRef.current.commitGone(laneGoneRef.current.prepareGone(tab))
     if (tab?.projectId) void completeTerminalTasks(id, tab.roleId, tab.projectId, laneOf(tab))
   }
 
@@ -2280,7 +2285,7 @@ export function DashboardView() {
             taskId = dispatchRef.current.addRunningTask(projectId, r.body, tgt.roleId, tgt.terminalId, {
               cwd: tab?.cwd, sourceCwd: tab?.sourceCwd,
               worktreeBranch: tab?.worktreeBranch, worktreeBase: tab?.worktreeBase,
-            }, 'mcp-dispatch')
+            }, 'mcp-dispatch', fromRoleId)
             // THE CONFIRMATION HALF. The task is marked running here, but Operator does not carry
             // the message — the lane does — so until its `SendMessage` result comes back through
             // the tailer this row is a claim, not a fact. Tracked against the SENDER's terminal
@@ -2400,7 +2405,7 @@ export function DashboardView() {
         // readiness: the lane may have been resumed or launched a moment ago and still be starting.
         void submitWhenReady(tab.id, d.task)
         // track it as running on the lane (with its dir, so the diff link resolves)
-        addRunning(project.id, d.task, role.id, tab.id, { cwd: tab.cwd, sourceCwd: tab.sourceCwd, worktreeBranch: tab.worktreeBranch, worktreeBase: tab.worktreeBase }, source)
+        addRunning(project.id, d.task, role.id, tab.id, { cwd: tab.cwd, sourceCwd: tab.sourceCwd, worktreeBranch: tab.worktreeBranch, worktreeBase: tab.worktreeBase }, source, srcTab?.roleId)
         record('sent')
         toast({ text: `Dispatched to ${role.name}`, kind: 'info', detail: preview })
       } else if (route.kind === 'finishing') {
@@ -2439,7 +2444,7 @@ export function DashboardView() {
         // the fresh lane.
         const retiring = route.kind === 'retire' && !inflight ? route.tab : undefined
         const trackOrQueue = (tab: TerminalTab | undefined) => {
-          if (tab) addRunning(project.id, d.task, role.id, tab.id, { cwd: tab.cwd, sourceCwd: tab.sourceCwd, worktreeBranch: tab.worktreeBranch, worktreeBase: tab.worktreeBase }, source)
+          if (tab) addRunning(project.id, d.task, role.id, tab.id, { cwd: tab.cwd, sourceCwd: tab.sourceCwd, worktreeBranch: tab.worktreeBranch, worktreeBase: tab.worktreeBase }, source, srcTab?.roleId)
           else addTask(project.id, d.task, role.id, source)
         }
         // RECORDED BEFORE THE LAUNCH STARTS: the retire corrects this record from inside the launch,
@@ -3956,6 +3961,9 @@ export function DashboardView() {
     const released = !!tab && isReleased(tab, releases)
     const plan = releasedClosePlan({ released, auto: !!opts?.auto, reason: suspend })
     suspend = plan.suspend
+    // The coordinator's line if this lane owes it a report (lib/lane-alerts), worked out before the
+    // tasks are closed and queued once the lane is really ending.
+    const gone = tab ? laneGoneRef.current.prepareGone(tab, suspend === 'went-quiet' ? 'abandoned' : 'done') : null
     const finish = () => (tab?.projectId
       ? completeTerminalTasks(terminalId, tab.roleId, tab.projectId, laneOf(tab), suspend === 'went-quiet' ? 'abandoned' : 'done')
       : Promise.resolve())
@@ -3970,12 +3978,14 @@ export function DashboardView() {
       // unconfirmed, and the lane is left running either way.
       const still = await window.operator.pendingReleases()
         .then((rows) => (isReleased(tab!, liveReleases(rows)) ? 'released' : 'took-work'), () => 'unconfirmed' as const)
-      if (still !== 'released') return still
+      if (still !== 'released') { laneGoneRef.current.forgetGone(terminalId); return still }
       await window.operator.terminalKill(terminalId)
+      laneGoneRef.current.commitGone(gone)
       finishTasks = Promise.resolve()
     } else {
       // Kill the pty first so any in-flight git operations on the worktree die.
       await window.operator.terminalKill(terminalId)
+      laneGoneRef.current.commitGone(gone)
       // Its running tasks → done: capture their diff summary and run the verification
       // gate while the dir still exists. NOT awaited here (a check can take minutes) —
       // worktree removal is CHAINED behind it instead, so close stays snappy and the
@@ -5409,6 +5419,66 @@ export function DashboardView() {
   }, [reports])
 
 
+  // LANE ALERTS (lib/lane-alerts): one `[Operator]` line to the coordinator that dispatched to a lane
+  // when that lane has sat on a question for ASKING_ALERT_AFTER_MS, or ended without a report. The
+  // lines wait in a per-coordinator queue, keyed by the tab's KEY so a suspended coordinator gets
+  // them when it wakes, and the announce pass writes them with the report gates (`serveCoordinator`).
+  const laneAlertsRef = useRef<Map<string, LaneAlert[]>>(new Map())
+  const askingBookRef = useRef<AskingBook>(new Map())
+  /** Lanes whose end has been looked at once: the close path and the exit event both see it. */
+  const goneHandledRef = useRef<Set<string>>(new Set())
+  const reportsRef = useRef(reports)
+  reportsRef.current = reports
+  const alertLaneOf = useCallback((tab: TerminalTab): AlertLane => {
+    // The newest tracked session for this terminal, ended or not: at exit it has just ended.
+    const session = [...sessionsRef.current].reverse().find((x) => x.terminalId === tab.id)
+    const project = projectsRef.current.find((p) => p.id === tab.projectId)
+    const role = (project?.roster ?? []).find((r) => r.id === tab.roleId)
+    return {
+      terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId,
+      laneName: session ? sessionLabel({ session, role, customName: customNamesRef.current[session.id] }) : (role?.name ?? tab.roleId ?? 'A lane'),
+      claudeSessionId: session && !session.id.startsWith('local-') ? session.id : undefined,
+      phase: session?.phase, status: tab.ended ? 'ended' : session?.status, question: session?.question,
+    }
+  }, [])
+  /** The line for a lane that is ending, worked out BEFORE its tasks are closed, or null when it owes
+   *  no coordinator a report. Marks the lane handled; `forgetGone` undoes that when the close is
+   *  called off. */
+  const prepareGone = (tab: TerminalTab, closeOutcome?: 'done' | 'abandoned'): { key: string; alert: LaneAlert } | null => {
+    if (goneHandledRef.current.has(tab.id)) return null
+    goneHandledRef.current.add(tab.id)
+    const lane = alertLaneOf(tab)
+    const task = owedTask(lane, projectsRef.current.find((p) => p.id === tab.projectId)?.tasks ?? [], reportsRef.current)
+    const coord = task && coordinatorTabFor(lane, task, terminalsRef.current)
+    if (!task || !coord) return null
+    const said = doneReportsRef.current[tab.id]
+    const saidDone = !!said && Date.parse(said) >= Date.parse(task.startedAt ?? task.createdAt)
+    return { key: coord.key, alert: { kind: 'gone', laneTerminalId: tab.id, line: alertLine('gone', lane, task, taskStateWords(task, saidDone, closeOutcome)) } }
+  }
+  const commitGone = (prepared: { key: string; alert: LaneAlert } | null) => {
+    if (prepared) enqueueAlert(laneAlertsRef.current, prepared.key, prepared.alert)
+  }
+  const forgetGone = (terminalId: string) => { goneHandledRef.current.delete(terminalId) }
+  const laneGoneRef = useRef({ prepareGone, commitGone, forgetGone })
+  laneGoneRef.current = { prepareGone, commitGone, forgetGone }
+  // The asking half, on a timer: the stall is measured, nothing else changes when it is due. Also
+  // drops the queue of a coordinator whose tab is gone (closed, not suspended).
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      const tabs = terminalsRef.current
+      const keys = new Set(tabs.map((x) => x.key))
+      for (const k of [...laneAlertsRef.current.keys()]) if (!keys.has(k)) laneAlertsRef.current.delete(k)
+      const lanes = tabs.map(alertLaneOf)
+      for (const lane of askingDue(askingBookRef.current, lanes, Date.now())) {
+        const task = owedTask(lane, projectsRef.current.find((p) => p.id === lane.projectId)?.tasks ?? [], reportsRef.current)
+        const coord = task && coordinatorTabFor(lane, task, tabs)
+        if (!coord) continue
+        enqueueAlert(laneAlertsRef.current, coord.key, { kind: 'asking', laneTerminalId: lane.terminalId, line: alertLine('asking', lane) })
+      }
+    }, ANNOUNCE_TICK_MS)
+    return () => clearInterval(t)
+  }, [alertLaneOf])
+
   // THE ANNOUNCE PASS: type a line into each idle coordinator for every report it has not been
   // shown. EVERY idle coordinator per pass (`coordinatorsToAnnounce`), each guarded by its own
   // in-flight entry, so one coordinator's slow `submit` holds only that coordinator. It used to be
@@ -5447,6 +5517,28 @@ export function DashboardView() {
     // session still reads idle for about a second after. So a held line is refused at the write and
     // stays undelivered for the next pass, and an unheld one re-checks the phase there.
     const stillIdle = (held: boolean) => !held && canAnnounceTo(sessionsRef.current.find((s) => s.terminalId === tab.id))
+    // LANE ALERTS FIRST, AT MOST ONE PER PASS (lib/lane-alerts). Writing one starts a turn, so the
+    // rest, and the reports, wait for the next idle. The same gates and the same unconfirmed-write
+    // cap as a report line; held while agent-to-agent delivery is paused, since the user turned
+    // that off to keep lanes from waking each other.
+    let alertNote = ''
+    const queued = laneAlertsRef.current.get(tab.key) ?? []
+    const lanesNow = terminalsRef.current.map(alertLaneOf)
+    for (const answered of queued.filter((a) => !alertStillTrue(a, lanesNow))) dropAlert(laneAlertsRef.current, tab.key, answered)
+    const alert = (laneAlertsRef.current.get(tab.key) ?? [])[0]
+    if (alert && chatterPausedRef.current) alertNote = ` alerts=${laneAlertsRef.current.get(tab.key)?.length} held (delivery paused)`
+    else if (alert) {
+      const line = alert.line
+      if (!(await submitQueue.submit(tab.id, line, { onlyIf: stillIdle }))) return `alert=${alert.kind} lane=${alert.laneTerminalId} not written (draft or turn), kept`
+      if (submitQueue.pending(tab.id)?.text === line) {
+        if (!announceUnconfirmed(announceUnconfirmedRef.current, tab.id, line)) return `alert=${alert.kind} lane=${alert.laneTerminalId} unconfirmed, kept`
+        dropAlert(laneAlertsRef.current, tab.key, alert)
+        return `alert=${alert.kind} lane=${alert.laneTerminalId} unconfirmed x${ANNOUNCE_MAX_UNCONFIRMED}, dropped`
+      }
+      announceConfirmed(announceUnconfirmedRef.current, tab.id, line)
+      dropAlert(laneAlertsRef.current, tab.key, alert)
+      return `alert=${alert.kind} lane=${alert.laneTerminalId} written`
+    }
     const stale = (await window.operator.artifactStaleUndelivered?.(role, announceCutoff(Date.now()), tab.projectId)) ?? []
     let summarised = ''
     if (stale.length) {
@@ -5514,8 +5606,8 @@ export function DashboardView() {
       announced.push(`#${report.id}`)
     }
     const outcome = pending.length ? `announced=${announced.join(',') || 'none'}${stop}` : 'nothing pending'
-    return `stale=${stale.length}${summarised} pending=${pending.length} outcome=${outcome}`
-  }, [refreshReports])
+    return `stale=${stale.length}${summarised} pending=${pending.length} outcome=${outcome}${alertNote}`
+  }, [refreshReports, alertLaneOf])
 
   const announcePass = useCallback(() => {
     const inFlight = announceInFlightRef.current
