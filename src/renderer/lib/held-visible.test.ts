@@ -1,0 +1,148 @@
+// MESSAGES HELD ON A PROMPT ARE VISIBLE AND RECOVERABLE (review M3, 2026-12-07).
+//
+// A message held behind a permission prompt, a question or a dialog used to be invisible: the pane
+// said nothing, the dispatch record read `sent`, the dispatcher had been told "Dispatched", and a
+// descriptor stuck at `waiting` left no way out but closing the lane. These pin the queue's and the
+// helpers' half; the pane, the dispatcher's note and the restart are wired in DashboardView, checked
+// by source below.
+import { describe, it, expect } from 'vitest'
+import { createSubmitQueue, type HoldReason } from './submit-queue'
+import { heldWhy } from './comms'
+import { laneActionItems, type LaneActionsInput } from './lane-actions'
+import { chipForOutcome } from './dispatch-outcome'
+
+function clock() {
+  let t = 0
+  return {
+    now: () => t,
+    sleep: (ms: number) => new Promise<void>((r) => setTimeout(() => { t += ms; r() }, 0)),
+  }
+}
+const turns = (n = 20) => new Promise<void>(async (r) => { for (let i = 0; i < n; i++) await new Promise((x) => setTimeout(x, 0)); r() })
+
+function harness(opts: { refuse?: () => boolean } = {}) {
+  const marks: Array<{ text: string; on: boolean; why?: HoldReason }> = []
+  const writes: string[] = []
+  let changes = 0
+  const q = createSubmitQueue({
+    write: (_id, data) => {
+      if (opts.refuse?.()) return 'held' as const
+      writes.push(data)
+      return 'written' as const
+    },
+    ledger: { owe: () => {}, settle: () => {}, held: (_id, _key, text, on, why) => marks.push({ text, on, why }) },
+    ...clock(),
+  })
+  q.onHoldChange(() => { changes++ })
+  return { q, marks, writes, changes: () => changes }
+}
+
+describe('the queue marks a message held on a prompt', () => {
+  it('as `held` with the reason `prompt`, and back when it is written', async () => {
+    const { q, marks } = harness()
+    q.blocked('t1', true)
+    void q.submit('t1', 'the task')
+    await turns()
+    expect(marks).toEqual([{ text: 'the task', on: true, why: 'prompt' }])
+    expect(q.heldForDialog('t1')).toBe(1)
+    q.blocked('t1', false)
+    await turns(40)
+    expect(marks[1]).toMatchObject({ text: 'the task', on: false })
+  })
+
+  it('a message enqueued behind the hold is marked at once', async () => {
+    const { q, marks } = harness()
+    q.blocked('t1', true)
+    void q.submit('t1', 'first')
+    await turns()
+    void q.submit('t1', 'second')
+    expect(marks.map((m) => m.text)).toEqual(['first', 'second'])
+  })
+
+  it('a refusal by main marks it too', async () => {
+    let refuse = true
+    const { q, marks } = harness({ refuse: () => refuse })
+    void q.submit('t1', 'the task')
+    await turns()
+    expect(marks[0]).toEqual({ text: 'the task', on: true, why: 'prompt' })
+    expect(q.heldForDialog('t1')).toBe(1)
+    refuse = false
+    await turns(40)
+    expect(q.heldForDialog('t1')).toBe(0)
+  })
+
+  it('tells hold listeners when the count changes, so the pane redraws', async () => {
+    const { q, changes } = harness()
+    q.blocked('t1', true)
+    void q.submit('t1', 'a')
+    await turns()
+    const before = changes()
+    expect(before).toBeGreaterThan(0)
+    void q.submit('t1', 'b')
+    expect(changes()).toBeGreaterThan(before)
+  })
+
+  it('a draft hold still says `draft`', async () => {
+    let draft = true
+    const marks: Array<{ why?: HoldReason }> = []
+    const q = createSubmitQueue({
+      write: () => {},
+      hasUnsentInput: () => draft,
+      ledger: { owe: () => {}, settle: () => {}, held: (_i, _k, _t, on, why) => { if (on) marks.push({ why }) } },
+      ...clock(),
+    })
+    void q.submit('t1', 'x')
+    await turns()
+    expect(marks).toEqual([{ why: 'draft' }])
+    draft = false
+  })
+})
+
+describe('what the pane and the dispatcher are told', () => {
+  it('names the reason in words', () => {
+    expect(heldWhy({ status: 'active', phase: 'approval' })).toBe('is waiting for the user to approve a permission prompt')
+    expect(heldWhy({ status: 'active', phase: 'asking' })).toBe('is waiting on a question only the user can answer')
+    expect(heldWhy({ status: 'active', phase: 'waiting', dialogOpen: true })).toBe('has a dialog open')
+    expect(heldWhy(undefined)).toBe('has not reported its state yet')
+  })
+
+  it('the record chip no longer claims the hold is unsent text', () => {
+    expect(chipForOutcome('held').label).toBe('held · not typed into the lane yet')
+  })
+})
+
+describe('a lane stuck at a prompt can be restarted by hand', () => {
+  const base: LaneActionsInput = { active: true, live: true, closable: true, canSuspend: false }
+
+  it('offers Restart, armed, while the lane holds messages', () => {
+    const items = laneActionItems({ ...base, restartHeld: true })
+    expect(items.find((i) => i.action === 'restartHeld')).toMatchObject({ label: 'Restart — resume this conversation', confirm: true })
+    // Close stays: the other way out.
+    expect(items.find((i) => i.action === 'close')?.disabled).toBeFalsy()
+  })
+
+  it('offers nothing extra for a lane that holds nothing', () => {
+    expect(laneActionItems(base).some((i) => i.action === 'restartHeld')).toBe(false)
+  })
+})
+
+describe('DashboardView wiring (review M3)', () => {
+  const view = (import.meta.glob('../views/DashboardView.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../views/DashboardView.tsx']
+  const notice = (import.meta.glob('../components/terminal/DraftHoldNotice.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../components/terminal/DraftHoldNotice.tsx']
+
+  it('a prompt hold marks the record and tells the dispatcher, once per hold', () => {
+    expect(view).toMatch(/held: \(id, key, text, on, why\) => \{[\s\S]{0,200}markHeldRecord\(id, text, on\)[\s\S]{0,120}if \(on && why === 'prompt'\) tellDispatcherHeld\(id, text\)/)
+    expect(view).toMatch(/const tellDispatcherHeld = useCallback\([\s\S]{0,200}if \(heldToldRef\.current\.has\(terminalId\)\) return/)
+  })
+
+  it('the pane shows prompt holds, without a button that forces them', () => {
+    expect(notice).toMatch(/submitQueue\.heldForDialog\(terminalId\)/)
+    expect(notice).toMatch(/\{!!held && <button/)
+    expect(view).toMatch(/<DraftHoldNotice terminalId=\{t\.id\} session=/)
+  })
+
+  it('the held restart moves what the old pty was owed to the resumed lane', () => {
+    expect(view).toMatch(/if \(held\) submitQueue\.divert\(terminalId, \(text\) => \{ moved\.push\(text\) \}\)/)
+    expect(view).toMatch(/if \(next\) void submitQueue\.submit\(next\.id, text\)/)
+  })
+})

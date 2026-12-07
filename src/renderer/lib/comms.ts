@@ -268,6 +268,16 @@ export function holdsTyping(session: Pick<AgentSession, 'status' | 'phase' | 'di
   return !!session.dialogOpen || !TYPEABLE_PHASES.has(session.phase)
 }
 
+/** Why a lane holds Operator's writes, as a phrase after its name ("Code is waiting for the user to
+ *  approve a permission prompt"). For the dispatcher's note and the pane's held notice (review M3). */
+export function heldWhy(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'> | undefined): string {
+  if (!session) return 'has not reported its state yet'
+  if (session.phase === 'approval') return 'is waiting for the user to approve a permission prompt'
+  if (session.phase === 'asking') return 'is waiting on a question only the user can answer'
+  if (session.dialogOpen) return 'has a dialog open'
+  return holdsTyping(session) ? `is in a state Operator does not know (${session.phase})` : 'has just closed a prompt'
+}
+
 /** Is the lane mid-turn, for the submit queue's verdict (`busy`)? Anything not between turns,
  *  so a phase this app does not know reads busy, never idle. */
 export function isMidTurnForDelivery(session: Pick<AgentSession, 'status' | 'phase'>): boolean {

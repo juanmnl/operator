@@ -112,10 +112,11 @@ export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip 
       return { label: 'queued · ending the released lane first', tone: 'warn' }
     case 'not-retired':
       return { label: 'queued · lane could not be ended', tone: 'warn' }
-    // Waiting in the submit queue on text the person typed into that lane and has not sent. Not
-    // typed yet; it goes once they send or clear it, or press Deliver now in the lane.
+    // Waiting in the submit queue: on text the person typed into that lane and has not sent, or on
+    // a permission prompt, question or dialog open in it (review M3). Not typed yet; the lane's
+    // pane says which, and it goes once that is sent, cleared or closed.
     case 'held':
-      return { label: 'held · waiting on unsent text in the lane', tone: 'warn' }
+      return { label: 'held · not typed into the lane yet', tone: 'warn' }
     default:
       // An outcome from a future version: show it verbatim rather than mislabelling it.
       return { label: String(outcome), tone: 'muted' }
@@ -123,7 +124,7 @@ export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip 
 }
 
 /** The note on a `held` record that no message came back for after a reload or relaunch. */
-export const HELD_LOST_NOTE = 'Held on unsent text in the lane when Operator quit or reloaded; it was never typed.'
+export const HELD_LOST_NOTE = 'Held, not typed into the lane, when Operator quit or reloaded; it was never typed.'
 
 /** `sent` → `held` (`on`) or back, on the newest record to `roleId` whose task `text` ends with
  *  (the submitted text is the task, or a reply prefix plus it). Undefined when none matches, so the

@@ -250,8 +250,13 @@ export interface SubmissionLedger {
   /** `opts` are the submission's own, for the fields a re-submission after a reload needs. */
   owe(id: string, key: string, text: string, opts?: SubmitOptions): void
   settle(id: string, key: string): void
-  held(id: string, key: string, text: string, on: boolean): void
+  /** `why`, on `on`: the person's unsent text (`draft`), or a prompt, question or dialog in the lane
+   *  or a state not known yet (`prompt`, review M3). */
+  held(id: string, key: string, text: string, on: boolean, why?: HoldReason): void
 }
+
+/** What a held submission waits on (`SubmissionLedger.held`). */
+export type HoldReason = 'draft' | 'prompt'
 
 /** Options for one `submit`. */
 export interface SubmitOptions {
@@ -395,8 +400,9 @@ export interface SubmitQueue {
    *  With `holdUntilKnown`, a terminal this was never called for is held as if blocked. A hold
    *  lifts only after the lane has read typeable for `DIALOG_SETTLE_MS`. */
   blocked(id: string, blocked: boolean): void
-  /** How many submissions are waiting because the lane is `blocked`: `unwritten` while the chain is
-   *  held on it, else 0. */
+  /** How many submissions are waiting because the lane is `blocked`, its state is not known yet, or
+   *  main refused the last write: `unwritten` while the chain is held on it, else 0. `onHoldChange`
+   *  fires when it may have changed. */
   heldForDialog(id: string): number
   pending(id: string): { text: string; at: number } | undefined
   /** How many `submit`s for `id` are queued and not written yet, held or not.
@@ -461,11 +467,15 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   }
   // Terminals whose chain is waiting on `dialogs` right now — see `heldForDialog`.
   const dialogHeld = new Set<string>()
+  /** A dialog hold began or ended on `id`: its submissions read `held`, and the pane's notice redraws
+   *  (review M3). Assigned below, once the ledger and listeners exist. */
+  let dialogHoldChanged: (id: string, on: boolean) => void = () => {}
   /** Wait, in the chain, until `id` no longer shows a prompt or dialog. */
   const untilTypeable = async (id: string) => {
     if (!holds(id)) return
     dialogHeld.add(id)
-    try { while (holds(id)) await sleep(DIALOG_POLL_MS) } finally { dialogHeld.delete(id) }
+    dialogHoldChanged(id, true)
+    try { while (holds(id)) await sleep(DIALOG_POLL_MS) } finally { dialogHeld.delete(id); dialogHoldChanged(id, false) }
     // The person's answer is the last thing that touched the pane, so the gap runs from it.
     lastAt.set(id, now())
   }
@@ -474,14 +484,14 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   /** One write through main's gate. False when main refused it (`held`): nothing reached the pty. */
   const put = async (id: string, data: string): Promise<boolean> => {
     if ((await deps.write(id, data)) === 'held') return false
-    mainHeld.delete(id)
+    if (mainHeld.delete(id)) dialogHoldChanged(id, false)
     return true
   }
   /** Main refused a write: the lane shows a prompt the session updates have not reported yet, or its
    *  state cannot be read. Wait one poll, counted as held on a dialog (`heldForDialog`) until a write
    *  goes through, then the caller asks again. */
   const heldInMain = async (id: string) => {
-    mainHeld.add(id)
+    if (!mainHeld.has(id)) { mainHeld.add(id); dialogHoldChanged(id, true) }
     await sleep(DIALOG_POLL_MS)
     lastAt.set(id, now())
   }
@@ -502,11 +512,11 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   const owed = new Map<string, { key: string; text: string; held: boolean }[]>()
   const ledger = deps.ledger
   const instance = Math.random().toString(36).slice(2, 10)
-  const markHeld = (id: string) => {
+  const markHeld = (id: string, why: HoldReason = 'draft') => {
     for (const e of owed.get(id) ?? []) {
       if (e.held) continue
       e.held = true
-      try { ledger?.held(id, e.key, e.text, true) } catch { /* the ledger must never break the queue */ }
+      try { ledger?.held(id, e.key, e.text, true, why) } catch { /* the ledger must never break the queue */ }
     }
   }
   const holding = new Set<string>()
@@ -518,6 +528,11 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
     if (on === holding.has(id)) return
     if (on) { holding.add(id); markHeld(id) }
     else holding.delete(id)
+    holdChanged()
+  }
+  const onDialog = (id: string) => dialogHeld.has(id) || mainHeld.has(id)
+  dialogHoldChanged = (id, on) => {
+    if (on) markHeld(id, 'prompt')
     holdChanged()
   }
 
@@ -602,6 +617,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       owed.set(id, [...(owed.get(id) ?? []), entry])
       try { ledger?.owe(id, entry.key, text, opts) } catch { /* the ledger must never break the queue */ }
       if (holding.has(id)) { markHeld(id); holdChanged() }
+      else if (onDialog(id)) { markHeld(id, 'prompt'); holdChanged() }
       let settled = false
       // Written, diverted, refused or failed: this submission is no longer owed to the lane.
       const written = () => {
@@ -618,7 +634,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           ledger?.settle(id, entry.key)
         } catch { /* the ledger must never break the queue */ }
         if (headSeq.get(id) === seq) headSeq.delete(id)
-        if (holding.has(id)) holdChanged()
+        if (holding.has(id) || onDialog(id)) holdChanged()
       }
       // HELD ON A PERSON'S DRAFT (2026-10-24). The paste lands at the cursor in the TUI's composer
       // and the CR in the same write submits everything there, so a message typed into a lane
@@ -877,6 +893,6 @@ export const submitQueue = createSubmitQueue({
   ledger: {
     owe: (id, key, text, opts) => ledgerHandler?.owe(id, key, text, opts),
     settle: (id, key) => ledgerHandler?.settle(id, key),
-    held: (id, key, text, on) => ledgerHandler?.held(id, key, text, on),
+    held: (id, key, text, on, why) => ledgerHandler?.held(id, key, text, on, why),
   },
 })
