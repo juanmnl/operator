@@ -30,6 +30,7 @@ const project: Project = {
 
 const removed: string[] = []
 const sent: string[] = []
+const assigned: [string, string][] = []
 const render = async (liveRoles: Record<string, string> = {}) => {
   await act(async () => {
     root.render(h(RosterPanel, {
@@ -52,6 +53,7 @@ beforeEach(() => {
   root = createRoot(host)
   removed.length = 0
   sent.length = 0
+  assigned.length = 0
 })
 
 afterEach(() => {
@@ -148,7 +150,15 @@ describe('queued tasks for no lane', () => {
         project: orphaned, liveRoles: {},
         onRemoveTask: (id: string) => { removed.push(id) },
         onSendTask: (id: string) => { sent.push(id) },
+        onAssignTask: (id: string, roleId: string) => { assigned.push([id, roleId]) },
       }))
+    })
+  }
+  const pick = async (taskId: string, roleId: string) => {
+    const sel = q(`[data-queued-assign="${taskId}"]`) as HTMLSelectElement
+    await act(async () => {
+      sel.value = roleId
+      sel.dispatchEvent(new Event('change', { bubbles: true }))
     })
   }
 
@@ -167,6 +177,34 @@ describe('queued tasks for no lane', () => {
     await click('[data-queued-delete="o2"]')
     await click('[data-queued-delete="o2"]')
     expect(removed).toEqual(['o2'])
+  })
+
+  // Review M2: the Board's assignee picker was the only way to give such a task a lane, and the
+  // delete-lane confirmation still promises that its tasks "will need reassigning".
+  it('each get a lane picker listing the roster, which assigns on pick', async () => {
+    await renderOrphaned()
+    await click('[data-queued-toggle="__no-lane__"]')
+    const sel = q('[data-queued-assign="o2"]') as HTMLSelectElement
+    expect([...sel.options].map((o) => o.value)).toEqual(['', 'research', 'code'])
+    expect(sel.value).toBe('')
+    expect(sel.title).toContain('archaeology')
+    await pick('o2', 'research')
+    expect(assigned).toEqual([['o2', 'research']])
+    expect(removed).toEqual([])
+  })
+
+  it('a lane\'s own list has no picker', async () => {
+    await renderOrphaned()
+    await click('[data-queued-toggle="code"]')
+    expect(listed('code')).toEqual(['t1', 't2'])
+    expect(q('[data-queued-assign]')).toBeNull()
+  })
+
+  it('an assigned task leaves the row and joins its lane\'s queue', async () => {
+    const after: Project = { ...orphaned, tasks: orphaned.tasks!.map((t) => (t.id === 'o2' ? { ...t, roleId: 'research' } : t)) }
+    await act(async () => { root.render(h(RosterPanel, { project: after, liveRoles: {} })) })
+    expect(q('[data-queued-no-lane]')!.textContent).toContain('1 queued')
+    expect(q('[data-queued-toggle="research"]')!.textContent).toBe('2 queued')
   })
 
   it('draw nothing when every queued task has a lane', async () => {

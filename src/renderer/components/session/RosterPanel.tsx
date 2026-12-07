@@ -70,7 +70,7 @@ export function formatTokens(n: number): string {
  *  the raw token: there is no text there to fail a contrast floor. */
 const WARN_INK = 'color-mix(in srgb, var(--color-warning) 50%, var(--fg))'
 
-export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles, suspendedRoles, laneSessions, onFocusTerminal, onCloseTerminal, onRemoveTask, onSendTask, chatterPaused, onToggleChatter, addLaneRequest, onAddLaneRequestHandled }: {
+export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles, suspendedRoles, laneSessions, onFocusTerminal, onCloseTerminal, onRemoveTask, onSendTask, onAssignTask, chatterPaused, onToggleChatter, addLaneRequest, onAddLaneRequestHandled }: {
   project?: Project
   onUpdateProject?: (id: string, patch: ProjectPatch) => void
   /** Launch a lane. `brief` is what the user typed into "What do you want done?" — it rides
@@ -104,6 +104,8 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
   /** Send one queued task to its lane: pasted into a live lane, or an idle lane is launched and
    *  picks up its queue. Absent = no `send` is drawn. */
   onSendTask?: (taskId: string) => void
+  /** Give a queued task that names no lane of the roster a lane. Absent = no picker is drawn. */
+  onAssignTask?: (taskId: string, roleId: string) => void
   /** The agent→agent delivery kill switch, rehomed here from the deleted channel header.
    *  Absent = no control is drawn (nothing pretends to be switchable). */
   chatterPaused?: boolean
@@ -234,7 +236,8 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
   const toggleQueue = (roleId: string) => setQueueOpen((cur) => (cur === roleId ? null : roleId))
   // Queued tasks that name no lane of this roster: legacy rows filed unassigned, tasks whose lane
   // was removed, and the ones "Start all" hands back when their lane is gone and has no template.
-  // The Board's backlog was their only surface, so they get one row here, readable and deletable.
+  // The Board's backlog was their only surface, so they get one row here: readable, deletable, and
+  // each with a lane picker (the Board's AssigneePicker), which moves it into that lane's queue.
   const NO_LANE = '__no-lane__'
   const unlaned = (project.tasks ?? []).filter((t) => isQueued(t) && !roles.some((r) => r.id === t.roleId))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
@@ -263,8 +266,8 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
     setRoles([...roles, role])
     setExpanded(role.id)
   }
-  // Removing a role also unassigns its queued tasks (back to the backlog) — otherwise they'd
-  // carry a stale roleId that no group matches and drop out of the queue UI.
+  // Removing a role leaves its queued tasks naming it (see removeRoleFrom). They show under
+  // "Queued for no lane", where each can be given another lane or deleted.
   const removeRole = (id: string) => onUpdateProject?.(project.id, (cur) => removeRoleFrom(cur, id))
 
   return (
@@ -628,7 +631,9 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
           <QueuedChip roleId={NO_LANE} queued={unlaned.length} open={queueOpen === NO_LANE} onToggle={() => toggleQueue(NO_LANE)} />
         </div>
       )}
-      {unlaned.length > 0 && queueOpen === NO_LANE && <QueuedTasks roleId={NO_LANE} tasks={unlaned} onRemove={onRemoveTask} />}
+      {unlaned.length > 0 && queueOpen === NO_LANE && (
+        <QueuedTasks roleId={NO_LANE} tasks={unlaned} onRemove={onRemoveTask} lanes={roles} onAssign={onAssignTask} />
+      )}
 
       {/* Lane colour picker. The roster is the source of truth for a lane's colour, so
           writing it here recolours every surface that resolves through the role. */}
@@ -875,7 +880,7 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
               onRemove()
             }}
             title={confirmingRemove
-              ? `Click again to delete the ${role.name} lane: its model, effort, colour and charter go${queued > 0 ? `, and ${queued} queued task${queued > 1 ? 's' : ''} will need reassigning — they keep naming this lane` : ''}`
+              ? `Click again to delete the ${role.name} lane: its model, effort, colour and charter go${queued > 0 ? `, and ${queued} queued task${queued > 1 ? 's' : ''} will need reassigning under "Queued for no lane"` : ''}`
               : `Delete the ${role.name} lane`}
             aria-label={confirmingRemove ? `Confirm deleting ${role.name}` : `Delete ${role.name}`}
             data-role-remove={confirmingRemove ? 'confirm' : 'idle'}
@@ -1462,7 +1467,15 @@ function QueuedChip({ roleId, queued, open, onToggle }: { roleId: string; queued
  *  dispatch path does this when it cannot end a released lane) could not be sent from here.
  *  Delete is two presses, the same confirm the lane's own ✕ uses: a queued task is someone's
  *  written request and there is no undo. */
-function QueuedTasks({ roleId, tasks, onRemove, onSend }: { roleId: string; tasks: ProjectTask[]; onRemove?: (taskId: string) => void; onSend?: (taskId: string) => void }) {
+function QueuedTasks({ roleId, tasks, onRemove, onSend, lanes, onAssign }: {
+  roleId: string
+  tasks: ProjectTask[]
+  onRemove?: (taskId: string) => void
+  onSend?: (taskId: string) => void
+  /** Only on the "Queued for no lane" list: a picker per task that gives it one of these lanes. */
+  lanes?: Role[]
+  onAssign?: (taskId: string, roleId: string) => void
+}) {
   const [open, setOpen] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
   return (
@@ -1496,6 +1509,22 @@ function QueuedTasks({ roleId, tasks, onRemove, onSend }: { roleId: string; task
                   fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.06em',
                 }}
               >send</button>
+            )}
+            {onAssign && lanes && lanes.length > 0 && (
+              // Same control as the Comms log's `route to…`. Picking a lane only queues the task
+              // there; it is sent by that lane's `send` or Launch, like any other queued task.
+              <select
+                data-queued-assign={t.id}
+                aria-label="Assign to a lane"
+                defaultValue=""
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => { if (e.target.value) onAssign(t.id, e.target.value) }}
+                title={t.roleId ? `Its lane, ${t.roleId}, is gone. Give it one of this project's lanes` : "Give it one of this project's lanes"}
+                style={{ flexShrink: 0, maxWidth: 110, padding: '1px 4px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--btn-bg)', color: 'var(--fg)', cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: 9 }}
+              >
+                <option value="" disabled>assign to…</option>
+                {lanes.map((r) => (<option key={r.id} value={r.id}>{r.name}</option>))}
+              </select>
             )}
             {onRemove && (
               <button

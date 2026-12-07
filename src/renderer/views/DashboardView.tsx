@@ -7117,6 +7117,8 @@ export function DashboardView() {
               onRemoveTask={(taskId) => removeProjectTasks(proj.id, [taskId])}
               // `send` in a lane's queued list: the one per-task send left after the Board went.
               onSendTask={(taskId) => sendProjectTask(proj.id, taskId)}
+              // The lane picker on "Queued for no lane": the Board's AssigneePicker, rehomed.
+              onAssignTask={(taskId, roleId) => assignProjectTask(proj.id, taskId, roleId)}
               // A dispatch from a non-coordinator lane is HELD (`pending-approval`) and can only
               // be delivered from here. Without these two wires the hold is a silent drop:
               // The Comms log would render the pending row with nothing able to act on it.
