@@ -1,9 +1,9 @@
 import { defineConfig } from 'vitest/config'
 
-// Standalone from vite.config.ts: the app config is an async Tauri-tuned config
-// (fixed dev port, strictPort) that we don't want the test runner to inherit.
+// Standalone from vite.config.ts: that config is the harness dev server (fixed dev
+// port, strictPort), which the test runner should not inherit.
 // Tests cover the pure logic extracted into src/renderer/lib (and the exported
-// theme helpers) — no Tauri/IPC, no real DOM rendering. jsdom is here only so the
+// theme helpers) — no IPC, no real DOM rendering. jsdom is here only so the
 // few browser globals some helpers touch (localStorage, atob, TextDecoder) exist.
 //
 // `setupFiles` repairs one of those globals on Node 26+, which ships an inert
