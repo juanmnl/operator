@@ -356,7 +356,7 @@ export class TerminalManager {
     return { shell, argv: ['-ilc', inner], env, devPort, cdpPort, id }
   }
 
-  async spawn(o: SpawnOptions): Promise<{ terminalId: string; cwd: string; grid: boolean; claudeVersion: string | null }> {
+  async spawn(o: SpawnOptions): Promise<{ terminalId: string; cwd: string; claudeVersion: string | null }> {
     const { shell, argv, env, devPort, cdpPort, id } = await this.buildCommand(o)
     const cols = clamp(o.cols, 20, 500) ?? DEFAULT_COLS
     const rows = clamp(o.rows, 5, 200) ?? DEFAULT_ROWS
@@ -402,10 +402,7 @@ export class TerminalManager {
 
     managed.pending = { spawn: launch, timer: setTimeout(() => launch(cols, rows), DEFERRED_LAUNCH_FALLBACK_MS) }
     this.onLanesChanged()
-    // `grid` is echoed back because the caller mounts the matching pane off it. This shell has
-    // no alacritty core, so it is always false — see the ledger: `gridterm.rs` is the one
-    // module with no Node equivalent.
-    return { terminalId: id, cwd: o.cwd, grid: false, claudeVersion: managed.claudeVersion }
+    return { terminalId: id, cwd: o.cwd, claudeVersion: managed.claudeVersion }
   }
 
   /** Deferred launch, explicit half: the pane fitted, so exec at the real grid size. */

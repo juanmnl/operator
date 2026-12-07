@@ -92,7 +92,7 @@ export function installRealBridge() {
     },
     onOrchestratorDispatch: (cb: (d: unknown) => void) => { dispatchCb = cb; return () => { dispatchCb = null } },
     onTerminalData: sub, onTerminalExit: sub,
-    onGridUpdate: sub, onWindowResize: sub, onFileDrop: sub, onPreviewPick: sub,
+    onWindowResize: sub, onFileDrop: sub, onPreviewPick: sub,
 
     getSessions: async () => MOCK_SESSIONS,
     terminalList: async () => MOCK_TERMINALS,
@@ -123,7 +123,6 @@ export function installRealBridge() {
     showMainWindow: noop, startWindowDrag: noop, toggleWindowMaximize: noop, quitApp: noop,
     growWindowWidth: noop, openExternal: noop, revealPath: async () => {}, setDockIcon: noop, terminalStart: noop,
     terminalResize: noop, terminalKill: async () => {}, shellSpawn: async () => 'sh0',
-    gridtermAttach: noop, gridtermResize: noop, gridtermScroll: noop, gridtermSetTheme: noop, gridtermDetach: noop,
     previewInspectOpen: async () => {}, previewInspectMove: noop, previewInspectClose: noop,
     // A subscription must hand back an unsubscribe; the Proxy's catch-all would hand back a Promise.
     onMenuCommand: () => noop,

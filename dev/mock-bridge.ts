@@ -6,9 +6,9 @@
 // where the harness has full control (click, type, ⌘K) and can screenshot the
 // result, making UI changes verifiable instead of merely compiled.
 //
-// It is DEV-ONLY: reached solely through dev/mock.html, never bundled into the app
-// (src/tauri-main.tsx installs the real bridge). Fixtures are deliberately shaped to
-// exercise the interesting states — several lanes in one project, a live and an
+// In the browser harness it is reached through dev/mock.html. The Electron shell also
+// installs it underneath its native methods (electron/src/renderer/bridge.ts). Fixtures
+// are deliberately shaped to exercise the interesting states — several lanes in one project, a live and an
 // ENDED lane, a queued backlog, multi-port preview.
 import type { AgentSession, Role } from '../src/shared/types'
 import { deriveProjectId } from '../src/renderer/lib/project-id'
@@ -394,17 +394,6 @@ export function installMockBridge() {
   // false" here, the reconcile has no fixture and its CALLER goes untested — which is exactly
   // how the last delivery bug survived a full suite of passing unit tests.
   const deadLane = new URLSearchParams(location.search).get('deadLane')
-  // `?grid=1` — every lane reports as spawned in GRID-renderer mode, so `DashboardView` mounts
-  // `GridTerminalPane` instead of `TerminalSurface` and its attach/resize/theme/detach lifecycle
-  // becomes reachable in the harness. The grid was unwired from 2026-06-30 until it was wired
-  // back behind an opt-in pref, and this is the fixture for the WIRING.
-  //
-  // IT DELIBERATELY EMITS NO `gridterm:update`. The snapshots come from an alacritty core in
-  // Rust; faking a stream here would paint text on screen and let a driver report "the grid
-  // renders" when nothing of the actual renderer had run. A fixture more generous than reality
-  // validates a feature that cannot work. So this proves the wiring and NOTHING about the paint,
-  // which is the user's live-session test.
-  const grid = new URLSearchParams(location.search).get('grid') === '1'
   // `?driftIds=1` — the el-encanto failure, reproduced: the ptys are alive and the saved rows are
   // correct, but their stored `terminalId` no longer matches the live pty's id. The terminalId
   // join then fails and every tab is created UNSTAMPED — alive, visible, and unroutable. Only a
@@ -497,7 +486,7 @@ export function installMockBridge() {
       return () => { termDataCbs.delete(cb) }
     },
     onTerminalExit: sub,
-    onGridUpdate: sub, onWindowResize: sub, onFileDrop: sub, onPreviewPick: sub,
+    onWindowResize: sub, onFileDrop: sub, onPreviewPick: sub,
 
     // --- reads ------------------------------------------------------------------
     getSessions: async () => (empty || tz || (solo && !soloLive) ? [] : soloLive ? SOLO_SESSIONS : MOCK_SESSIONS),
@@ -545,14 +534,11 @@ export function installMockBridge() {
       // Report the dead child the way the backend does: the row stays (the pty entry lingers),
       // only `alive` flips. Dropping the row entirely would exercise a different branch.
       const withDead = deadLane ? list.map((t) => (t.id === deadLane ? { ...t, alive: false } : t)) : list
-      // The backend reports grid-ness off the pty itself (a live alacritty core), which is what
-      // makes a re-attached tab mount the right pane after a reload.
-      const stamped = withDead.map((t) => {
+      const out = withDead.map((t) => {
         const sv = MOCK_SAVED.find((x) => x.terminalId === t.id)
         // The backend reports the DURABLE identity per live pty (transcript registry).
         return { ...t, claudeSessionId: sv?.claudeSessionId, projectId: sv?.projectId }
       })
-      const out = grid ? stamped.map((t) => ({ ...t, grid: true })) : stamped
       // Drift the pty ids away from what the saved rows remember, keeping claudeSessionId intact.
       return driftIds ? out.map((t) => ({ ...t, id: `${t.id}-drifted` })) : out
     },
@@ -754,7 +740,7 @@ export function installMockBridge() {
     // resume) actually add a session row the driver can assert on.
     terminalSpawn: async (cwd: string, opts?: unknown) => {
       calls.push({ fn: 'terminalSpawn', cwd, opts })
-      return { terminalId: `tm${spawnN++}`, cwd, grid }
+      return { terminalId: `tm${spawnN++}`, cwd }
     },
     saveSessions: noop, saveProjects: noop, setActiveSession: noop, rendererHeartbeat: noop,
     showMainWindow: noop, quitApp: noop,
@@ -800,7 +786,6 @@ export function installMockBridge() {
       ;(window as unknown as { __ackedStatus?: boolean; __ackedIds?: number[] }).__ackedStatus = true
       ;(window as unknown as { __ackedIds?: number[] }).__ackedIds = ids
     },
-    gridtermAttach: noop, gridtermResize: noop, gridtermScroll: noop, gridtermSetTheme: noop, gridtermDetach: noop,
     previewInspectOpen: async () => {}, previewInspectMove: noop, previewInspectClose: noop,
     // A subscription must hand back an unsubscribe; the Proxy's catch-all would hand back a Promise.
     onMenuCommand: () => noop,

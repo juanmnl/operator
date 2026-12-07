@@ -1,5 +1,5 @@
-// Build the Claude Code CLI argument vector from launch options. Extracted from
-// operator-bridge so it can be unit-tested without pulling in the Tauri runtime.
+// Build the Claude Code CLI argument vector from launch options. Kept pure so it can be
+// unit-tested; the Electron main process calls it (electron/src/main/ipc.ts).
 
 /** THE CLIENT HALF of the artifact plane.
  *

@@ -110,7 +110,7 @@ export function installTuningBridge() {
   const bridge: Record<string, unknown> = {
     onSessionUpdate: (cb: (s: unknown[]) => void) => { setTimeout(() => cb([]), 0); return () => {} },
     onOrchestratorDispatch: sub, onTerminalData: sub, onTerminalExit: sub,
-    onGridUpdate: sub, onWindowResize: sub, onFileDrop: sub, onPreviewPick: sub,
+    onWindowResize: sub, onFileDrop: sub, onPreviewPick: sub,
 
     getSessions: async () => [],
     terminalList: async () => [],
@@ -140,7 +140,6 @@ export function installTuningBridge() {
     showMainWindow: noop, startWindowDrag: noop, toggleWindowMaximize: noop, quitApp: noop,
     growWindowWidth: noop, openExternal: noop, revealPath: async () => {}, setDockIcon: noop, terminalStart: noop,
     terminalResize: noop, terminalKill: async () => {}, shellSpawn: async () => 'sh0',
-    gridtermAttach: noop, gridtermResize: noop, gridtermScroll: noop, gridtermSetTheme: noop, gridtermDetach: noop,
     previewInspectOpen: async () => {}, previewInspectMove: noop, previewInspectClose: noop,
     // A subscription must hand back an unsubscribe; the Proxy's catch-all would hand back a Promise.
     onMenuCommand: () => noop,

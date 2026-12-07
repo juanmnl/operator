@@ -1,23 +1,5 @@
 export type Severity = 'low' | 'medium' | 'high'
 
-// --- grid terminal (our own, non-native) wire format (see src-tauri/src/gridterm.rs) ---
-/** A cell colour: ANSI palette index 0–15 (mapped to the live theme), a "#rrggbb"
- *  truecolor/256 value, or null/undefined for the position's theme default. */
-export type GridColor = number | string | null
-/** A run of consecutive cells sharing fg(`f`)/bg(`b`)/attrs(`a`). `a` is a bitmask:
- *  1 bold, 2 dim, 4 italic, 8 underline, 16 inverse, 32 strikeout. */
-export interface GridRun { t: string; f?: GridColor; b?: GridColor; a?: number }
-export interface GridLine { y: number; runs: GridRun[] }
-export interface GridUpdate {
-  id: string
-  cols: number
-  rows: number
-  cursor: { x: number; y: number; vis: boolean }
-  lines: GridLine[]
-  /** Lines scrolled back into history (0 = at the live bottom). */
-  offset: number
-}
-
 /** Claude Code's reasoning-effort ladder, ascending. Two things about it are load-bearing:
  *
  *  1. `normal` IS NOT ON IT and never was. Operator used to write it, and `settings.json`'s
@@ -921,11 +903,6 @@ export interface ManagedTerminal {
   claudeSessionId?: string
   /** The project this pty was launched into, straight from the backend's own record. */
   projectId?: string
-  /** Spawned in GRID-renderer mode — this pty has an alacritty core in Rust (gridterm.rs), so
-   *  its pane is `GridTerminalPane` rather than `TerminalSurface`. Reported by the backend
-   *  because the core is created at spawn and never after: it is the one copy of this fact that
-   *  a renderer reload cannot lose. Opt-in, default off — see `getRendererMode`. */
-  grid?: boolean
   /** The Claude Code version this pty was spawned on, recorded by the backend at spawn. */
   claudeVersion?: string | null
   /** Exited without Operator killing it (the agent quit, or it crashed). Absent while alive. */

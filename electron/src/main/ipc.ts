@@ -116,10 +116,9 @@ export function registerIpc(d: Deps): void {
   const invoke: InvokeHandlers = {
     laneHoldsTake: async () => laneHolds.take(),
     // --- terminals ---------------------------------------------------------------------
-    // Composes the launch exactly as `operator-bridge.ts` does, except that the folder picker,
-    // the session uuid and `buildArgs` all run HERE. The renderer-only inputs — the tui pref
-    // (localStorage) and the terminal's resolved theme colours (CSS custom properties) — ride
-    // in `launchOptions`, already the opaque bag the Tauri bridge reads its own keys out of.
+    // The folder picker, the session uuid and `buildArgs` all run HERE. The renderer-only
+    // inputs — the tui pref (localStorage) and the terminal's resolved theme colours (CSS
+    // custom properties) — ride in `launchOptions` (electron/src/renderer/bridge.ts).
     terminalSpawn: async (cwd, launchOptions) => {
       let target = cwd
       if (!target) {

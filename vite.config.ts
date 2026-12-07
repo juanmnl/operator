@@ -53,7 +53,6 @@ export default defineConfig(async () => ({
   build: {
     rollupOptions: {
       input: {
-        main: "index.html",
         splashscreen: "splashscreen.html",
       },
     },
