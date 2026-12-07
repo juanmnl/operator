@@ -73,6 +73,9 @@ interface SessionToolbarProps {
   model?: string | null
   /** The lane's phase. The chips are live only at `idle` — see `tunable`. */
   phase?: string | null
+  /** Claude Code reports a dialog open in the lane: the chips are off, since the dialog takes the
+   *  typed line. */
+  dialogOpen?: boolean
   /** Persist the pick back onto the session so the chip survives a tab switch. Absent = the
    *  chips render as static badges, which is what a lane with no live pty gets. */
   onModelChange?: (model: string) => void
@@ -106,7 +109,7 @@ interface SessionToolbarProps {
   laneActionsOpen?: boolean
 }
 
-export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, terminalId, detectedDevPort, effortLevel: effortLevelProp, model: modelProp, phase, onModelChange, onEffortChange, permissionMode, lastToolName, branch, mainView, onSelectMainView, designView, panelOpen, onTogglePanel, panelToggleDisabled, sidebarCollapsed, onToggleSidebar, cliUpdate, checkoutGone, onLaneActions, laneActionsOpen }: SessionToolbarProps) {
+export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, terminalId, detectedDevPort, effortLevel: effortLevelProp, model: modelProp, phase, dialogOpen, onModelChange, onEffortChange, permissionMode, lastToolName, branch, mainView, onSelectMainView, designView, panelOpen, onTogglePanel, panelToggleDisabled, sidebarCollapsed, onToggleSidebar, cliUpdate, checkoutGone, onLaneActions, laneActionsOpen }: SessionToolbarProps) {
   const [effortLevel, setEffortLevel] = useState<string | null>(effortLevelProp ?? null)
   const [mcpServers, setMcpServers] = useState<McpServerInfo[]>([])
   const [mcpExpanded, setMcpExpanded] = useState(false)
@@ -131,13 +134,12 @@ export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, te
   // only running / compacting / waiting, so the chips were permanently disabled. `isBetweenTurns`
   // is the same predicate `canAnnounceTo` uses, shared so the two cannot drift.
   //
-  // AND A PERMISSION PROMPT IS ALREADY EXCLUDED, which is the risk `waiting` looked like it
-  // reopened. A lane awaiting approval has an assistant `tool_use` block with no `tool_result`,
-  // so `openTools` is non-empty and `derivePhase` returns `running` on its second branch — the
-  // chips are disabled throughout. The tailers CAN tell that apart from an ordinary "your turn",
-  // and they already do; a bare CR cannot reach an unanswered prompt through this control.
+  // AND A PERMISSION PROMPT IS EXCLUDED: it reads `approval` (or `running` when Claude Code did not
+  // report it, an open `tool_use`), neither of which is between turns. A dialog open on an idle
+  // lane keeps `waiting`, so `dialogOpen` turns the chips off too; the submit queue refuses the
+  // typed line either way (`blocked`).
   const live = !!terminalId && !!onEffortChange
-  const tunable = live && isBetweenTurns(phase)
+  const tunable = live && isBetweenTurns(phase) && !dialogOpen
   const waitTitle = 'Wait for the lane to finish its turn'
 
   useEffect(() => {

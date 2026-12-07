@@ -65,6 +65,9 @@ export interface LaneSnapshot {
    *  them. Read only for a released lane, the one kind closed while live and between turns. */
   backgroundTasks?: number
   activeSubagents?: number
+  /** Claude Code reports a dialog open in it (`AgentSession.dialogOpen`). Ending it would close the
+   *  dialog under the person. */
+  dialogOpen?: boolean
 }
 
 export interface LaneClosePolicy {
@@ -78,7 +81,8 @@ export type LaneCloseDecision =
   | { close: false; why: string }
   | { close: true; reason: LaneCloseReason; why: string }
 
-const BUSY = new Set(['running', 'compacting'])
+/** `approval` is a permission prompt open mid-turn: closing it kills the turn and the prompt. */
+const BUSY = new Set(['running', 'compacting', 'approval'])
 
 /** Milliseconds since `iso`, or `undefined` if there is no usable timestamp. */
 function ageOf(iso: string | undefined, nowMs: number): number | undefined {
@@ -119,12 +123,17 @@ export function laneCloseDecision(lane: LaneSnapshot, nowMs: number, policy: Lan
   if (!lane.phase) return { close: false, why: 'no tracked session yet' }
   if (BUSY.has(lane.phase)) return { close: false, why: `still ${lane.phase}` }
   if (lane.phase === 'asking') return { close: false, why: 'asking you a question' }
+  // A PHASE THIS LIST DOES NOT KNOW IS NOT CLOSABLE. Only the two between-turn phases fall through to
+  // the report and quiet checks below; anything added to SessionPhase later is kept until it is
+  // given a rule here.
+  if (lane.phase !== 'waiting' && lane.phase !== 'idle') return { close: false, why: `it is ${lane.phase}` }
+  if (lane.dialogOpen) return { close: false, why: 'a dialog is open in it' }
   // A RELEASED LANE CLOSES FROM `waiting`. The tailer reports a finished turn as `waiting` and never
   // as `idle`, so this guard holds every live lane, and a live lane normally leaves through idle
   // suspension first and closes here once suspended. Idle suspension refuses a released lane, which
   // left it with no automatic close at all: one stayed up for eight days (measured 2026-12-04). It
-  // has said its worktree is finished, and a permission prompt reads `running`, not `waiting`, so
-  // closing it between turns interrupts nothing. What its CLI still runs is checked instead.
+  // has said its worktree is finished, and a permission prompt reads `approval` (or `running` when
+  // Claude Code did not report it), not `waiting`, so closing it between turns interrupts nothing. What its CLI still runs is checked instead.
   if (lane.phase === 'waiting' && !lane.released) return { close: false, why: 'waiting on you' }
   if (lane.released) {
     if ((lane.backgroundTasks ?? 0) > 0) return { close: false, why: 'it has background tasks running' }

@@ -55,7 +55,7 @@ import { TerminalSurface } from '../components/terminal/TerminalSurface'
 import { getTerminal } from '../lib/terminal-registry'
 import { ShellSheet } from '../components/terminal/ShellSheet'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
-import { announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
+import { announcement, announceSkip, canAnnounceTo, holdsTyping, isMidTurnForDelivery, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
 import { SessionToolbar } from '../components/session/SessionToolbar'
 import { FooterReading } from '../components/session/FooterReading'
 import { usePlanLimits } from '../lib/plan-limits'
@@ -701,8 +701,13 @@ export function DashboardView() {
         // …and whether it is mid-turn, which is what tells the queue that silence is not yet a
         // verdict. A lane whose pty is gone is never "busy": that submission has nothing left to
         // wait for and must be reported.
-        // `asking` is mid-turn too (it read `running` before it had a name), so the queue keeps waiting.
-        submitQueue.busy(s.terminalId, s.status !== 'ended' && (s.phase === 'running' || s.phase === 'asking'))
+        // `asking` and `approval` are mid-turn too (both read `running` before they had a name), so the
+        // queue keeps waiting. Anything not between turns counts: an unknown phase is busy, not idle.
+        submitQueue.busy(s.terminalId, isMidTurnForDelivery(s))
+        // A PROMPT OR DIALOG IN THE LANE: nothing Operator sends may reach it until it closes, since
+        // a Return would answer it (lib/comms `holdsTyping`). This is the gate every delivery path
+        // passes through: dispatches, replies, announcements, alerts, queued tasks, held keys.
+        submitQueue.blocked(s.terminalId, holdsTyping(s))
         const waiting = submitQueue.pending(s.terminalId)
         if (!waiting) continue
         // Turns AND queued prompts: a message typed into a working lane is accepted into its
@@ -1327,7 +1332,9 @@ export function DashboardView() {
         suspended: !!t.idleSuspendedAt,
         lastActivityAt: session?.lastActivityAt,
         phase: session && session.status !== 'ended' ? session.phase : undefined,
+        // A dialog open in it: ending the lane would close the dialog under the person.
         settling: typedWithin(t.id, RETIRE_TYPING_QUIET_MS, now)
+          || !!session?.dialogOpen
           || owesSubmission(submitQueue, t.id)
           || (!Number.isNaN(activeAt) && now - activeAt < RETIRE_ACTIVITY_QUIET_MS),
       }
@@ -4547,6 +4554,7 @@ export function DashboardView() {
       backgroundTasks: session?.backgroundTasks,
       activeSubagents: session?.activeSubagents,
       usageLimitAt: session?.usageLimitAt,
+      dialogOpen: session?.dialogOpen,
       released: !!tab.releasedWorktree || isReleased(tab, pendingReleasesRef.current),
       resumable: !!claudeIdOf(tab.id),
       // Read below for the lanes that pass every earlier rule; once a turn is seen it stays seen.
@@ -4836,6 +4844,7 @@ export function DashboardView() {
           roleId: tab.roleId,
           projectId: tab.projectId,
           phase: session?.status === 'ended' ? undefined : session?.phase,
+          dialogOpen: session?.status === 'ended' ? undefined : session?.dialogOpen,
           ended: tab.ended || session?.status === 'ended',
           lastActivityAt: session?.lastActivityAt,
           reportedDoneAt: doneReportsRef.current[tab.id],
@@ -7367,6 +7376,7 @@ export function DashboardView() {
               effortLevel={(activeSession.effort as EffortLevel | undefined) ?? tab?.effortLevel}
               model={tab?.model ?? activeSession.model}
               phase={activeSession.phase}
+              dialogOpen={activeSession.dialogOpen}
               onModelChange={(m) => patchActiveTerminal({ model: m })}
               onEffortChange={(e) => patchActiveTerminal({ effortLevel: e })}
               permissionMode={tab?.permissionMode || activeSession.permissionMode}

@@ -182,6 +182,10 @@ export const BUSY_RECHECK_MS = 1000
  *  follows it anyway. */
 export const DRAFT_POLL_MS = 250
 
+/** How often a write held on a lane's prompt or dialog (`blocked`) re-asks whether it closed. The
+ *  flag changes on a session update, which the tailer sends at most once a second. */
+export const DIALOG_POLL_MS = 250
+
 /** How long to wait before the watchdog CR for a message of this length. */
 export function nudgeDelayFor(text: string, floorMs: number = SUBMIT_NUDGE_MS): number {
   return Math.min(SUBMIT_NUDGE_MAX_MS, floorMs + Math.round((text.length / 1000) * SUBMIT_NUDGE_PER_1K_MS))
@@ -356,6 +360,18 @@ export interface SubmitQueue {
    *  Reporting is therefore deferred while this is true — and only while it is true. A lane that
    *  goes idle with no turn and nothing queued still gets named; see the verdict window. */
   busy(id: string, busy: boolean): void
+  /** Whether the lane shows something that takes the keys: a permission prompt (`approval`), a
+   *  dialog, or a phase this app does not know (lib/comms `holdsTyping`). Told by the same watcher.
+   *
+   *  NOTHING IS WRITTEN WHILE IT IS TRUE, unlike `busy`. A running lane takes a pasted message
+   *  into its queue; a permission prompt takes the paste's Return as its answer, and its
+   *  highlighted option is "Yes". `submit`, `attachImages`, `draft` and `clearComposer` wait for it
+   *  to clear, in order, with no timeout; `submitTyped` refuses; the rescue CR waits too. Operator
+   *  never answers the prompt: the person does, in the pane. */
+  blocked(id: string, blocked: boolean): void
+  /** How many submissions are waiting because the lane is `blocked`: `unwritten` while the chain is
+   *  held on it, else 0. */
+  heldForDialog(id: string): number
   pending(id: string): { text: string; at: number } | undefined
   /** How many `submit`s for `id` are queued and not written yet, held or not.
    *
@@ -401,6 +417,18 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   const watched = new Set<string>()
   // Terminals currently mid-turn — see `busy`. Read only by the verdict window.
   const working = new Set<string>()
+  // Terminals showing a prompt or dialog that takes the keys — see `blocked`.
+  const dialogs = new Set<string>()
+  // Terminals whose chain is waiting on `dialogs` right now — see `heldForDialog`.
+  const dialogHeld = new Set<string>()
+  /** Wait, in the chain, until `id` no longer shows a prompt or dialog. */
+  const untilTypeable = async (id: string) => {
+    if (!dialogs.has(id)) return
+    dialogHeld.add(id)
+    try { while (dialogs.has(id)) await sleep(DIALOG_POLL_MS) } finally { dialogHeld.delete(id) }
+    // The person's answer is the last thing that touched the pane, so the gap runs from it.
+    lastAt.set(id, now())
+  }
   // Detached confirmation windows still in flight — see `idle`.
   const watches = new Set<Promise<void>>()
   // Terminals whose submissions go elsewhere — see `divert`.
@@ -441,6 +469,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
     attachImages(id, paths) {
       const prev = chains.get(id) ?? Promise.resolve()
       const next = prev.then(async () => {
+        await untilTypeable(id)
         // Stripped for the same reason as `submitSequence`: a path is text from outside the app.
         if (paths.length) deps.write(id, `\x1b[200~${stripControlChars(paths.join(' '))}\x1b[201~`)
       })
@@ -457,6 +486,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       // person's text in it, it deletes up to `lines` lines of theirs (2026-10-24 report, retry
       // variant). Checked when its turn in the chain comes, which is when the composer is read.
       const next = prev.then(async () => {
+        await untilTypeable(id)
         if (hasDraft(id)) return
         deps.write(id, clearComposerSequence(lines))
       })
@@ -467,6 +497,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       const prev = chains.get(id) ?? Promise.resolve()
       const next = prev.then(async () => {
         if (!text) return
+        await untilTypeable(id)
         deps.write(id, `\x1b[200~${stripControlChars(text)}\x1b[201~`)
         onWrite?.()
       })
@@ -485,7 +516,8 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           const since = now() - last
           if (since < gapMs) await sleep(gapMs - since)
         }
-        if (hasDraft(id)) return false
+        // A slash command typed into a prompt is an answer to it: refused, like over a draft.
+        if (hasDraft(id) || dialogs.has(id)) return false
         deps.write(id, typedSequence(text))
         lastAt.set(id, now())
         return true
@@ -528,6 +560,9 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       // late message is recoverable where a corrupted one is not. `deliverNow` is the way out.
       // Not while diverted: that message goes to a wake, not into this composer.
       const draftHolds = () => !diverted.has(id) && seq > (forced.get(id) ?? 0) && hasDraft(id)
+      // HELD ON A PROMPT OR DIALOG (`blocked`). Not released by `deliverNow`: that forces past the
+      // person's draft, and nothing may force past a prompt.
+      const dialogHolds = () => !diverted.has(id) && dialogs.has(id)
       const prev = chains.get(id) ?? Promise.resolve()
       const next = prev
         .then(async () => {
@@ -545,12 +580,14 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
               // Their Enter is the last thing that touched the composer, so the gap runs from it.
               lastAt.set(id, now())
             }
+            if (dialogHolds()) await untilTypeable(id)
             const last = lastAt.get(id)
             if (last !== undefined) {
               const since = now() - last
               if (since < gapMs) await sleep(gapMs - since)
             }
-            if (!draftHolds()) break
+            // Asked again after the gap: a prompt can open during it.
+            if (!draftHolds() && !dialogHolds()) break
           }
           // Everything below is timed from the write, never from the enqueue: a message that
           // waited ten minutes on a draft gets the same confirmation window as one sent at once.
@@ -593,6 +630,13 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           while (!confirmed() && !cancelled() && now() < deadline) {
             await sleep(Math.min(CONFIRM_POLL_MS, deadline - now()))
           }
+          // NO RESCUE CR INTO A PROMPT. A permission prompt can open after the paste went in; a bare
+          // Return then approves it. Wait for it to close, then decide as below.
+          while (dialogs.has(id) && !confirmed() && !cancelled()) {
+            dialogHeld.add(id)
+            await sleep(DIALOG_POLL_MS)
+          }
+          dialogHeld.delete(id)
           // DETACHED, deliberately. Waiting for the verdict inside the chain would make every
           // submission hold its terminal for the whole confirmation window, so a burst of
           // dispatches to one lane — the exact thing the coordinator's charter encourages —
@@ -686,6 +730,13 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
     busy(id, busy) {
       if (busy) working.add(id)
       else working.delete(id)
+    },
+    blocked(id, blocked) {
+      if (blocked) dialogs.add(id)
+      else dialogs.delete(id)
+    },
+    heldForDialog(id) {
+      return dialogHeld.has(id) ? unwrittenCount.get(id) ?? 0 : 0
     },
     pending(id) {
       return awaiting.get(id)
