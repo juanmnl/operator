@@ -250,13 +250,15 @@ export function canAnnounceTo(session: Pick<AgentSession, 'status' | 'phase' | '
 }
 
 /** The phases in which a lane's pty takes a typed message as a message: between turns it starts a
- *  turn, mid-turn Claude Code queues it. Every other phase (`approval`, and any phase added later
- *  that is not listed here) holds Operator's writes. Fail-closed on purpose: a phase this list does
- *  not know may be a prompt, and a Return typed into a prompt answers it.
+ *  turn, mid-turn Claude Code queues it. Every other phase (`approval`, `asking`, and any phase
+ *  added later that is not listed here) holds Operator's writes. Fail-closed on purpose: a phase
+ *  this list does not know may be a prompt, and a Return typed into a prompt answers it.
  *
- *  `asking` is listed because it was typed into before this list existed. Its question dialog
- *  takes keys the same way; see dev/results/approval-state-2026-12-07.md, "Left out". */
-const TYPEABLE_PHASES: ReadonlySet<string> = new Set(['idle', 'waiting', 'running', 'compacting', 'asking'])
+ *  `asking` is held (review M4): probed on 2.1.339, a paste plus Return into an AskUserQuestion
+ *  dialog was submitted as the person's answer, and into an MCP form it pressed Decline or filled
+ *  the field (dev/results/typing-hold-probes-2026-12-07.md, section 2). The coordinator still gets
+ *  the stall line, so a held message costs only the wait. */
+const TYPEABLE_PHASES: ReadonlySet<string> = new Set(['idle', 'waiting', 'running', 'compacting'])
 
 /** Must every write Operator makes to this lane wait (lib/submit-queue `blocked`)? True while it
  *  shows a permission prompt (`approval`), a dialog (`dialogOpen`), or a phase not in

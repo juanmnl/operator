@@ -40,7 +40,8 @@ type GateSession = Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'>
 const APPROVAL: GateSession = { status: 'active', phase: 'approval' }
 const DIALOG: GateSession = { status: 'active', phase: 'waiting', dialogOpen: true }
 const UNKNOWN = { status: 'active', phase: 'some-future-phase' } as unknown as GateSession
-const HELD: Array<[string, GateSession]> = [['approval', APPROVAL], ['dialog open', DIALOG]]
+const ASKING: GateSession = { status: 'active', phase: 'asking' }
+const HELD: Array<[string, GateSession]> = [['approval', APPROVAL], ['dialog open', DIALOG], ['asking', ASKING]]
 
 /** Virtual time whose sleeps yield to the event loop, so a test can change state while the queue
  *  waits. */
@@ -71,9 +72,13 @@ describe('the hold predicate', () => {
   })
 
   it('does not hold the phases that took typed messages before', () => {
-    for (const phase of ['idle', 'waiting', 'running', 'compacting', 'asking'] as const) {
+    for (const phase of ['idle', 'waiting', 'running', 'compacting'] as const) {
       expect(holdsTyping({ status: 'active', phase })).toBe(false)
     }
+  })
+
+  it('holds `asking`: a paste plus Return into a question dialog is taken as the answer (review M4)', () => {
+    expect(holdsTyping({ status: 'active', phase: 'asking' })).toBe(true)
   })
 
   it('does not hold an ended lane: nothing is typed into it anyway', () => {
@@ -239,7 +244,7 @@ describe.each(HELD)('announcements — %s', (_name, held) => {
   it('the announce pass skips the coordinator and says why', () => {
     const skip = announceSkip({ id: 't1', roleId: 'operator' }, [{ terminalId: 't1', ...held }], new Set())
     expect(skip).not.toBeNull()
-    expect(skip).toMatch(held.dialogOpen ? /dialog open/ : /approval/)
+    expect(skip).toMatch(held.dialogOpen ? /dialog open/ : new RegExp(held.phase))
   })
 })
 
