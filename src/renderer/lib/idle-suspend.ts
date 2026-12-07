@@ -66,6 +66,8 @@ export interface SuspendCandidate {
   conversation?: boolean
   /** A restart, retire, close or resume of this lane is in flight. */
   inFlight?: boolean
+  /** The tracked session's `usageLimitAt`: it stopped at a usage limit and nothing has followed. */
+  usageLimitAt?: string
 }
 
 export type SuspendDecision =
@@ -93,6 +95,20 @@ export function quietFor(c: Pick<SuspendCandidate, 'lastActivityAt' | 'lastKeyst
 }
 
 const BETWEEN_TURNS = new Set(['idle', 'waiting'])
+
+/** The longest wait Claude Code starts by itself at a usage limit: it starts none for a reset more
+ *  than 24 hours away. */
+export const USAGE_LIMIT_WAIT_MS = 24 * 60 * 60_000
+
+/** Is the lane waiting for a usage limit to reset? From 2.1.234 Claude Code waits at a claude.ai
+ *  usage limit and continues the task by itself at the reset, and ending the process cancels the
+ *  wait: a `--resume` does not start it again. The lane reads `waiting` the whole time, so only
+ *  the limit record says so. The reset time in the record (`quotaLimits`) is not used: no real
+ *  record has been seen yet, so this takes the longest wait instead. */
+export function waitingForUsageLimit(usageLimitAt: string | undefined, nowMs: number): boolean {
+  const age = ageOf(usageLimitAt, nowMs)
+  return age !== undefined && age < USAGE_LIMIT_WAIT_MS
+}
 
 /** How long a lane must have been quiet: milliseconds from the Tuning setting (`0` or less is Off),
  *  or `'now'` under memory pressure (lib/memory-pressure), which drops only the quiet-time rule. A
@@ -125,6 +141,11 @@ export function suspendDecision(c: SuspendCandidate, nowMs: number, idleMs: Idle
   if ((c.heldDeliveries ?? 0) > 0) return { suspend: false, why: 'a dispatch or reply to it is queued or held' }
   if ((c.backgroundTasks ?? 0) > 0) return { suspend: false, why: 'it has background tasks running' }
   if ((c.activeSubagents ?? 0) > 0) return { suspend: false, why: 'it has subagents running' }
+  // Timed passes only: memory pressure and "Suspend idle lanes" (`'now'`) still end it, since
+  // memory comes first.
+  if (idleMs !== 'now' && waitingForUsageLimit(c.usageLimitAt, nowMs)) {
+    return { suspend: false, why: 'it is waiting for a usage limit to reset' }
+  }
   const quiet = quietFor(c, nowMs)
   // Kept under `'now'` too: a lane with no transcript timestamp is one nothing is known about.
   if (quiet === undefined) return { suspend: false, why: 'no activity timestamp' }

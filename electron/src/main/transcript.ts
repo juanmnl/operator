@@ -348,6 +348,12 @@ export class Track {
    *  a setting turns the query off). Seen once on disk (2.1.272, a command moved to the background
    *  at its timeout). Cleared by the bash output record and by any other text record. */
   bashUnqueried = false
+  /** Timestamp of a main-thread usage-limit record that nothing has followed yet: an assistant record
+   *  with `isApiErrorMessage: true` and `error: "rate_limit"`. From 2.1.234 Claude Code waits at a
+   *  claude.ai usage limit and continues by itself at the reset, and ending the process cancels the
+   *  wait (lib/idle-suspend). Cleared by the next main-thread assistant record that is not such an
+   *  error, and by the next prompt. ISO; empty when none. */
+  usageLimitAt = ''
   /** Effort as the transcript reports it, latest wins — present on every assistant record. */
   effort: string | null = null
   /** Latest main-thread prompt size — see where it is assigned. Distinct from `usage`, which is
@@ -423,6 +429,7 @@ export class Track {
     this.compactingSinceMs = 0
     this.turnEnded = false
     this.bashUnqueried = false
+    this.usageLimitAt = ''
     this.contextTokens = 0
     this.compactions = 0
     this.effort = null
@@ -724,6 +731,9 @@ export class Track {
       this.lastWasUserPrompt = true
       this.lastStopReason = null
       this.turnEnded = false
+      // A prompt during the wait is sent in its place; if it hits the limit too, a new error record
+      // sets the flag again.
+      if (this.usageLimitAt) { this.usageLimitAt = ''; this.dirty = true }
     }
     // A REAL prompt ends the compaction. The re-prime does not — see `endCompaction`.
     if (v.isSidechain !== true) this.endCompaction(v)
@@ -837,6 +847,13 @@ export class Track {
     if (v.isSidechain !== true) {
       this.endCompaction(v)
       this.turnEnded = false
+      // A USAGE LIMIT. Claude Code writes it as a synthetic assistant record (model `<synthetic>`)
+      // with `isApiErrorMessage: true` and `error: "rate_limit"` (2.1.337 binary, `Pi`/`Orr`). No
+      // such record has been seen on this machine, so the shape comes from the binary alone. Any
+      // other assistant record means the model answered, so the wait is over. A record without a
+      // timestamp sets nothing.
+      const limitAt = v.isApiErrorMessage === true && v.error === 'rate_limit' ? ts : ''
+      if (this.usageLimitAt !== limitAt) { this.usageLimitAt = limitAt; this.dirty = true }
       // EFFORT AS THE TRANSCRIPT REPORTS IT — a top-level sibling of `timestamp`, not something
       // inside `message`. Measured across 300 real transcripts: present on 68,972 of 69,022
       // assistant records. The value actually running, so it catches a mid-session `/effort` the
@@ -1021,6 +1038,7 @@ export class Track {
       // The newest open question's first line, for the macOS notification and the coordinator's
       // stall line (renderer lib/needs-you, lib/lane-alerts). Absent when none is open.
       question: [...this.openQuestions.values()].pop() || undefined,
+      usageLimitAt: this.usageLimitAt || undefined,
     }
   }
 }
