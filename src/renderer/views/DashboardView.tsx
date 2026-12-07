@@ -6730,8 +6730,9 @@ export function DashboardView() {
     const at = railMenu ? { top: railMenu.top, left: railMenu.left } : null
     return [
       // What the 264 title row's `+` does: the agents menu when lanes are idle, the roster when none
-      // are. The agents menu opens where this one was.
-      ...(railCollapsed && at ? [{
+      // are. The agents menu opens where this one was. Not while the project is closing, as the
+      // `+` is not.
+      ...(railCollapsed && at && !closingProjects.has(project.id) ? [{
         id: 'add-agent',
         label: 'Add an agent…',
         onClick: () => {
@@ -6774,7 +6775,7 @@ export function DashboardView() {
         separator: true,
       },
     ]
-  }, [railMenuProject, railMenu, railCollapsed, handleAddLane, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, restartCandidateOf, handleRestartLane])
+  }, [railMenuProject, railMenu, railCollapsed, closingProjects, handleAddLane, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, restartCandidateOf, handleRestartLane])
 
   /** ONE LANE'S ACTIONS (lifecycle audit B1 and task 9). One list for the toolbar's ⋯ and the rail's
    *  right-click. Close arms when the lane has anything to lose (running or suspended); ⌘W is

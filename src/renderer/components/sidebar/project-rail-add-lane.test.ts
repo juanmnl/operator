@@ -43,10 +43,10 @@ const sessions = [
 
 const added: Array<{ kind: 'menu' | 'roster'; projectId: string }> = []
 
-const render = async (activeProjectId: string | null, collapsed: boolean) => {
+const render = async (activeProjectId: string | null, collapsed: boolean, closingIds?: Set<string>) => {
   await act(async () => {
     root.render(h(ProjectRail, {
-      collapsed, animate: false,
+      collapsed, animate: false, closingIds,
       projects,
       activities: Object.fromEntries(projects.map((p) => [p.id, projectActivity(sessions.filter((s) => s.projectId === p.id), p.roster?.length ?? 0)])),
       activeProjectId,
@@ -126,6 +126,13 @@ describe('the rail add-agent control', () => {
       expect(railShape()).toEqual(before)
     })
   }
+
+  it('is not offered on a project that is closing (Review L2)', async () => {
+    // Pressed during the teardown, it launched a lane into a project whose lanes were being ended.
+    await render('alpha', false, new Set(['beta']))
+    expect(host.querySelector('[data-rail-add-lane="beta"]')).toBeNull()
+    expect(host.querySelector('[data-rail-add-lane="alpha"]')).not.toBeNull()
+  })
 
   it('opens the menu of its own project when lanes are idle, and the roster when none are', async () => {
     await render('alpha', false)

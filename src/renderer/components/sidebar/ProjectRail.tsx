@@ -524,11 +524,12 @@ export function ProjectRail({
                 closing={closingIds?.has(p.id)}
                 idleLanes={idleLanes.length}
                 // The menu when there are lanes to start; straight to the roster when there are
-                // none, because a menu holding a single item is a dialog box for nothing.
-                onAdd={(onAddLane || onAgentMenu) && ((anchor) => {
+                // none, because a menu holding a single item is a dialog box for nothing. Not on a
+                // project that is closing: a lane started now would land in the teardown.
+                onAdd={!closingIds?.has(p.id) && (onAddLane || onAgentMenu) ? ((anchor) => {
                   if (idleLanes.length && onAgentMenu) onAgentMenu(p.id, anchor)
                   else onAddLane?.(p.id)
-                })}
+                }) : undefined}
               />
 
               {/* HOME, iff nothing is live here. It is a place, not an agent — so it never

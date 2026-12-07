@@ -39,3 +39,9 @@ describe('M3: at 70 the project ⋯ menu carries "Add an agent…" first', () =>
     expect(bodyOf('railCollapsed')).toContain("contentMode === 'gallery' || sidebarCollapsed")
   })
 })
+
+describe('L2: nothing offers to add an agent to a project that is closing', () => {
+  it('the ⋯ menu leaves the entry out while the project is closing', () => {
+    expect(bodyOf('railMenuItems')).toMatch(/railCollapsed && at && !closingProjects\.has\(project\.id\) \? \[\{\s*id: 'add-agent'/)
+  })
+})
