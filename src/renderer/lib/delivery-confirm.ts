@@ -41,8 +41,15 @@ export const TURN_TEXT_CAP = 4000
 export function normalizeTurn(s: string): string {
   // Control characters too: `submitSequence` strips them before the write, so the turn that comes
   // back never has them and the text we compare against must not either.
-  return stripControlChars(s).replace(/\s+/g, ' ').trim()
+  return stripControlChars(s).replace(PASTED_CONTENT_TAG, '').replace(/\s+/g, ' ').trim()
 }
+
+/** The wrapper Claude Code records a long paste in: `<pasted_content id="f3d0">…</pasted_content
+ *  id="f3d0">`, seen on 2.1.339 for a 2,900-character paste and a 900-character single line, in both
+ *  `user` and `queue-operation` records (dev/results/typing-hold-probes-2026-12-07.md, section 1).
+ *  Unstripped, every long delivery read as lost. Each tag is removed on its own: a turn the tailer
+ *  truncated keeps the opening tag and loses the closing one. */
+const PASTED_CONTENT_TAG = /<\/?pasted_content id="[^"]*">/g
 
 export type DeliveryMatch =
   /** A turn carries what we sent (allowing for the tailer's truncation). */
