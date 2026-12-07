@@ -1,6 +1,7 @@
 import type { ArtifactReport, ProjectTask } from '../../shared/types'
 import { headline } from './comms'
 import { COORDINATOR_ROLE_IDS } from './dispatch'
+import { approvalObject } from './needs-you'
 
 // TELL THE COORDINATOR WHEN A LANE IT DISPATCHED TO IS STUCK OR GONE. Pure: DashboardView keeps the
 // book and the queue, and the announce pass writes the lines with the same gates as a report
@@ -156,7 +157,7 @@ export function alertLine(kind: LaneAlertKind, lane: Pick<AlertLane, 'laneName' 
     return `[Operator] ${lane.laneName} is waiting on a question only the user can answer${q ? `: ${q}` : '.'}`
   }
   if (kind === 'approval') {
-    const tool = headline(lane.approvalTool ?? '', 60)
+    const tool = headline(approvalObject(lane.approvalTool) ?? '', 60)
     return `[Operator] ${lane.laneName} is waiting for the user to approve ${tool || 'a permission request'}.`
   }
   return `[Operator] ${lane.laneName} ended without reporting; its task is ${state} (task ${task!.id}: ${headline(task!.text, 80)})`

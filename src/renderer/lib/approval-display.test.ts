@@ -84,6 +84,12 @@ describe('needs you — notification and ⌘J', () => {
     expect(r.notices[0].body).toBe('Waiting for you to approve Bash')
   })
 
+  it('names an ExitPlanMode prompt as the lane\'s plan', () => {
+    const book = notifyStep(emptyNotifyBook(), [lane('a', 'running')], 0, false, true).book
+    const r = notifyStep(book, [lane('a', 'approval', { approvalTool: 'ExitPlanMode' })], 1, false, true)
+    expect(r.notices[0].body).toBe('Waiting for you to approve its plan')
+  })
+
   it('a lane already at a prompt when first seen is not news', () => {
     expect(notifyStep(emptyNotifyBook(), [lane('a', 'approval')], 0, false, true).notices).toEqual([])
   })
@@ -113,6 +119,8 @@ describe('coordinator stall line', () => {
   it('names the tool when known', () => {
     expect(alertLine('approval', al('approval', { approvalTool: 'Bash' }))).toBe('[Operator] Code is waiting for the user to approve Bash.')
     expect(alertLine('approval', al('approval'))).toBe('[Operator] Code is waiting for the user to approve a permission request.')
+    // ExitPlanMode's prompt is the lane's plan (2026-12-07 probes, section 4).
+    expect(alertLine('approval', al('approval', { approvalTool: 'ExitPlanMode' }))).toBe('[Operator] Code is waiting for the user to approve its plan.')
   })
 
   it('is due after two minutes, once', () => {

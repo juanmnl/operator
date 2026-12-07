@@ -147,13 +147,22 @@ function fresh(kind: NeedsYouKind, prev: string | undefined): boolean {
 export const dueAt = (s: Pick<Stall, 'kind' | 'since'>): number =>
   s.kind === 'coordinator' ? s.since + COORDINATOR_SETTLE_MS : s.since
 
+/** What a permission prompt asks the person to approve, as the coordinator line and the
+ *  notification name it. ExitPlanMode's prompt is the lane's plan, and "approve ExitPlanMode" says
+ *  nothing to a person (dev/results/typing-hold-probes-2026-12-07.md, section 4). Undefined when the
+ *  tool is not known. */
+export function approvalObject(tool: string | undefined): string | undefined {
+  if (!tool) return undefined
+  return tool === 'ExitPlanMode' ? 'its plan' : tool
+}
+
 /** What a notification says: project and lane in the title, and only the question's first line in
  *  the body. No file contents, no transcript text. */
 export function noticeFor(lane: NeedsYouLane, kind: NeedsYouKind): Notice {
   const title = `${lane.projectName} · ${lane.laneName}`
   const q = (lane.question ?? '').split('\n')[0].trim()
   const body = kind === 'asking' ? (q ? clip(q, 160) : 'Has a question for you')
-    : kind === 'approval' ? (lane.approvalTool ? clip(`Waiting for you to approve ${lane.approvalTool}`, 160) : 'Waiting for your approval')
+    : kind === 'approval' ? (lane.approvalTool ? clip(`Waiting for you to approve ${approvalObject(lane.approvalTool)}`, 160) : 'Waiting for your approval')
     : 'Finished its turn and is waiting on you'
   return { terminalId: lane.terminalId, laneKey: lane.laneKey, title: clip(title, 120), body }
 }
