@@ -95,6 +95,8 @@ export interface DispatchRow {
   chip: OutcomeChip
   /** The brake's OWN sentence, persisted at block time. Shown as the `ⓘ` line. */
   note?: string
+  /** Set on an agent↔agent reply delivery. Such a row is never retried or routed as a dispatch. */
+  replyId?: string
 }
 
 /** One row in the merged timeline. `kind` selects which half of the union is populated. */
@@ -177,6 +179,7 @@ export function projectComms(args: {
       outcome: d.outcome,
       chip: chipForOutcome(d.outcome),
       note: d.note,
+      ...(d.replyId ? { replyId: d.replyId } : {}),
     })),
   ]
   return rows.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))

@@ -16,6 +16,7 @@ import { useHoverCard, closeHoverCards } from '../../lib/use-hover-card'
 import { sessionLabel } from '../../lib/session-label'
 import { IDLE, installBusy, installTitle, type InstallState } from '../../lib/update-install'
 import { currentTaskOf } from '../../lib/session-task'
+import { waitingCounts } from '../../lib/dispatch-outcome'
 import { tildePath } from '../../lib/format'
 import { resolveLaneInitials } from '../../lib/lane-initial'
 import { FOOT_BOX, FOOT_GAP, footCellStyle, footLabelStyle } from './foot-cell'
@@ -522,6 +523,7 @@ export function ProjectRail({
                 menuOpen={menuProjectId === p.id}
                 onRestore={onRestoreProject && (() => onRestoreProject(p.id))}
                 closing={closingIds?.has(p.id)}
+                stopped={waitingCounts(p.dispatches).total}
                 idleLanes={idleLanes.length}
                 // The menu when there are lanes to start; straight to the roster when there are
                 // none, because a menu holding a single item is a dialog box for nothing. Not on a
@@ -645,7 +647,7 @@ export function ProjectRail({
  *  Measured at 60, every single-token name in the real store fit and only the hyphenated compounds
  *  ellipsised, with the hover card carrying those whole. The strip is 70 now, so that bound only
  *  loosens — `EL-ENCANTO` fits where it used to clip — and nothing here had to change for it. */
-function GroupHeader({ project, activity, open, collapsed, draggable, dragging, onDragStart, onDragEnd, onOpen, onMenu, menuOpen, onRestore, closing, idleLanes, onAdd }: {
+function GroupHeader({ project, activity, open, collapsed, draggable, dragging, onDragStart, onDragEnd, onOpen, onMenu, menuOpen, onRestore, closing, stopped = 0, idleLanes, onAdd }: {
   project: Project
   activity: ProjectActivity
   open: boolean
@@ -660,6 +662,9 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
   onRestore?: () => void
   /** Teardown in flight — mirrors the gallery card's chip. See the render below. */
   closing?: boolean
+  /** Dispatches stopped until you act: held, sent and never started, or naming no lane
+   *  (`waitingCounts`). Drawn as one mark; they are acted on in the Comms log on Team. */
+  stopped?: number
   /** Roster lanes not running here — decides what the `+` says and opens. */
   idleLanes: number
   onAdd?: (anchor: { top: number; left: number }) => void
@@ -667,6 +672,7 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
   const [hover, setHover] = useState(false)
   const hoverCard = useHoverCard(`rail:${project.id}`)
   const label = projectActivityLabel(activity)
+  const stoppedText = stopped > 0 ? `${stopped} dispatch${stopped === 1 ? '' : 'es'} waiting on you` : null
   const accent = projectAccent(project.id)
   const ink = laneTextColor(accent)
   return (
@@ -717,9 +723,9 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
             const r = e.currentTarget.getBoundingClientRect()
             onMenu({ top: r.top, left: r.right + 8 })
           })}
-          aria-label={`${project.name}${label ? ` — ${label.text}` : ''}`}
+          aria-label={`${project.name}${label ? ` — ${label.text}` : ''}${stoppedText ? ` — ${stoppedText}` : ''}`}
           aria-current={open || undefined}
-          title={`${project.name}${label ? ` — ${label.text}` : ''}`}
+          title={`${project.name}${label ? ` — ${label.text}` : ''}${stoppedText ? ` — ${stoppedText}` : ''}`}
           style={{
             flex: 1, minWidth: 0, height: 24, boxSizing: 'border-box',
             // ZERO HORIZONTAL PADDING WHEN COLLAPSED. 4px each side takes the usable width to 44
@@ -789,6 +795,24 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
               fontFamily: 'var(--font-mono)', fontSize: collapsed ? 10 : 11, lineHeight: 1,
             }}
           >⋯</button>
+        )}
+        {/* A DISPATCH WAITING ON YOU in this project: held for approval, sent and never started, or
+            naming no lane. Nothing else on the rail says so, and the work behind it waits until
+            you act in the Comms log on Team. ONE mark, a dot in the warning token the log inks
+            those rows with; the count is in the title and the hover card. In flow at 264; at 70
+            it is pinned to the row's corner so the centred name does not move. */}
+        {stopped > 0 && !closing && (
+          <span
+            data-rail-stopped={project.id}
+            aria-hidden
+            style={{
+              flexShrink: 0, width: 5, height: 5, borderRadius: '50%',
+              background: 'var(--color-warning)',
+              ...(collapsed
+                ? { position: 'absolute', top: 3, right: 3, pointerEvents: 'none' }
+                : { marginRight: onAdd ? 2 : 8 }),
+            }}
+          />
         )}
         {/* CLOSING WINS while a teardown is in flight — the same answer the gallery card gives,
             in the same muted register with no fill, so the row does not reflow when it appears.
@@ -890,6 +914,11 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
               }}>{label.text}</span>
             )}
           </div>
+          {stoppedText && (
+            <div data-rail-card-stopped style={{ fontSize: 10, color: 'color-mix(in srgb, var(--color-warning) 50%, var(--fg))', marginTop: 2, whiteSpace: 'nowrap' }}>
+              {stoppedText} · Team
+            </div>
+          )}
           {project.path && (
             <div style={{ fontSize: 10, color: 'var(--fg-muted)', marginTop: 2, whiteSpace: 'nowrap' }}>
               {tildePath(project.path)}
@@ -901,10 +930,10 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
   )
 }
 
-/** THE DOOR TO THE BOARD, and a third kind of object: neither a header nor an agent.
+/** THE DOOR TO PROJECT HOME, and a third kind of object: neither a header nor an agent.
  *
- *  Two independent channels say so. The MARK is a stroke outline — a framed column board, which
- *  is the board it opens — where a lane is a dot disc; and the LABEL is body sentence-case where
+ *  Two independent channels say so. The MARK is a stroke outline — a framed column board, drawn
+ *  when Home opened on the Board (it opens on Team since 2026-12-07) — where a lane is a dot disc; and the LABEL is body sentence-case where
  *  a live lane is tracked mono uppercase. It never animates and never takes a lane accent,
  *  because it has no status: it is a place.
  *
@@ -922,7 +951,7 @@ function HomeRow({ collapsed, current, onClick }: { collapsed: boolean; current:
       data-rail-home
       onClick={onClick}
       aria-current={current || undefined}
-      title="Project Home — the board"
+      title="Project Home — the team, its queued work and the Comms log"
       aria-label="Project Home"
       style={{
         flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, width: '100%',

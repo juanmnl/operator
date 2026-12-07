@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { planRestore, readWorkspace, describeRestore, carriedLaneKeys, snapshotLaneKeys, previousRunOffer, withLastRun, crashResumeLanes, describeCrashResume, NO_PENDING, WORKSPACE_VERSION, type Workspace } from './workspace'
+import { planRestore, coerceProjectTab, readWorkspace, describeRestore, carriedLaneKeys, snapshotLaneKeys, previousRunOffer, withLastRun, crashResumeLanes, describeCrashResume, NO_PENDING, WORKSPACE_VERSION, type Workspace } from './workspace'
 import type { PreviousRunInfo, SavedSession } from '../../shared/types'
 
 const saved = (over: Partial<SavedSession> & { key: string }): SavedSession => ({
@@ -15,7 +15,7 @@ const ws = (over: Partial<Workspace> = {}): Workspace => ({
   v: WORKSPACE_VERSION,
   projectId: 'p1',
   mode: 'project',
-  projectTab: 'board',
+  projectTab: 'team',
   liveKeys: [],
   at: '2026-08-03T12:00:00Z',
   ...over,
@@ -48,13 +48,31 @@ describe('planRestore', () => {
     expect(plan).toMatchObject({ projectId: 'p1', mode: 'project', projectTab: 'team' })
   })
 
-  it('restores a stored Moodboard tab (removed 2026-12-07) as the board', () => {
+  it('restores a stored Moodboard tab (removed 2026-12-07) as Team', () => {
     const plan = planRestore({
       workspace: ws({ mode: 'project', projectTab: 'moodboard' as Workspace['projectTab'] }),
       projectIds: ['p1'],
       savedSessions: [],
     })
-    expect(plan).toMatchObject({ projectId: 'p1', mode: 'project', projectTab: 'board' })
+    expect(plan).toMatchObject({ projectId: 'p1', mode: 'project', projectTab: 'team' })
+  })
+
+  it('restores a stored Board tab (removed 2026-12-07) as Team, where a project opens', () => {
+    const plan = planRestore({
+      workspace: ws({ mode: 'project', projectTab: 'board' as Workspace['projectTab'] }),
+      projectIds: ['p1'],
+      savedSessions: [],
+    })
+    expect(plan).toMatchObject({ projectId: 'p1', mode: 'project', projectTab: 'team' })
+  })
+
+  it('coerceProjectTab keeps Team and Memory and turns anything else into Team', () => {
+    expect(coerceProjectTab('team')).toBe('team')
+    expect(coerceProjectTab('memory')).toBe('memory')
+    expect(coerceProjectTab('board')).toBe('team')
+    expect(coerceProjectTab('moodboard')).toBe('team')
+    expect(coerceProjectTab(undefined)).toBe('team')
+    expect(coerceProjectTab(42)).toBe('team')
   })
 
   it('PROJECT GONE: falls back to the gallery instead of scoping to nothing', () => {

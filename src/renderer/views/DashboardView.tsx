@@ -308,7 +308,7 @@ export function DashboardView() {
   })
   // Which tab of Project Home is showing. Independent of scope, so leaving and returning
   // to a project puts you back on the tab you were reading.
-  const [projectTab, setProjectTab] = useState<'board' | 'team' | 'memory'>('board')
+  const [projectTab, setProjectTab] = useState<'board' | 'team' | 'memory'>('team')
   // Gallery sub-view: the project grid, or the cross-project ActivityDashboard behind the
   // rollup chip. That read is legitimate HERE (launcher level) and nowhere inside a project.
   const [galleryTab, setGalleryTab] = useState<GalleryTab>('projects')
@@ -949,7 +949,7 @@ export function DashboardView() {
         terminalsRef.current,
         lastAgentRef.current[projectId],
       )
-      setProjectTab('board')
+      setProjectTab('team')
       if (landing.kind === 'session') {
         // Focus its pty. `focusTerminal` also stamps the scope, which is the same rule the
         // backstop enforces — landing on a session must never desync `activeProjectId`.
@@ -963,15 +963,15 @@ export function DashboardView() {
     })
   }, [])
 
-  /** The project HOME — the roster board — regardless of where the landing rule would put you.
+  /** The project HOME, on its Team tab, regardless of where the landing rule would put you.
    *
    *  A separate verb on purpose. The sidebar's project header and the toolbar's `‹ name` chevron
-   *  are requests to go to the board; routing them through `handleOpenProject` would make them
+   *  are requests to go home; routing them through `handleOpenProject` would make them
    *  no-ops now that re-selecting the current project deliberately leaves the view alone. Two
    *  intents that were sharing one function, which is how the "don't yank me" rule and the "take
    *  me home" button would have cancelled each other out. */
   const handleOpenProjectHome = useCallback(() => {
-    setProjectTab('board')
+    setProjectTab('team')
     setPrefsViewActive(false)
     setAgentsViewActive(false); setTuningViewActive(false)
     setGlobalPrefsActive(false)
@@ -2526,10 +2526,10 @@ export function DashboardView() {
               feedback(`"${role.name}" took new work before Operator could end it, so NO fresh lane was started. Your task was sent into that lane.`)
             } else if (via === 'not-retired') {
               setDispatchOutcome(project.id, id, 'not-retired', role.id)
-              feedback(`Operator could not end "${role.name}", so NO fresh lane was started. Your task is queued on the board for ${role.name}; do not dispatch it again.`)
+              feedback(`Operator could not end "${role.name}", so NO fresh lane was started. Your task is queued for ${role.name} on the Team tab; do not dispatch it again.`)
             } else if (via === 'failed') {
               setDispatchOutcome(project.id, id, 'queued', role.id)
-              feedback(`"${role.name}" could not be launched. Your task is queued on the board for ${role.name}.`)
+              feedback(`"${role.name}" could not be launched. Your task is queued for ${role.name} on the Team tab.`)
             }
           })
         } else {
@@ -2552,7 +2552,7 @@ export function DashboardView() {
                 if (!session) {
                   retiringRef.current.delete(retiring.id)
                   setDispatchOutcome(project.id, id, 'not-retired', role.id)
-                  feedback(`Operator could not find the session of "${role.name}", so it was not ended and NO fresh lane was started. Your task is queued on the board for ${role.name}; do not dispatch it again.`)
+                  feedback(`Operator could not find the session of "${role.name}", so it was not ended and NO fresh lane was started. Your task is queued for ${role.name} on the Team tab; do not dispatch it again.`)
                   return { via: 'not-retired' }
                 }
                 // CLOSED FIRST, LAUNCHED ONLY AFTER (review round 2, R2-4). The close finishes the
@@ -2588,7 +2588,7 @@ export function DashboardView() {
                 if (next === 'leave-queued') {
                   setDispatchOutcome(project.id, id, 'not-retired', role.id)
                   toast({ text: `Could not confirm ${role.name}'s state — not retired`, kind: 'error', detail: `No fresh lane was started; the task is queued for ${role.name}. ${preview}` })
-                  feedback(`Operator could not confirm the state of "${role.name}", so it was left running and NO fresh lane was started. Your task is queued on the board for ${role.name}; do not dispatch it again.`)
+                  feedback(`Operator could not confirm the state of "${role.name}", so it was left running and NO fresh lane was started. Your task is queued for ${role.name} on the Team tab; do not dispatch it again.`)
                   return { via: 'not-retired' }
                 }
                 const tab = await launchRoleRef.current?.(project, role, d.task, false, { focus: false, replacing: retiring.id })
@@ -2638,11 +2638,11 @@ export function DashboardView() {
         // eight described work that was already finished.
         //
         // So nothing is created. The failed dispatch surfaces where dispatches needing a human
-        // already live — the board's Waiting column — carrying its own reason, which the backlog
-        // row could only borrow by a text join that dies as records age out.
+        // already live — the Comms log on the Team tab, with route and dismiss — carrying its own
+        // reason.
         record('unassigned')
         toast({ text: `No "${d.role}" lane — waiting for you`, kind: 'info', detail: preview })
-        feedback(`No lane named "${d.role}" exists in this project, so your task was NOT queued — it is on the board's Waiting column for the user to route or dismiss. Name one of the project's actual lanes, or ask the user.`)
+        feedback(`No lane named "${d.role}" exists in this project, so your task was NOT queued — it is in the Comms log on the project's Team tab for the user to route or dismiss. Name one of the project's actual lanes, or ask the user.`)
       }
   }
 

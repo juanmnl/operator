@@ -96,7 +96,8 @@ export function ProjectView({
   addLaneRequest?: boolean
   onAddLaneRequestHandled?: () => void
 }) {
-  const tabs: ProjectTab[] = ['board', 'team', 'memory']
+  // Team first: it is where a project opens (lib/project-landing).
+  const tabs: ProjectTab[] = ['team', 'board', 'memory']
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, background: 'var(--bg-terminal)' }}>
       <DragRegion data-toolbar-header="project" style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 12, height: TOOLBAR_BAND_H, padding: '0 16px', boxSizing: 'border-box', borderBottom: '1px solid var(--border)' }}>
@@ -233,6 +234,19 @@ export function ProjectView({
         )}
         {tab === 'team' && (
           <div style={{ maxWidth: 760, margin: '0 auto', padding: '10px 16px 28px' }}>
+            {/* THE COMMS LOG, ABOVE THE ROSTER. It is where a held, undelivered or unassigned
+                dispatch is acted on (approve/decline, retry/dismiss, route/dismiss), so it sits
+                above the fold and opens by itself when one is waiting. Collapsed it is one line.
+                It is also the record — who routed what to whom, how it landed, what came back —
+                and the only surface for the agent↔agent brake outcomes. */}
+            <CommsLog
+              project={project}
+              reports={reports}
+              onApprove={onApproveDispatch && ((id) => onApproveDispatch(project.id, id))}
+              onReject={onRejectDispatch && ((id) => onRejectDispatch(project.id, id))}
+              onRetry={onRetryDispatch && ((id) => onRetryDispatch(project.id, id))}
+              onRoute={onAssignDispatch && ((id, roleId) => onAssignDispatch(project.id, id, roleId))}
+            />
             <RosterPanel
               project={project}
               onUpdateProject={onUpdateProject}
@@ -242,23 +256,11 @@ export function ProjectView({
               laneSessions={laneSessions}
               onFocusTerminal={onFocusTerminal}
               onCloseTerminal={onCloseTerminal}
+              onRemoveTask={onRemoveTask}
               chatterPaused={chatterPaused}
               onToggleChatter={onToggleChatter}
               addLaneRequest={addLaneRequest}
               onAddLaneRequestHandled={onAddLaneRequestHandled}
-            />
-            {/* The COMMS LOG, not the board's Waiting column: the board shows only the records a
-                human can act on, and this is the record — who routed what to whom, how it landed,
-                and what came back. It is also the only surviving surface for the agent↔agent
-                brake outcomes once the channel is gone (they carry a `replyId`, so the board
-                excludes every one of them by rule), and for a report whose lane named no task.
-                A diagnostic you consult when something looks wrong; it counts nothing that
-                clears by being looked at. */}
-            <CommsLog
-              project={project}
-              reports={reports}
-              onApprove={onApproveDispatch && ((id) => onApproveDispatch(project.id, id))}
-              onReject={onRejectDispatch && ((id) => onRejectDispatch(project.id, id))}
             />
           </div>
         )}

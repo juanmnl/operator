@@ -40,6 +40,30 @@ export function canDismissDispatch(outcome: DispatchRecord['outcome']): boolean 
   return outcome === 'pending-approval' || outcome === 'unassigned' || outcome === 'undelivered'
 }
 
+/** The three outcomes that stop a dispatch until a human acts on it: held for approval, sent and
+ *  never started, or naming no lane. */
+const NEEDS_HUMAN = new Set<DispatchRecord['outcome']>(['pending-approval', 'undelivered', 'unassigned'])
+
+/** Does this record wait on a human? A `replyId` record is agent↔agent chat, not commissioned
+ *  work, and `retryDispatch`/`assignDispatch` would re-deliver it as a dispatch, so it never
+ *  counts. Shared by the Comms log's actions and header and by the rail's mark. */
+export function needsHuman(d: Pick<DispatchRecord, 'outcome' | 'replyId'>): boolean {
+  return !d.replyId && NEEDS_HUMAN.has(d.outcome)
+}
+
+/** How many of a project's dispatches wait on a human, per outcome. */
+export function waitingCounts(dispatches: readonly DispatchRecord[] | undefined): { held: number; undelivered: number; unassigned: number; total: number } {
+  const out = { held: 0, undelivered: 0, unassigned: 0, total: 0 }
+  for (const d of dispatches ?? []) {
+    if (!needsHuman(d)) continue
+    if (d.outcome === 'pending-approval') out.held++
+    else if (d.outcome === 'undelivered') out.undelivered++
+    else out.unassigned++
+    out.total++
+  }
+  return out
+}
+
 /** `outcome` → chip. One row per outcome, no invented states. */
 export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip {
   switch (outcome) {

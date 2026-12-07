@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { DispatchRecord, OwedSubmission } from '../../shared/types'
-import { canDismissDispatch, chipForOutcome, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded, HELD_LOST_NOTE, type ChipTone } from './dispatch-outcome'
+import { canDismissDispatch, chipForOutcome, needsHuman, waitingCounts, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded, HELD_LOST_NOTE, type ChipTone } from './dispatch-outcome'
 
 // Ported from `project-channel.test.ts`, which was deleted whole with the channel. The claim at
 // the time — "every describe tests a function that no longer exists" — was wrong about this one
@@ -151,5 +151,36 @@ describe('what the old renderer owed, after a reload (review S3/S6, 2026-10-25)'
     const tabs = [{ key: 'lane-2', id: 'suspended:lane-2', idleSuspendedAt: '2026-10-25T08:00:00Z' }, { key: 'lane-3', id: 't9' }]
     const out = wakeOrEnded([owed('c', 't2', { laneKey: 'lane-2' }), owed('f', 't4', { laneKey: 'lane-3' }), owed('g', 't5', { laneKey: 'lane-4' })], tabs)
     expect(out.map((x) => x.tab?.id)).toEqual(['suspended:lane-2', undefined, undefined])
+  })
+})
+
+// THE RECORDS THAT WAIT ON A HUMAN (scale-back batch 2, 2026-12-07). One predicate for the Comms
+// log's actions and header and for the rail's mark, so the two cannot disagree about whether a
+// project has something waiting.
+describe('needsHuman / waitingCounts', () => {
+  const rec = (outcome: DispatchRecord['outcome'], over: Partial<DispatchRecord> = {}): DispatchRecord =>
+    ({ id: `d-${outcome}`, at: '2026-12-07T10:00:00Z', task: 't', outcome, ...over }) as DispatchRecord
+
+  it('is true for held, undelivered and unassigned dispatches only', () => {
+    expect(needsHuman(rec('pending-approval'))).toBe(true)
+    expect(needsHuman(rec('undelivered'))).toBe(true)
+    expect(needsHuman(rec('unassigned'))).toBe(true)
+    for (const o of ['sent', 'launched', 'queued', 'rejected', 'hop-limit', 'pair-brake', 'paused', 'finishing', 'held'] as const) {
+      expect(needsHuman(rec(o))).toBe(false)
+    }
+  })
+
+  it('never counts an agent-to-agent reply delivery, whatever its outcome', () => {
+    expect(needsHuman(rec('undelivered', { replyId: 'r1' }))).toBe(false)
+    expect(needsHuman(rec('pending-approval', { replyId: 'r1' }))).toBe(false)
+  })
+
+  it('counts per outcome and in total', () => {
+    expect(waitingCounts(undefined)).toEqual({ held: 0, undelivered: 0, unassigned: 0, total: 0 })
+    expect(waitingCounts([
+      rec('pending-approval'), rec('pending-approval', { id: 'd2' }),
+      rec('undelivered'), rec('undelivered', { id: 'r', replyId: 'x' }),
+      rec('unassigned'), rec('sent'), rec('rejected'),
+    ])).toEqual({ held: 2, undelivered: 1, unassigned: 1, total: 4 })
   })
 })
