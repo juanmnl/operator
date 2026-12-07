@@ -367,20 +367,43 @@ export async function worktreeDiff(path: string, base?: string): Promise<Worktre
   for (const line of porcelain.split('\n')) {
     if (!line) continue
     const status = line.slice(0, 2)
-    const file = line.slice(3).trim()
+    let file = line.slice(3).trim()
+    // A staged rename reads `old -> new`; the diff's block is under the new path.
+    if (/[RC]/.test(status) && file.includes(' -> ')) file = file.slice(file.indexOf(' -> ') + 4)
     if (status === '??') untracked.push(file)
     files.push({ path: file, status, added: 0, removed: 0 })
   }
 
-  const numstat = await gitOk(path, ['diff', against, '--numstat'])
-  for (const line of (numstat ?? '').split('\n')) {
-    const cols = line.split('\t')
+  // THE STATUS LETTER COMES FROM THE DIFF SHOWN, not from `git status`. Against a base the list
+  // holds committed files too, which `git status` never sees: every one used to read `M`, even
+  // one the lane created, deleted or renamed (Review L1). A rename is listed under its NEW path,
+  // the path of its block in the diff, so DiffBody finds its body. `-z`: paths unquoted, and a
+  // rename's two paths as separate fields.
+  const nameStatus = (await gitOk(path, ['diff', against, '--name-status', '-z'])) ?? ''
+  const ns = nameStatus.split('\0')
+  for (let i = 0; i < ns.length; i++) {
+    const letter = ns[i]?.[0]
+    if (!letter) continue
+    const file = /[RC]/.test(letter) ? ns[(i += 2)] : ns[(i += 1)]
+    if (!file) continue
+    const entry = files.find((f) => f.path === file)
+    if (entry) entry.status = `${letter} `
+    else files.push({ path: file, status: `${letter} `, added: 0, removed: 0 })
+  }
+
+  const numstat = (await gitOk(path, ['diff', against, '--numstat', '-z'])) ?? ''
+  const nums = numstat.split('\0')
+  for (let i = 0; i < nums.length; i++) {
+    const cols = nums[i].split('\t')
     if (cols.length !== 3) continue
-    const entry = files.find((f) => f.path === cols[2])
+    // A rename leaves the path field empty and gives `old` and `new` as the next two fields.
+    const file = cols[2] || nums[(i += 2)]
+    if (!file) continue
+    const entry = files.find((f) => f.path === file)
     const added = Number.parseInt(cols[0], 10) || 0
     const removed = Number.parseInt(cols[1], 10) || 0
     if (entry) { entry.added = added; entry.removed = removed }
-    else files.push({ path: cols[2], status: 'M ', added, removed })
+    else files.push({ path: file, status: 'M ', added, removed })
   }
 
   let diff = (await gitOk(path, ['diff', against, '--no-color'])) ?? ''
