@@ -30,3 +30,13 @@ describe('M1: the toggle is disabled when the panel has nothing to open', () => 
     expect(bodyOf('panelToggleOff')).toContain('panelToggleBlocked(activeLayout, designView)')
   })
 })
+
+describe('M2: setPanelOpen, togglePanel and patchLayout read the layout on screen', () => {
+  for (const name of ['setPanelOpen', 'togglePanel', 'patchLayout']) {
+    it(`${name} reads the stored map through shownLayout`, () => {
+      const body = bodyOf(name)
+      expect(body).toMatch(/shownLayout\((sessionLayoutsRef\.current|prev)\[sid\], designViewRef\.current\)/)
+      expect(body).not.toMatch(/(sessionLayoutsRef\.current|prev)\[sid\]\??\.panelOpen/)
+    })
+  }
+})

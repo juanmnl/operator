@@ -177,6 +177,36 @@ describe('the Design view turned off (lib/design-view)', () => {
   })
 })
 
+describe('shownLayout: controls read the layout on screen (Review M2, 2026-12-07)', () => {
+  // Stored: main view Preview, panel open on Design. The Design view is then turned off, and the
+  // screen shows the panel closed. Read raw, the panel counted as open: the panel toggle's first
+  // press "closed" it (no change on screen), and ⌘K Side panel: Preview started no panel move.
+  const stored = layout({ mainView: 'preview', panelOpen: true, panelTab: 'design' })
+
+  it('shows the panel closed while the stored layout says open', () => {
+    expect(stored.panelOpen).toBe(true)
+    expect(shownLayout(stored, false)).toMatchObject({ mainView: 'preview', panelOpen: false, panelTab: 'preview' })
+  })
+
+  it('opening the panel from the shown layout is a change: Preview moves to the panel', () => {
+    const shown = shownLayout(stored, false)
+    expect(applyLayout(shown, { panelOpen: true, panelTab: 'preview' })).toMatchObject({ mainView: 'terminal', panelOpen: true, panelTab: 'preview' })
+  })
+
+  it('is the stored layout with defaults while Design is on', () => {
+    expect(shownLayout(stored, true)).toEqual(stored)
+    expect(shownLayout(undefined, true)).toEqual(DEFAULT_LAYOUT)
+    expect(shownLayout(undefined, false)).toEqual(DEFAULT_LAYOUT)
+  })
+
+  it('agrees with the screen on every state', () => {
+    for (const prev of ALL_STATES) {
+      expect(shownLayout(prev, false), JSON.stringify(prev)).toEqual(withoutDesign(prev))
+      expect(shownLayout(prev, true), JSON.stringify(prev)).toEqual(prev)
+    }
+  })
+})
+
 describe('the panel toggle with nothing to open (Review M1, 2026-12-07)', () => {
   // With the Design view off the panel's only tab is Preview. On main-view Preview, opening it
   // moved Preview into the panel and sent the main view to the Console; a second press closed the

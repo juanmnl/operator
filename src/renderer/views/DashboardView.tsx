@@ -100,7 +100,7 @@ import { isStaleTask, taskAgeDays, splitStale, describeSkipped } from '../lib/ta
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
-  applyLayout, coerceLayouts, withoutDesign, shownLayout, panelTabsFor, panelToggleBlocked, panelDragBounds, clampPanelW, halfPanelW, DEFAULT_LAYOUT, PANEL_MIN_W,
+  applyLayout, coerceLayouts, shownLayout, panelTabsFor, panelToggleBlocked, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
   PREVIEW_PANEL_MIN_W, consoleMinWidth, placePanel,
   type MainView, type PanelTab, type SessionLayout, type LayoutPatch,
 } from '../lib/session-layout'
@@ -386,8 +386,7 @@ export function DashboardView() {
       if (!sid) return prev
       // Through `applyLayout`, never a bare spread: choosing Preview in one slot has to move it
       // out of the other.
-      const base = { ...DEFAULT_LAYOUT, ...prev[sid] }
-      const next = { ...prev, [sid]: applyLayout(designViewRef.current ? base : withoutDesign(base), patch) }
+      const next = { ...prev, [sid]: applyLayout(shownLayout(prev[sid], designViewRef.current), patch) }
       try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(next)) } catch { /* quota */ }
       return next
     })
@@ -509,7 +508,7 @@ export function DashboardView() {
   // (dev/results/renderer-leak-live-lanes-2026-10-26.md).
   const setPanelOpen = useCallback((open: boolean, patch: LayoutPatch = {}) => {
     const sid = activeSessionIdRef.current
-    const cur = sid ? (sessionLayoutsRef.current[sid]?.panelOpen ?? DEFAULT_LAYOUT.panelOpen) : false
+    const cur = sid ? shownLayout(sessionLayoutsRef.current[sid], designViewRef.current).panelOpen : false
     if (sid && cur !== open) {
       const delta = cardWFor(sidebarCollapsed, open) - cardWFor(sidebarCollapsed, cur)
       beginLayoutMove('panel', delta, open ? PANEL_OPEN_SETTLE_FALLBACK_MS : undefined)
