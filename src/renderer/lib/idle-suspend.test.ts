@@ -5,7 +5,7 @@ import {
   suspendedTabId, isPlaceholderId, type SuspendCandidate,
   failedResume, tookTurnSince, RESUME_CONFIRM_MS, suspendedRowsToRestore, overlayKey, runSuspend, placeholderTab,
   LaneGate, HeldKeys, spawnStampsFromList, closeUnderGate, GATE_WAIT_CAP_MS, rowAfterClose, typeHeldKeys,
-  backToSuspended, offeredForResume, wakesOnFocus,
+  backToSuspended, offeredForResume, wakesOnFocus, USAGE_LIMIT_WAIT_MS,
 } from './idle-suspend'
 import { hasUnsentInput, noteDraftKey, lastKeystrokeAt, clearUnsentInput } from './lane-keystrokes'
 import { createSubmitQueue, submitSequence } from './submit-queue'
@@ -25,6 +25,29 @@ const lane = (over: Partial<SuspendCandidate> = {}): SuspendCandidate => ({
   conversation: true,
   devServer: false,
   ...over,
+})
+
+describe('idle suspend: a lane waiting for a usage limit to reset', () => {
+  const waitingSince = (mins: number) => lane({ usageLimitAt: ago(mins), lastActivityAt: ago(mins) })
+
+  it('is kept by a timed pass within 24 hours of the limit record', () => {
+    expect(suspendDecision(waitingSince(45), NOW, IDLE)).toEqual({ suspend: false, why: 'it is waiting for a usage limit to reset' })
+    expect(suspendDecision(waitingSince(23 * 60), NOW, IDLE).suspend).toBe(false)
+    expect(planSuspends([waitingSince(45)], NOW, IDLE)).toEqual([])
+  })
+
+  it('is suspended by a timed pass once 24 hours have passed', () => {
+    expect(suspendDecision(waitingSince(USAGE_LIMIT_WAIT_MS / MIN), NOW, IDLE).suspend).toBe(true)
+    expect(suspendDecision(waitingSince(25 * 60), NOW, IDLE).suspend).toBe(true)
+  })
+
+  it("is still suspended under memory pressure or 'Suspend idle lanes'", () => {
+    expect(suspendDecision(waitingSince(45), NOW, 'now')).toEqual({ suspend: true, why: 'idle, and memory is low' })
+  })
+
+  it('ignores an unreadable timestamp', () => {
+    expect(suspendDecision(lane({ usageLimitAt: 'not a date' }), NOW, IDLE).suspend).toBe(true)
+  })
 })
 
 describe('idle suspend: eligibility', () => {

@@ -61,6 +61,34 @@ describe('canRestartLane — the idle-only gate', () => {
   })
 })
 
+describe('restartable — a lane waiting for a usage limit to reset', () => {
+  const NOW = Date.parse('2026-12-07T12:00:00Z')
+  const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString()
+  const lane = (usageLimitAt?: string): RestartCandidate => ({
+    terminalId: 't1',
+    claudeVersion: '2.1.267',
+    session: { status: 'active', phase: 'waiting', usageLimitAt },
+    pendingSubmission: false,
+    resumable: true,
+  })
+
+  it('is not restartable while it waits: the restart would cancel the wait', () => {
+    expect(restartable(lane(hoursAgo(1)), '2.1.268', NOW)).toBe(false)
+    expect(restartable(lane(hoursAgo(23)), '2.1.268', NOW)).toBe(false)
+  })
+
+  it('is restartable with no limit record, or one older than 24 hours', () => {
+    expect(restartable(lane(), '2.1.268', NOW)).toBe(true)
+    expect(restartable(lane(hoursAgo(25)), '2.1.268', NOW)).toBe(true)
+  })
+
+  it('is passed over by auto-restart while it waits', () => {
+    const recent = { ...lane(new Date(Date.now() - 60_000).toISOString()), terminalId: 'a' }
+    const free = { ...lane(), terminalId: 'b' }
+    expect(pickAutoRestart([recent, free], '2.1.268', false)).toBe('b')
+  })
+})
+
 describe('pickAutoRestart', () => {
   const lane = (terminalId: string, over: Partial<RestartCandidate> = {}): RestartCandidate => ({
     terminalId,
