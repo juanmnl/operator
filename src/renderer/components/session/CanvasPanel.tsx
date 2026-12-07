@@ -1,8 +1,6 @@
 import type { ReactNode } from 'react'
 import { ToolbarTabs } from '../ToolbarTabs'
-import type { AgentSession } from '../../../shared/types'
 import { DragRegion } from '../DragRegion'
-import { CanvasDiffPanel } from './CanvasDiffPanel'
 import { TOOLBAR_BAND_H } from '../../lib/chrome'
 import type { PanelTab } from '../../lib/session-layout'
 
@@ -10,14 +8,15 @@ import type { PanelTab } from '../../lib/session-layout'
 // is passed in as `tabs`. Project-level surfaces (Agents roster, Moodboard) live in the
 // ProjectView, not here. The active tab is owned per session by DashboardView.
 
-const LABELS: Record<PanelTab, string> = { diff: 'Diff', design: 'Design', preview: 'Preview' }
+const LABELS: Record<PanelTab, string> = { design: 'Design', preview: 'Preview' }
 
 // The Plan tab (the lane's task list, the coordinator's dispatches and "Your tasks") was removed
 // on 2026-12-07: Claude Code's own task list in the lane's terminal shows the plan. Stored
 // "Your tasks" under `operator.plan.userTodos.<session id>` are left in localStorage, unread.
+// The Diff tab went the same day: the footer's Review shows the lane's diff against its base
+// branch, with commit, merge and discard.
 
-export function CanvasPanel({ session, tabs, mode, onSelectMode, preview, design }: {
-  session?: AgentSession
+export function CanvasPanel({ tabs, mode, onSelectMode, preview, design }: {
   tabs: PanelTab[]
   mode: PanelTab
   onSelectMode: (m: PanelTab) => void
@@ -52,7 +51,6 @@ export function CanvasPanel({ session, tabs, mode, onSelectMode, preview, design
           for the next one, instead of each surface restating its own height. Column, so a child
           still stretches to full width exactly as it did under a block. */}
       <div style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        {mode === 'diff' && <CanvasDiffPanel path={session?.workingDirectory} />}
         {mode === 'preview' && preview}
         {mode === 'design' && design}
       </div>

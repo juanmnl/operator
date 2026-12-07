@@ -379,7 +379,7 @@ export function DashboardView() {
   const panelTab: PanelTab = activeLayout?.panelTab ?? DEFAULT_LAYOUT.panelTab
   // (Roster + Moodboard are PROJECT-level now — they live in the ProjectView opened from the
   // project title, not per-session here.)
-  const panelTabs: PanelTab[] = designView ? ['diff', 'design', 'preview'] : ['diff', 'preview']
+  const panelTabs: PanelTab[] = designView ? ['design', 'preview'] : ['preview']
   const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'preview'
   const previewInPanel = panelOpen && effPanelTab === 'preview'
   const patchLayout = useCallback((patch: LayoutPatch) => {
@@ -420,8 +420,8 @@ export function DashboardView() {
   ), [winW])
   const placeFor = useCallback((railCollapsed: boolean) => placePanel({
     wantW: panelW, rowW: rowWFor(railCollapsed), gap: ROW_GAP,
-    minPanelW: effPanelTab === 'preview' || effPanelTab === 'design' ? PREVIEW_PANEL_MIN_W : PANEL_MIN_W, minConsoleW,
-  }), [panelW, rowWFor, effPanelTab, minConsoleW])
+    minPanelW: PREVIEW_PANEL_MIN_W, minConsoleW,
+  }), [panelW, rowWFor, minConsoleW])
   /** The content card's width for a rail state and a panel state. An overlaid panel takes none. */
   const cardWFor = useCallback((railCollapsed: boolean, open: boolean) => {
     const place = placeFor(railCollapsed)
@@ -429,7 +429,6 @@ export function DashboardView() {
   }, [placeFor, rowWFor])
   const panelPlace = placeFor(sidebarCollapsed)
   const panelPlaceRef = useRef(panelPlace); panelPlaceRef.current = panelPlace
-  const panelTabRef = useRef(effPanelTab); panelTabRef.current = effPanelTab
   // The content card, measured at the start of a panel drag: card + panel = the row they share.
   const cardRef = useRef<HTMLDivElement>(null)
   // True while dragging the panel divider — the terminal suspends its fit during the drag.
@@ -502,7 +501,7 @@ export function DashboardView() {
     cancelAnimationFrame(layoutSettleRaf.current)
     setLayoutMove(null)
   }, [layoutMove, activeMove])
-  // Open/close the right side panel (Diff / Preview). Per-session (ref avoids a stale id).
+  // Open/close the right side panel (Preview, and Design when it is on). Per-session (ref avoids a stale id).
   // The card changes by the panel's docked share of the row, or not at all when it overlays.
   // SESSION STATE THROUGH REFS, here and in every callback below that reads `sessions`,
   // `terminals`, `sessionLayouts` or `savedSessions`. A memoised callback keeps the render that
@@ -544,8 +543,8 @@ export function DashboardView() {
 
   // Drag the right panel's left edge to resize it — rAF-throttled, and the terminal
   // suspends fitting until release for a smooth drag.
-  // The bounds depend on the tab showing (Preview may grow until the Console is MIN_CONSOLE_W) and
-  // apply only to what the drag produces: a click without movement leaves the width as it was.
+  // The bounds (the panel may grow until the Console is MIN_CONSOLE_W) apply only to what the drag
+  // produces: a click without movement leaves the width as it was.
   const startPanelResize = useCallback((e: React.MouseEvent) => {
     e.preventDefault()
     const startX = e.clientX
@@ -558,12 +557,12 @@ export function DashboardView() {
     // an `onDoubleClick`: the first click mounts the full-window drag overlay, which can end up as
     // the second click's target, and then no dblclick reaches the handle.
     if (e.detail >= 2) {
-      const half = halfPanelW(panelTabRef.current, rowW)
+      const half = halfPanelW(rowW)
       setPanelW(half)
       persist(half)
       return
     }
-    const bounds = panelDragBounds(panelTabRef.current, rowW)
+    const bounds = panelDragBounds(rowW)
     setResizingPanel(true)
     let raf = 0
     let target = startW
@@ -6549,8 +6548,7 @@ export function DashboardView() {
       if (designView) view('design', 'Show Design', 'screens and flows')
       view('preview', 'Show Preview')
       actions.push(
-        { id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel (Diff / Preview)', run: togglePanel },
-        { id: 'panel-diff', group: 'View', label: 'Side panel: Diff', run: () => setPanelOpen(true, { panelTab: 'diff' }) },
+        { id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel', run: togglePanel },
         // One patch, so the move out of the main view and the open land together.
         { id: 'panel-preview', group: 'View', label: 'Side panel: Preview', run: () => setPanelOpen(true, { panelTab: 'preview' }) },
         { id: 'close-session', group: 'Session', label: 'Close this session', hint: '⌘W', run: () => closeOrArmRef.current(activeSession, false, (name) => `Choose Close this session again, or press ⌘W, to close ${name} — it is mid-turn`) },
@@ -7588,7 +7586,7 @@ export function DashboardView() {
         )}
       </div>
 
-      {/* Right side panel — the "working" surfaces (Diff / Preview). A sibling of the
+      {/* Right side panel — the "working" surfaces (Preview, and Design when it is on). A sibling of the
           content card so it sits to its right. Resizable via the left-edge handle; opened/closed
           from the toolbar's panel button, sliding in and out through `SidePanelSlot`. */}
       <SidePanelSlot
@@ -7608,7 +7606,6 @@ export function DashboardView() {
             title="Drag to resize"
           />
           <CanvasPanel
-            session={activeSession}
             tabs={panelTabs}
             mode={effPanelTab}
             onSelectMode={selectPanelTab}

@@ -431,6 +431,23 @@ describe('merge, discard, and the guards around them', () => {
     expect(vsBase.files.map((f) => f.path)).toEqual(expect.arrayContaining(['committed.txt', 'uncommitted.txt']))
   })
 
+  it('worktreeDiff against a BASE lists a lane whose changes are ALL committed (Review, 2026-12-07)', async () => {
+    const repo = scratchRepo()
+    const lane = await wt.createWorktree(repo)
+    writeFileSync(join(lane.path, 'new.txt'), 'one\ntwo\n')
+    writeFileSync(join(lane.path, 'a.txt'), 'one\nchanged\n')
+    await wt.commitAll(lane.path, 'lane work')
+
+    // Nothing uncommitted: against HEAD this is the "0 files" Review used to show.
+    expect((await wt.worktreeStatus(lane.path)).changes).toBe(0)
+    expect((await wt.worktreeDiff(lane.path)).files).toEqual([])
+
+    const d = await wt.worktreeDiff(lane.path, lane.baseBranch ?? 'main')
+    expect(d.files.map((f) => f.path).sort()).toEqual(['a.txt', 'new.txt'])
+    expect(d.files.find((f) => f.path === 'new.txt')!.added).toBe(2)
+    expect(d.diff).toContain('+changed')
+  })
+
   it('counts added/removed lines per file', async () => {
     const repo = scratchRepo()
     const lane = await wt.createWorktree(repo)

@@ -4,22 +4,17 @@
 
 /** The main content area. Console = the raw terminal, always mounted underneath. */
 export type MainView = 'terminal' | 'design' | 'preview'
-/** The right side panel's tabs. */
-export type PanelTab = 'diff' | 'design' | 'preview'
-/** A panel tab that reads the session rather than showing its app. */
-export type ReadingTab = Exclude<PanelTab, 'preview' | 'design'>
-/** The two tabs that show the project's app (Preview, and the Design board's frames of it). Each
- *  exists once per session: in the main view or in the side panel. */
-export type AppSurface = 'preview' | 'design'
-const APP_SURFACES: AppSurface[] = ['preview', 'design']
-const isAppSurface = (t: string): t is AppSurface => (APP_SURFACES as string[]).includes(t)
+/** The right side panel's tabs: the two that show the project's app (Preview, and the Design
+ *  board's frames of it). Each exists once per session: in the main view or in the side panel.
+ *  The panel's reading tabs, Plan and Diff, were removed on 2026-12-07. */
+export type PanelTab = 'preview' | 'design'
+const APP_SURFACES: PanelTab[] = ['preview', 'design']
+const isAppSurface = (t: string): t is PanelTab => (APP_SURFACES as string[]).includes(t)
 
 export type SessionLayout = {
   mainView: MainView
   panelOpen: boolean
   panelTab: PanelTab
-  /** The last reading tab, so moving the preview out of the panel has somewhere to land. */
-  readingTab: ReadingTab
   /** Design overlays over the preview (layout grid, redlines). Persisted per session; nothing
    *  draws them yet. */
   tools: { grid: boolean; redlines: boolean }
@@ -29,7 +24,6 @@ export const DEFAULT_LAYOUT: SessionLayout = {
   mainView: 'terminal',
   panelOpen: false,
   panelTab: 'preview',
-  readingTab: 'diff',
   tools: { grid: false, redlines: false },
 }
 
@@ -49,22 +43,21 @@ export function surfaceInBothSlots(l: SessionLayout): boolean {
 /** Apply a layout patch and keep the one-surface rule. Choosing the preview in one slot moves it
  *  out of the other:
  *
- *  - main view → Preview while the panel's tab is Preview: the panel goes back to `readingTab`.
- *    It stays open; open/closed belongs to the panel toggle, and a move must not flip a control
- *    the user did not touch.
+ *  - main view → Preview while the panel's tab is Preview: the panel closes. It used to fall back
+ *    to a reading tab (Plan or Diff); with those removed it has nothing else to show.
  *  - panel tab → Preview while the main view is Preview: the main view goes back to the Console.
- *  - any other patch that would leave both (only reachable from a stored layout): the panel keeps
- *    its placement and the main view shows the Console, because that is the state with both
- *    surfaces visible. `coerceLayouts` resolves it the same way. */
+ *  - any other patch that would leave both (opening a panel that holds the main view's surface,
+ *    or a stored layout): the panel keeps its placement and the main view shows the Console,
+ *    because that is the state with both surfaces visible. `coerceLayouts` resolves it the same
+ *    way. */
 /** A layout change. `tools` merges field by field, so turning the grid on leaves redlines alone. */
 export type LayoutPatch = Partial<Omit<SessionLayout, 'tools'>> & { tools?: Partial<SessionLayout['tools']> }
 
 export function applyLayout(prev: SessionLayout, patch: LayoutPatch): SessionLayout {
   const next: SessionLayout = { ...prev, ...patch, tools: { ...prev.tools, ...patch.tools } }
-  if (!isAppSurface(next.panelTab)) next.readingTab = next.panelTab
   for (const surface of APP_SURFACES) {
     if (patch.mainView === surface && next.panelTab === surface) {
-      next.panelTab = next.readingTab
+      next.panelOpen = false
     } else if (next.mainView === surface && next.panelTab === surface && (next.panelOpen || patch.panelTab === surface)) {
       next.mainView = 'terminal'
     }
@@ -73,19 +66,15 @@ export function applyLayout(prev: SessionLayout, patch: LayoutPatch): SessionLay
 }
 
 const MAIN_VIEWS: MainView[] = ['terminal', 'design', 'preview']
-// 'plan' was a panel tab until 2026-12-07; a stored one coerces to the defaults.
-const PANEL_TABS: PanelTab[] = ['diff', 'design', 'preview']
-const READING_TABS: ReadingTab[] = ['diff']
 
 /** A layout as it shows while the Design view is turned off (lib/design-view): Design in the main
- *  view shows the Console, Design in the panel shows the last reading tab. */
+ *  view shows the Console; the panel on Design shows Preview, and closes if the main view already
+ *  shows Preview. */
 export function withoutDesign(l: SessionLayout): SessionLayout {
   if (l.mainView !== 'design' && l.panelTab !== 'design') return l
-  return {
-    ...l,
-    mainView: l.mainView === 'design' ? 'terminal' : l.mainView,
-    panelTab: l.panelTab === 'design' ? l.readingTab : l.panelTab,
-  }
+  const mainView: MainView = l.mainView === 'design' ? 'terminal' : l.mainView
+  const panelOpen = l.panelTab === 'design' && mainView === 'preview' ? false : l.panelOpen
+  return { ...l, mainView, panelTab: 'preview', panelOpen }
 }
 
 /** Persisted layouts, COERCED to values this build still has.
@@ -96,8 +85,10 @@ export function withoutDesign(l: SessionLayout): SessionLayout {
  *  reachable when a view is showing. A parse that trusts whatever localStorage holds ages badly
  *  by construction; this is the guard, and it is why the unions live here as arrays.
  *
- *  Layouts written before the preview could sit in the panel have no `readingTab` or `tools`;
- *  they get the defaults. A layout that shows the preview in both slots is resolved the way
+ *  A panel stored on a tab this build no longer has (Plan and Diff, removed 2026-12-07) is
+ *  closed, on the Preview tab, so the main view stays what the user left. Layouts written before
+ *  the preview could sit in the panel have no `tools`; they get the defaults. A stored
+ *  `readingTab` is dropped. A layout that shows the preview in both slots is resolved the way
  *  `applyLayout` resolves it.
  *
  *  `design: false` (the Design view is turned off) treats Design like a retired value. */
@@ -108,14 +99,13 @@ export function coerceLayouts(raw: unknown, opts: { design?: boolean } = {}): Re
     if (!v || typeof v !== 'object') continue
     const l = v as Record<string, unknown>
     const tools = l.tools && typeof l.tools === 'object' ? l.tools as Record<string, unknown> : {}
+    const tabKnown = isAppSurface(String(l.panelTab))
     const layout: SessionLayout = {
       mainView: MAIN_VIEWS.includes(l.mainView as MainView) ? l.mainView as MainView : DEFAULT_LAYOUT.mainView,
-      panelTab: PANEL_TABS.includes(l.panelTab as PanelTab) ? l.panelTab as PanelTab : DEFAULT_LAYOUT.panelTab,
-      panelOpen: typeof l.panelOpen === 'boolean' ? l.panelOpen : DEFAULT_LAYOUT.panelOpen,
-      readingTab: READING_TABS.includes(l.readingTab as ReadingTab) ? l.readingTab as ReadingTab : DEFAULT_LAYOUT.readingTab,
+      panelTab: tabKnown ? l.panelTab as PanelTab : DEFAULT_LAYOUT.panelTab,
+      panelOpen: tabKnown && typeof l.panelOpen === 'boolean' ? l.panelOpen : DEFAULT_LAYOUT.panelOpen,
       tools: { grid: tools.grid === true, redlines: tools.redlines === true },
     }
-    if (!isAppSurface(layout.panelTab)) layout.readingTab = layout.panelTab
     if (surfaceInBothSlots(layout)) layout.mainView = 'terminal'
     out[id] = opts.design === false ? withoutDesign(layout) : layout
   }
@@ -123,27 +113,24 @@ export function coerceLayouts(raw: unknown, opts: { design?: boolean } = {}): Re
 }
 
 // --- Side panel width -------------------------------------------------------------------------
-// ONE width for every tab (the user's call, 2026-09-14): switching Diff ⇄ Preview never
-// resizes the panel, so the Console never refits on a tab switch. The tab only decides what the
-// resize handle may reach while the user is dragging it. The one thing that changes the width the
+// ONE width for every tab (the user's call, 2026-09-14): switching Design ⇄ Preview never
+// resizes the panel, so the Console never refits on a tab switch. The one thing that changes the width the
 // panel is DRAWN at is the console's minimum (`placePanel` below); the stored width is left alone,
 // so a wider window gives it back. The preview scales to whatever width it gets.
 
-/** Narrowest a drag may make the panel on a reading tab (Diff). */
+/** Narrowest stored panel width accepted when it is read back. It was the reading tabs' drag
+ *  minimum until Plan and Diff were removed (2026-12-07). */
 export const PANEL_MIN_W = 300
-/** Widest a drag may make the panel on a reading tab. */
-export const PANEL_MAX_W = 1000
-/** Narrowest a drag may make the panel on the Preview tab: a 375 layout plus gutter. */
+/** Narrowest a drag may make the panel: a 375 layout plus gutter. */
 export const PREVIEW_PANEL_MIN_W = 360
-/** What a Preview-tab drag must leave the content card beside it. To be checked against Claude
+/** What a panel drag must leave the content card beside it. To be checked against Claude
  *  Code's composer in a real window. */
 export const MIN_CONSOLE_W = 480
 
-/** Drag bounds for the panel on `tab`, where `rowW` is the width the content card and the panel
- *  share. On Preview the panel may grow until the card is `MIN_CONSOLE_W` wide, but never below
- *  its own minimum, which wins in a window too narrow for both. */
-export function panelDragBounds(tab: PanelTab, rowW: number): { min: number; max: number } {
-  if (!isAppSurface(tab)) return { min: PANEL_MIN_W, max: PANEL_MAX_W }
+/** Drag bounds for the panel, where `rowW` is the width the content card and the panel share. The
+ *  panel may grow until the card is `MIN_CONSOLE_W` wide, but never below its own minimum, which
+ *  wins in a window too narrow for both. */
+export function panelDragBounds(rowW: number): { min: number; max: number } {
   return { min: PREVIEW_PANEL_MIN_W, max: Math.max(PREVIEW_PANEL_MIN_W, Math.round(rowW - MIN_CONSOLE_W)) }
 }
 
@@ -151,9 +138,9 @@ export function clampPanelW(w: number, bounds: { min: number; max: number }): nu
   return Math.min(bounds.max, Math.max(bounds.min, Math.round(w)))
 }
 
-/** Double-click on the resize handle: split the row in half, within the tab's drag bounds. */
-export function halfPanelW(tab: PanelTab, rowW: number): number {
-  return clampPanelW(rowW / 2, panelDragBounds(tab, rowW))
+/** Double-click on the resize handle: split the row in half, within the drag bounds. */
+export function halfPanelW(rowW: number): number {
+  return clampPanelW(rowW / 2, panelDragBounds(rowW))
 }
 
 // --- The console's minimum, and where the panel goes when it cannot be met -------------------

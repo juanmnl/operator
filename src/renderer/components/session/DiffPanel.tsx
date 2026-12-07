@@ -40,18 +40,29 @@ const laneCalls: LaneMergeCalls = {
 
 export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClose, onSessionEnded, terminalId, laneRunning = false }: DiffPanelProps) {
   const [data, setData] = useState<WorktreeDiff | null>(null)
+  // Uncommitted changes in the worktree, from `git status`. The diff spans committed work too, so
+  // its file count cannot say whether there is anything left to commit.
+  const [uncommitted, setUncommitted] = useState(0)
   const [commitMessage, setCommitMessage] = useState('')
   const [busy, setBusy] = useState<null | 'commit' | 'merge' | 'discard'>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
 
+  // Against the lane's BASE branch, from their merge-base: lanes commit before they release a
+  // worktree, and against HEAD that committed work read as "0 files". Without a base (a lane in
+  // the main checkout) it is the uncommitted diff, as before.
   const reload = useCallback(async () => {
-    setData(await window.operator.worktreeDiff(worktreePath))
-  }, [worktreePath])
+    const [diff, status] = await Promise.all([
+      window.operator.worktreeDiff(worktreePath, baseBranch),
+      window.operator.worktreeStatus(worktreePath).catch(() => null),
+    ])
+    setData(diff)
+    setUncommitted(status?.changes ?? 0)
+  }, [worktreePath, baseBranch])
 
   useEffect(() => { reload() }, [reload])
 
-  const hasChanges = (data?.files.length ?? 0) > 0
+  const hasChanges = uncommitted > 0
   const canMerge = !!sourceRoot && !!branch && !!baseBranch
 
   const handleCommit = async () => {
