@@ -8,7 +8,6 @@ import { DragRegion } from '../DragRegion'
 import { SidebarToggle } from '../SidebarToggle'
 import { RosterPanel, type LaneSession } from './RosterPanel'
 import { ProjectMemoryPanel } from './ProjectMemoryPanel'
-import { MoodboardPanel } from './MoodboardPanel'
 import { TaskBoard, type LaneSignal } from './TaskBoard'
 import { CommsLog } from './CommsLog'
 import { TOOLBAR_BAND_H } from '../../lib/chrome'
@@ -24,8 +23,8 @@ import { TOOLBAR_BAND_H } from '../../lib/chrome'
 // The roster keeps everything it had, one tab across, as Team. Six lanes, same names, same
 // charters — this is a demotion of the roster's PROMINENCE, never of its cast.
 
-type ProjectTab = 'board' | 'team' | 'memory' | 'moodboard'
-const LABELS: Record<ProjectTab, string> = { board: 'Board', team: 'Team', memory: 'Memory', moodboard: 'Moodboard' }
+type ProjectTab = 'board' | 'team' | 'memory'
+const LABELS: Record<ProjectTab, string> = { board: 'Board', team: 'Team', memory: 'Memory' }
 
 export function ProjectView({
   project, tab, onSelectTab, onBack, onToggleSidebar, sidebarCollapsed,
@@ -97,7 +96,7 @@ export function ProjectView({
   addLaneRequest?: boolean
   onAddLaneRequestHandled?: () => void
 }) {
-  const tabs: ProjectTab[] = ['board', 'team', 'memory', 'moodboard']
+  const tabs: ProjectTab[] = ['board', 'team', 'memory']
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, background: 'var(--bg-terminal)' }}>
       <DragRegion data-toolbar-header="project" style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 12, height: TOOLBAR_BAND_H, padding: '0 16px', boxSizing: 'border-box', borderBottom: '1px solid var(--border)' }}>
@@ -266,11 +265,6 @@ export function ProjectView({
         {tab === 'memory' && (
           <div style={{ maxWidth: 1200, margin: '0 auto', padding: '24px 28px 48px', boxSizing: 'border-box' }}>
             <ProjectMemoryPanel projectPath={project.path} />
-          </div>
-        )}
-        {tab === 'moodboard' && (
-          <div style={{ maxWidth: 960, margin: '0 auto', height: '100%', width: '100%' }}>
-            <MoodboardPanel projectId={project.id} />
           </div>
         )}
       </div>

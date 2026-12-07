@@ -670,9 +670,9 @@ export interface Project {
   /** The Design view's board: this project's screens, grouped into flows. Per PROJECT, so every
    *  lane sees the same board. Read through `coerceDesignBoard` (lib/design-board). */
   design?: DesignBoard
-  // The moodboard is BUILT — it just isn't a field here: its images live on disk under the
-  // project's asset dir, reached by id via moodboardAdd/moodboardList, so nothing about it
-  // needs to ride in projects.json. Remaining deferred seam: chatThreadId.
+  // The moodboard (removed 2026-12-07) kept its images on disk under
+  // `~/.operator/projects/<id>/`, never in projects.json; those files are left in place.
+  // Remaining deferred seam: chatThreadId.
 }
 
 /** An edit to a project: either a fixed patch, or one computed from the project as it is

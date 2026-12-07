@@ -55,9 +55,9 @@ const chipBase: React.CSSProperties = {
 interface SessionToolbarProps {
   projectPath: string
   projectName: string
-  /** Up one level: back to Project Home (agents, tasks, moodboard). The session view was
+  /** Up one level: back to Project Home (agents, tasks, memory). The session view was
    *  the only level with no up-navigation — Project Home appeared solely as a side effect of
-   *  unfocusing the session, which is why the moodboard read as missing. */
+   *  unfocusing the session. */
   onOpenProjectHome?: () => void
   /** Terminal id of the active session — used to resolve its reserved dev port. */
   terminalId?: string | null
@@ -269,7 +269,7 @@ export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, te
             <button
               data-back-to-project
               onClick={onOpenProjectHome}
-              title={`Back to ${projectName} — its agents, tasks and moodboard`}
+              title={`Back to ${projectName} — its agents, tasks and memory`}
               aria-label={`Back to ${projectName}`}
               style={{
                 display: 'inline-flex', alignItems: 'center', gap: 4,

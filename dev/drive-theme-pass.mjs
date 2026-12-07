@@ -482,7 +482,8 @@ for (const [key, label] of THEMES) {
   }))
   await p.screenshot({ path: `${OUT}/${key}-9-folderprefs.png` })
 
-  // AgentsHubView (grid measure) and, behind its second tab, TeamView.
+  // AgentsHubView (grid measure): since 2026-12-07 it is the Team page alone (the Fleet tab and
+  // its character cards were removed).
   // Reached from the RAIL foot now, not the sidebar footer — the hub is cross-project, and the
   // sidebar it used to live in animates to width 0 at the gallery.
   await p.locator('[data-rail-agents]').click()
@@ -491,32 +492,7 @@ for (const [key, label] of THEMES) {
   settingsProbes.push(...await p.evaluate(() => [
     window.__contrast('[data-page-title]', 'agentsHub · pageTitle'),
     window.__contrast('[data-page-subtitle]', 'agentsHub · pageSubtitle', true),
-  ]))
-  // The Fleet tab's character cards. The lane NAME is the one ink here that comes from user data
-  // rather than a token (laneTextColor over a per-lane accent), and the loadout line is the card's
-  // reason to exist at rest — the thing that replaced an em dash reading as missing data.
-  settingsProbes.push(...await p.evaluate(() => {
-    const live = document.querySelector('[data-agent-card][data-agent-live]')
-    const idle = Array.from(document.querySelectorAll('[data-agent-card]')).find((c) => !c.hasAttribute('data-agent-live'))
-    if (live) { live.children[0].children[1].setAttribute('data-probe-live-name', ''); live.children[1].setAttribute('data-probe-live-loadout', '') }
-    if (idle) { idle.children[0].children[1].setAttribute('data-probe-idle-name', ''); idle.children[1].setAttribute('data-probe-idle-loadout', '') }
-    const q = document.querySelector('[data-agent-queued]')
-    if (q) q.setAttribute('data-probe-queued', '')
-    return [
-      window.__contrast('[data-probe-live-name]', 'agentCard · live name'),
-      window.__contrast('[data-probe-idle-name]', 'agentCard · idle name'),
-      window.__contrast('[data-probe-live-loadout]', 'agentCard · loadout', true),
-      window.__contrast('[data-probe-queued]', 'agentCard · queued badge', true),
-    ]
-  }))
-  // (The DEFAULTS tab's probes lived here. That tab was deleted with the global per-role
-  //  tier it edited — model/effort/worktree are set on the lane now, and the roster card's own
-  //  Segmented probes above already cover the same pinned/inherited/off ink.)
-  // The Team tab (it replaced the subagent library): the role editor's field label and hint.
-  await p.locator('[data-page-tab="team"]').click()
-  await p.waitForTimeout(700)
-  await p.evaluate(PROBE)
-  settingsProbes.push(...await p.evaluate(() => [
+    // The role editor's field label and hint.
     window.__contrast('[data-team-field]', 'team · fieldLabel'),
     window.__contrast('[data-team-hint]', 'team · field hint', true),
   ]))

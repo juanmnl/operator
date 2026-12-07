@@ -1254,7 +1254,7 @@ function RailFoot({ collapsed, planText, agentsActive, onOpenAgents, tuningActiv
           attr="data-rail-agents"
           label="Agents"
           title="Agents"
-          hint="what is running across your projects"
+          hint="the team's roles"
           active={agentsActive}
           onClick={onOpenAgents}
         >

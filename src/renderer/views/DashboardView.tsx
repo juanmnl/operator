@@ -56,7 +56,6 @@ import { TerminalSurface } from '../components/terminal/TerminalSurface'
 import { GridTerminalPane } from '../components/terminal/GridTerminalPane'
 import { getTerminal } from '../lib/terminal-registry'
 import { ShellSheet } from '../components/terminal/ShellSheet'
-import { SessionActivityView } from '../components/session/SessionActivityView'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
 import { announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
 import { SessionToolbar } from '../components/session/SessionToolbar'
@@ -300,7 +299,7 @@ export function DashboardView() {
   })
   // Which tab of Project Home is showing. Independent of scope, so leaving and returning
   // to a project puts you back on the tab you were reading.
-  const [projectTab, setProjectTab] = useState<'board' | 'team' | 'memory' | 'moodboard'>('board')
+  const [projectTab, setProjectTab] = useState<'board' | 'team' | 'memory'>('board')
   // Gallery sub-view: the project grid, or the cross-project ActivityDashboard behind the
   // rollup chip. That read is legitimate HERE (launcher level) and nowhere inside a project.
   const [galleryTab, setGalleryTab] = useState<GalleryTab>('projects')
@@ -344,7 +343,6 @@ export function DashboardView() {
   chatterPausedRef.current = chatterPaused
   // Project-switcher popover (sidebar header, ⌘⇧P).
   const [reviewingTerminalId, setReviewingTerminalId] = useState<string | null>(null)
-  const [activityViewingTerminalId, setActivityViewingTerminalId] = useState<string | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [toasts, setToasts] = useState<ToastMessage[]>([])
   // Sidebar hide/show — persisted so it survives restarts. The collapse itself is the rail's
@@ -377,7 +375,7 @@ export function DashboardView() {
   const panelOpenRef = useRef(panelOpen)
   panelOpenRef.current = panelOpen
   const panelTab: PanelTab = activeLayout?.panelTab ?? DEFAULT_LAYOUT.panelTab
-  // (Roster + Moodboard are PROJECT-level now — they live in the ProjectView opened from the
+  // (The roster is PROJECT-level now — it lives in the ProjectView opened from the
   // project title, not per-session here.)
   const panelTabs: PanelTab[] = designView ? ['design', 'preview'] : ['preview']
   const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'preview'
@@ -5913,7 +5911,7 @@ export function DashboardView() {
   {
     const tab = terminals.find((t) => t.id === activeTerminalId)
     const onScreen = contentMode === 'localTerminal' && mainView === 'terminal' && !!tab && !tab.ended
-      && activityViewingTerminalId !== activeTerminalId && reviewingTerminalId !== activeTerminalId
+      && reviewingTerminalId !== activeTerminalId
     activationViewRef.current = { laneOnScreen: onScreen ? tab!.id : undefined }
   }
   useRefocusOnActivate(() => activationViewRef.current)
@@ -7123,15 +7121,7 @@ export function DashboardView() {
 
         {contentMode === 'agents' && (
           <AppShell onToggleSidebar={toggleSidebar} sidebarCollapsed={sidebarCollapsed}>
-          <AgentsHubView
-            projects={projects}
-            sessions={allSidebarSessions}
-            accentOf={accentOf}
-            customNames={customNames}
-            onFocusSession={handleSelectSession}
-            onLaunchRole={(project, role) => { void handleLaunchRole(project, role, undefined, false, { focus: true }) }}
-            onOpenProject={handleOpenProject}
-          />
+          <AgentsHubView projects={projects} />
           </AppShell>
         )}
 
@@ -7275,11 +7265,6 @@ export function DashboardView() {
           )
         })()}
 
-        {/* Activity timeline — overlays the terminal when viewing activity */}
-        {contentMode === 'localTerminal' && activityViewingTerminalId === activeTerminalId && activeSession && (
-          <SessionActivityView session={activeSession} />
-        )}
-
         {/* Diff review panel — overlays the terminal when reviewing */}
         {contentMode === 'localTerminal' && reviewingTerminalId === activeTerminalId && (() => {
           const tab = terminals.find((t) => t.id === activeTerminalId)
@@ -7309,7 +7294,7 @@ export function DashboardView() {
         })()}
 
         {/* Terminal panes stay mounted across mode changes so xterm state persists.
-            Hidden when reviewing diff, viewing activity, or in another content mode. */}
+            Hidden when reviewing diff, or in another content mode. */}
         {terminals.length > 0 && (
           <div ref={stackRef} style={{
             flex: 1,
@@ -7320,7 +7305,6 @@ export function DashboardView() {
             marginBottom: 8,
             display: contentMode === 'localTerminal'
               && reviewingTerminalId !== activeTerminalId
-              && activityViewingTerminalId !== activeTerminalId
               ? 'block' : 'none',
           }}>
             {/* THE PIN. Every pane and the main-view Preview are `inset: 0` inside this box, and
@@ -7428,10 +7412,9 @@ export function DashboardView() {
             {/* Main-view overlay — Preview covers the (still-mounted, still-sized) terminal in
                 the SAME area. OVERLAYING it (rather than display:none-ing) means the terminal
                 never resizes on a Console⇄Preview switch, so it can't trip the ghostty
-                resize/render hang. Hidden while reviewing a diff / viewing activity. */}
+                resize/render hang. Hidden while reviewing a diff. */}
             {mainView !== 'terminal' && activeSession
-              && reviewingTerminalId !== activeTerminalId
-              && activityViewingTerminalId !== activeTerminalId && (
+              && reviewingTerminalId !== activeTerminalId && (
               // A FLEX COLUMN, for the same reason the panel body is one: the surfaces mounted
               // here ask for their height with `flex: 1`, and a plain block gives them nothing —
               // they size to their content, overflow this box, and get clipped. Column keeps
@@ -7499,7 +7482,6 @@ export function DashboardView() {
           const tab = terminals.find((t) => t.id === activeTerminalId)
           const worktreePath = tab?.worktreeBranch ? tab.cwd : null
           const reviewing = reviewingTerminalId === activeTerminalId
-          const activityOn = activityViewingTerminalId === activeTerminalId
           return (
           <div className="actions-footer" style={{ marginTop: 'auto', zIndex: 31, background: 'var(--bg-terminal)' }}>
             <button
@@ -7516,19 +7498,10 @@ export function DashboardView() {
             {worktreePath && (
               <button
                 className={`actions-footer-btn${reviewing ? ' is-active' : ''}`}
-                onClick={() => { setReviewingTerminalId(reviewing ? null : activeTerminalId); setActivityViewingTerminalId(null) }}
+                onClick={() => setReviewingTerminalId(reviewing ? null : activeTerminalId)}
                 title="Review working-tree changes (commit / merge / discard)"
               >
                 Review
-              </button>
-            )}
-            {(activeSession.activity?.length ?? 0) > 0 && (
-              <button
-                className={`actions-footer-btn${activityOn ? ' is-active' : ''}`}
-                onClick={() => { if (activityOn) setActivityViewingTerminalId(null); else { setActivityViewingTerminalId(activeTerminalId); setReviewingTerminalId(null) } }}
-                title="View the activity timeline"
-              >
-                Activity
               </button>
             )}
             {/* THE WORKING DIRECTORY TRUNCATES FIRST as the footer narrows — the reading beside
