@@ -1928,8 +1928,8 @@ export function DashboardView() {
   /** Drop rows Operator already cancelled locally; a later `worktree_done` is a new row and stays. */
   const liveReleases = (rows: Array<{ terminalId: string; projectId: string | null; path: string; at: string }>) =>
     rows.filter((r) => { const c = cancelledReleasesRef.current.get(r.terminalId); return !c || r.at > c })
-  // WORK TYPED INTO A RELEASED LANE CANCELS ITS RELEASE, whoever typed it: a dispatch, the board's
-  // Send or Start all, a Launch that reuses the lane. Main also cancels it when the lane takes the
+  // WORK TYPED INTO A RELEASED LANE CANCELS ITS RELEASE, whoever typed it: a dispatch, `send` on a
+  // queued task or Start all, a Launch that reuses the lane. Main also cancels it when the lane takes the
   // prompt up, which covers a person typing into the terminal; this covers the second before that,
   // so the lane is never retired with work it was just handed. NOT a reply or an Operator notice
   // (`isWorkPrompt`, review round 2, R2-3): "merged, thanks" to a lane that just released must
@@ -2279,9 +2279,9 @@ export function DashboardView() {
           // so one lookup quietly gated both. The router knows the target; it returns it now.
           const tgt = verdict.target
           // A REPLY IS NOT WORK. `reply` shares this request table with `dispatch`, and filing a
-          // running board task for it put conversation on the board as commissioned work.
+          // running task for it recorded conversation as commissioned work.
           if (tgt && r.kind !== 'reply') {
-            // Only for the worktree provenance the board shows. The task itself no longer needs
+            // Only for the worktree provenance stamped on the task. The task itself no longer needs
             // this to exist, so a lane that has gone since the verdict costs a diff link at worst.
             const tab = lanes.find((l) => l.id === tgt.terminalId)
             taskId = dispatchRef.current.addRunningTask(projectId, r.body, tgt.roleId, tgt.terminalId, {
@@ -2481,8 +2481,8 @@ export function DashboardView() {
             clearWatch(finishingRef.current, project.id, role.id, retiring.id)
           }
           // The retire's task, queued before anything else so it survives a failed close, a failed
-          // launch and a renderer respawn (review round 2, R2-6): it sits on the board until a
-          // lane takes it.
+          // launch and a renderer respawn (review round 2, R2-6): it stays queued for the role
+          // (Team lists it on the lane) until a lane takes it.
           let queuedId: string | undefined
           const launch = (async (): Promise<LaunchResult> => {
             try {
@@ -2671,11 +2671,11 @@ export function DashboardView() {
   /** Decline it. Terminal: `rejected` never delivers, and nothing reads it as pending again.
    *
    *  Also the DISMISS verb for an `unassigned` failure and for an `undelivered` one. Neither mints
-   *  a backlog task, so the Waiting card is the only representation of that work and it needs a
+   *  a queued task, so the Comms log row is the only representation of that work and it needs a
    *  way to be closed — removing a row must never strand the need behind it. Same outcome, same
    *  finality. Which outcomes qualify is `canDismissDispatch`; this used to be an inline pair of
-   *  `!==` comparisons that `undelivered` was simply missing from, so the button the board would
-   *  have rendered for it would have done nothing, silently. */
+   *  `!==` comparisons that `undelivered` was simply missing from, so a dismiss drawn for it
+   *  would have done nothing, silently. */
   const rejectDispatch = useCallback((projectId: string, id: string) => {
     const project = projectsRef.current.find((p) => p.id === projectId)
     const rec = project?.dispatches?.find((x) => x.id === id)
@@ -5839,8 +5839,8 @@ export function DashboardView() {
 
   // KEYBOARD FOCUS ON APP ACTIVATION (lib/use-refocus-on-activate, rules in lib/refocus). A lane counts as
   // on screen only when its terminal is what you see: the session view, the terminal main view, a live
-  // tab, and not the diff review laid over it. The board and settings
-  // offer their own primary input instead (`data-primary-input`).
+  // tab, and not the diff review laid over it. Other views may offer a primary input instead
+  // (`data-primary-input`); none does since the Board's task composer was deleted.
   const activationViewRef = useRef<ActivationView>({})
   {
     const tab = terminals.find((t) => t.id === activeTerminalId)

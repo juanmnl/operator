@@ -735,12 +735,13 @@ export interface DispatchRecord {
     // The target lane had released its worktree (`worktree_done`) and was still mid-turn, so
     // nothing was sent and it was not ended. The dispatcher is told to retry once it is idle.
     | 'finishing'
-    // A RETIRE IN PROGRESS: the task is queued on the board while the released lane is ended, and
+    // A RETIRE IN PROGRESS: the task is queued for the role while the released lane is ended, and
     // this becomes `launched` once the fresh lane is up. Written first so a renderer respawn
     // mid-retire leaves a record that says what is true: the task is queued.
     | 'retiring'
     // The released lane could not be ended (its state could not be confirmed), so no fresh lane
-    // was launched and the task is queued on the board for that role.
+    // was launched and the task is queued for that role (listed on its lane on Team, where `send`
+    // delivers it to the lane still running).
     | 'not-retired'
     // Written over `sent` while the message waits in the lane's submit queue on text the person
     // typed and has not sent (lib/submit-queue, 2026-10-24); back to `sent` once it is written.

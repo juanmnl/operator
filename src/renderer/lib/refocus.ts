@@ -10,9 +10,10 @@
 //        a. the text field, dialog or embedded page the user was in when the app lost focus, if it is
 //           still on screen;
 //        b. else the terminal of the lane on screen;
-//        c. else the view's primary input (the empty board's task composer);
+//        c. else the view's primary input (`data-primary-input`; no view has one since the Board's
+//           task composer was deleted, 2026-12-07, so this step finds nothing today);
 //        d. else nothing.
-// A terminal input that has focus while its lane is NOT on screen (the board or settings is showing)
+// A terminal input that has focus while its lane is NOT on screen (Team or settings is showing)
 // counts as the body: it is hidden, and typing into it would be typing blind.
 //
 // dev/results/review-refocus-2026-09-26.md: the first version restored a remembered element whenever
@@ -74,7 +75,7 @@ export interface RefocusInput {
   /** What held focus when the APP lost focus (not when focus moved into an iframe), and whether that
    *  element is still connected and visible. `undefined` when nothing was recorded. */
   remembered?: { kind: FocusKind; usable: boolean }
-  /** The terminal id of the lane on screen, when a lane is on screen (not a board, not settings). */
+  /** The terminal id of the lane on screen, when a lane is on screen (not Team, not settings). */
   laneOnScreen?: string
   /** The view on screen has a visible primary input. */
   hasPrimaryInput: boolean

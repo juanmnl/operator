@@ -248,7 +248,7 @@ export function servesDevServer(ports: ReadonlyArray<{ attributed: string }>): b
 /** Dispatch-log outcomes that mean a message to the lane is still owed or held: waiting for
  *  approval, stopped by a brake, waiting on a `finishing` watch or a retire, or typed and never seen
  *  as a turn (so it may sit in the composer the new process would start without). Not `queued` or
- *  `not-retired`: that task waits on the board, and a suspended lane loses nothing of it. */
+ *  `not-retired`: that task waits in the lane's queue, and a suspended lane loses nothing of it. */
 const HELD_OUTCOMES: ReadonlySet<DispatchRecord['outcome']> = new Set<DispatchRecord['outcome']>([
   'pending-approval', 'undelivered', 'hop-limit', 'pair-brake', 'paused', 'finishing', 'retiring',
 ])

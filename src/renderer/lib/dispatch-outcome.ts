@@ -76,7 +76,8 @@ export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip 
       // outcome ("lane idle, pre-auto-launch, or a failed launch") were equally undelivered, so
       // one honest label covers both. `warn`, with the other outcomes that never arrived. Also
       // written now for a dispatch that joined a launch which failed: the lane was not running,
-      // and the task is on the board. A retire that could not end its lane has its own outcome.
+      // and the task is queued for the lane on Team. A retire that could not end its lane has its
+      // own outcome.
       return { label: 'not delivered · lane wasn’t running', tone: 'warn' }
     case 'pending-approval':
       return { label: 'held · needs your approval', tone: 'warn' }
@@ -104,8 +105,9 @@ export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip 
     // Never sent: the lane had released its worktree and was mid-turn. The coordinator retries.
     case 'finishing':
       return { label: 'not delivered · lane finishing', tone: 'warn' }
-    // The retire's two fallbacks (review round 3, R3-6). Both leave the task on the board, and the
-    // lane WAS running, so neither may borrow `queued`'s "lane wasn't running".
+    // The retire's two fallbacks (review round 3, R3-6). Both leave the task queued for the lane
+    // (Team lists it), and the lane WAS running, so neither may borrow `queued`'s "lane wasn't
+    // running".
     case 'retiring':
       return { label: 'queued · ending the released lane first', tone: 'warn' }
     case 'not-retired':

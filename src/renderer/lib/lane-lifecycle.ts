@@ -344,7 +344,7 @@ export function releasedClosePlan(o: { released: boolean; auto: boolean; reason?
  *  beside the close left two live lanes on the role whenever the close was abandoned, while the
  *  coordinator had been told the old one ended. A lane that took work is a working lane again, so
  *  the task goes into it, as a dispatch to it would now. An unconfirmed close touches nothing and
- *  the task stays queued on the board. */
+ *  the task stays queued for the role, listed on its lane on Team. */
 export function afterRetireClose(
   outcome: 'closed' | 'took-work' | 'unconfirmed',
   /** Is the old lane's pty still live? A release is also settled when the pty EXITS, so a lane the
