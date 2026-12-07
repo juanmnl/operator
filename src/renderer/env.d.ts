@@ -81,6 +81,9 @@ declare global {
       artifactStaleUndelivered: (role: string, before: string, projectId?: string) => Promise<ArtifactReport[]>
       /** One line for `~/.operator/logs/announce.log` — what an announce pass did, and why. */
       announceLog: (line: string) => void
+      /** Has a lane reported since `since`, under one of its terminal ids or naming the task? Asked by
+       *  lib/lane-alerts before it tells a coordinator a lane owes a report. */
+      artifactHasReportSince?: (q: { since: string; terminalIds: string[]; taskId?: string; projectId?: string }) => Promise<boolean>
       /** `operator__task_status` signals not yet applied to projects.json. */
       artifactPendingStatus: () => Promise<ArtifactStatusEvent[]>
       /** Ack AFTER the task is written through, so a crash replays rather than drops. */

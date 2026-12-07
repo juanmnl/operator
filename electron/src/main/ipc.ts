@@ -241,6 +241,16 @@ export function registerIpc(d: Deps): void {
       if (!projectId) { noteUnscopedAnnounce(String(role)); return [] }
       return d.artifacts.staleUndeliveredFor(String(role), String(before), String(projectId))
     },
+    artifactHasReportSince: async (q) => {
+      const o = (q ?? {}) as { since?: unknown; terminalIds?: unknown; taskId?: unknown; projectId?: unknown }
+      if (typeof o.since !== 'string' || !Array.isArray(o.terminalIds)) return false
+      return d.artifacts.hasReportSince({
+        since: o.since,
+        terminalIds: o.terminalIds.filter((x): x is string => typeof x === 'string'),
+        taskId: typeof o.taskId === 'string' ? o.taskId : null,
+        projectId: typeof o.projectId === 'string' ? o.projectId : null,
+      })
+    },
     artifactPendingStatus: async () => d.artifacts.pendingStatus(),
     artifactAckStatus: async (ids) => { d.artifacts.markApplied(ids) },
 

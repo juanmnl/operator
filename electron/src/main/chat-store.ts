@@ -588,6 +588,22 @@ export class ArtifactStore {
     return rows.map(rowToReport)
   }
 
+  /** Has a lane filed a report since `since`? One counts when it was filed under one of
+   *  `terminalIds` (every id the lane has had this run: a resume in place changes it) or names
+   *  `taskId`, and its project is `projectId` or unrecorded. For the renderer's lane alerts
+   *  (lib/lane-alerts), which must not answer from its newest-200 cache. */
+  hasReportSince(q: { since: string; terminalIds: string[]; taskId?: string | null; projectId?: string | null }): boolean {
+    const ids = q.terminalIds.filter((x) => typeof x === 'string' && x)
+    const taskId = q.taskId || null
+    if (!ids.length && !taskId) return false
+    const byId = ids.length ? `terminal_id IN (${ids.map(() => '?').join(', ')})` : '0'
+    const row = this.db.prepare(
+      `SELECT 1 FROM reports WHERE at >= ? AND (${byId} OR task_id = ?)
+          AND (? IS NULL OR project_id IS NULL OR project_id = ?) LIMIT 1`,
+    ).get(q.since, ...ids, taskId, q.projectId ?? null, q.projectId ?? null)
+    return !!row
+  }
+
   // ── dispatch over the bus ──────────────────────────────────────────────────────────────────
 
   /** Ask the app where a dispatch should go. Returns the row id to poll on. */

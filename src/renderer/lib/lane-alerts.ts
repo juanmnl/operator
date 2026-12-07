@@ -17,6 +17,16 @@ import { COORDINATOR_ROLE_IDS } from './dispatch'
 // waited two minutes its task already reads done. Tasks the user started from Team carry no
 // `fromRoleId` and are never alerted on.
 //
+// WHEN IDENTITY IS UNCERTAIN, NOTHING IS SENT. A wrong "ended without reporting" makes a coordinator
+// redo finished work; a missing line costs a wait. So:
+// - A task is this lane's when its terminal id is one the lane has had in this run (or its Claude
+//   session id is the lane's).
+// - A report counts when it was filed under ANY terminal id the lane has had in this run (a resume
+//   in place gives the lane a new id; the report keeps the old one) or names the task, and it was
+//   filed since the task started. The store is asked (`stillOwed`), not the renderer's newest-200
+//   cache, which covers under five days while renderers stay up longer. No answer from the store
+//   means no line.
+//
 // EXTENSION POINT: PERMISSION PROMPTS. No phase exists for a lane stopped at a permission prompt
 // (it reads `running`; see lib/needs-you). When one does, add `'approval'` to `LaneAlertKind`, treat
 // it in `stallKindOf` like `asking`, and give it a line in `alertLine`. The book, the timing and the
@@ -38,6 +48,9 @@ export interface AlertLane {
   phase?: string
   status?: string
   question?: string
+  /** Every terminal id this lane has had in this run, `terminalId` included. A resume in place
+   *  (DashboardView `spawnInPlace`) gives the lane a new id, and its earlier reports keep the old. */
+  terminalIds?: readonly string[]
 }
 
 export interface AlertTab { id: string; key: string; projectId?: string; roleId?: string; ended?: boolean }
@@ -55,25 +68,51 @@ const isCoordinatorRole = (roleId: string | undefined | null): boolean =>
 
 const startedMs = (t: Pick<ProjectTask, 'startedAt' | 'createdAt'>): number => Date.parse(t.startedAt ?? t.createdAt)
 
-/** The task this lane owes a coordinator a report on, or null. See the header for the rule. */
-export function owedTask(
-  lane: Pick<AlertLane, 'terminalId' | 'projectId' | 'roleId' | 'claudeSessionId'>,
-  tasks: readonly ProjectTask[],
-  reports: readonly Pick<ArtifactReport, 'terminalId' | 'projectId' | 'at'>[],
-): ProjectTask | null {
+type OwedLane = Pick<AlertLane, 'terminalId' | 'projectId' | 'roleId' | 'claudeSessionId' | 'terminalIds'>
+
+const idsOf = (lane: Pick<AlertLane, 'terminalId' | 'terminalIds'>): readonly string[] =>
+  lane.terminalIds?.includes(lane.terminalId) ? lane.terminalIds : [...(lane.terminalIds ?? []), lane.terminalId]
+
+/** The task this lane may owe a coordinator a report on, or null: its newest task in this run, when
+ *  a coordinator dispatched it. Whether a report came since is `stillOwed`'s question. */
+export function owedTask(lane: OwedLane, tasks: readonly ProjectTask[]): ProjectTask | null {
   if (isCoordinatorRole(lane.roleId)) return null
-  // Matched by session id first: `terminalId` is a per-run counter that collides across runs.
-  const mine = tasks.filter((t) => (lane.claudeSessionId && t.claudeSessionId
-    ? t.claudeSessionId === lane.claudeSessionId
-    : t.terminalId === lane.terminalId) && t.status !== 'queued')
+  const ids = idsOf(lane)
+  const mine = tasks.filter((t) => t.status !== 'queued'
+    // Two different session ids are two conversations, whatever the terminal says.
+    && (lane.claudeSessionId && t.claudeSessionId
+      ? t.claudeSessionId === lane.claudeSessionId
+      : !!t.terminalId && ids.includes(t.terminalId)))
   if (!mine.length) return null
   const newest = mine.reduce((a, b) => (startedMs(b) > startedMs(a) ? b : a))
-  if (!isCoordinatorRole(newest.fromRoleId)) return null
-  const since = startedMs(newest)
-  const reported = reports.some((r) => r.terminalId === lane.terminalId
-    && (!r.projectId || !lane.projectId || r.projectId === lane.projectId)
-    && Date.parse(r.at) >= since)
-  return reported ? null : newest
+  return isCoordinatorRole(newest.fromRoleId) ? newest : null
+}
+
+/** What answers "has this lane reported on this task?": the store's question (main
+ *  `hasReportSince`) and the cache's. */
+export interface ReportQuery { since: string; terminalIds: string[]; taskId: string; projectId?: string }
+
+export function reportQueryFor(lane: Pick<AlertLane, 'terminalId' | 'terminalIds' | 'projectId'>, task: Pick<ProjectTask, 'id' | 'startedAt' | 'createdAt'>): ReportQuery {
+  return { since: new Date(startedMs(task)).toISOString(), terminalIds: [...idsOf(lane)], taskId: task.id, projectId: lane.projectId }
+}
+
+/** Does this report answer the query? Same rule as main's `hasReportSince`. */
+export function reportCovers(r: Pick<ArtifactReport, 'terminalId' | 'projectId' | 'at'> & { taskId?: string | null }, q: ReportQuery): boolean {
+  return (q.terminalIds.includes(r.terminalId) || (!!r.taskId && r.taskId === q.taskId))
+    && (!r.projectId || !q.projectId || r.projectId === q.projectId)
+    && Date.parse(r.at) >= Date.parse(q.since)
+}
+
+/** Is the report still owed? False when the cache already holds one, and false when the store can't
+ *  be asked or doesn't answer: an unanswered question sends nothing. */
+export async function stillOwed(
+  q: ReportQuery,
+  cached: readonly (Pick<ArtifactReport, 'terminalId' | 'projectId' | 'at'> & { taskId?: string | null })[],
+  ask: ((q: ReportQuery) => Promise<boolean>) | undefined,
+): Promise<boolean> {
+  if (cached.some((r) => reportCovers(r, q))) return false
+  if (!ask) return false
+  try { return (await ask(q)) === false } catch { return false }
 }
 
 /** The live coordinator tab to tell about this task's lane: the dispatching role's tab in the same
@@ -90,12 +129,13 @@ export function stallKindOf(lane: Pick<AlertLane, 'phase' | 'status'>): 'asking'
   return lane.phase === 'asking' ? 'asking' : null
 }
 
-/** How the task reads to a coordinator when its lane ends without a report. */
-export function taskStateWords(task: Pick<ProjectTask, 'status' | 'blockedAt'>, saidDone: boolean, closeOutcome?: 'done' | 'abandoned'): string {
+/** How the task reads to a coordinator when its lane ends without a report. `calledTaskStatusDone`:
+ *  the lane called `task_status(…, 'done')` since the task started. A report is not that call. */
+export function taskStateWords(task: Pick<ProjectTask, 'status' | 'blockedAt'>, calledTaskStatusDone: boolean, closeOutcome?: 'done' | 'abandoned'): string {
   if (task.status === 'running' && task.blockedAt) return 'blocked'
   if (task.status === 'abandoned' || closeOutcome === 'abandoned') return 'abandoned'
   if (task.status === 'running') return 'unfinished: it was still running when the lane ended'
-  if (saidDone) return 'marked done by the lane with task_status, with no report'
+  if (calledTaskStatusDone) return 'marked done by the lane with task_status, with no report'
   return 'closed by Operator when the lane stopped working, not marked done by the lane'
 }
 

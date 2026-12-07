@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest'
 import type { ProjectTask } from '../../shared/types'
 import {
   owedTask, coordinatorTabFor, taskStateWords, alertLine, askingDue, alertStillTrue, enqueueAlert, dropAlert,
-  ASKING_ALERT_AFTER_MS, type AskingBook, type LaneAlert,
+  reportQueryFor, reportCovers, stillOwed,
+  ASKING_ALERT_AFTER_MS, type AskingBook, type LaneAlert, type ReportQuery,
 } from './lane-alerts'
 
 const task = (over: Partial<ProjectTask> = {}): ProjectTask => ({
@@ -12,39 +13,83 @@ const task = (over: Partial<ProjectTask> = {}): ProjectTask => ({
 const lane = { terminalId: 't3', projectId: 'p1', roleId: 'code', claudeSessionId: 'S3', laneName: 'Code' }
 
 describe('owedTask', () => {
-  it('is the lane’s newest task when a coordinator dispatched it and no report came since', () => {
-    expect(owedTask(lane, [task()], [])?.id).toBe('task-1')
+  it('is the lane’s newest task when a coordinator dispatched it', () => {
+    expect(owedTask(lane, [task()])?.id).toBe('task-1')
   })
 
   it('is owed whatever the status: a question ends the turn, and the turn end closes the task', () => {
-    expect(owedTask(lane, [task({ status: 'done', doneAt: '2026-12-07T10:05:00Z' })], [])?.id).toBe('task-1')
-  })
-
-  it('nothing once the lane reported after the task started', () => {
-    expect(owedTask(lane, [task()], [{ terminalId: 't3', projectId: 'p1', at: '2026-12-07T10:30:00Z' }])).toBeNull()
-  })
-
-  it('a report from before the task (or another project) does not count', () => {
-    expect(owedTask(lane, [task()], [{ terminalId: 't3', projectId: 'p1', at: '2026-12-07T09:00:00Z' }])?.id).toBe('task-1')
-    expect(owedTask(lane, [task()], [{ terminalId: 't3', projectId: 'p2', at: '2026-12-07T10:30:00Z' }])?.id).toBe('task-1')
+    expect(owedTask(lane, [task({ status: 'done', doneAt: '2026-12-07T10:05:00Z' })])?.id).toBe('task-1')
   })
 
   it('nothing for a task the user started, or one another worker dispatched', () => {
-    expect(owedTask(lane, [task({ fromRoleId: undefined })], [])).toBeNull()
-    expect(owedTask(lane, [task({ fromRoleId: 'research' })], [])).toBeNull()
+    expect(owedTask(lane, [task({ fromRoleId: undefined })])).toBeNull()
+    expect(owedTask(lane, [task({ fromRoleId: 'research' })])).toBeNull()
   })
 
   it('only the newest task counts: a later task from the user replaces the coordinator’s', () => {
     const later = task({ id: 'task-2', fromRoleId: undefined, startedAt: '2026-12-07T11:00:00Z' })
-    expect(owedTask(lane, [task(), later], [])).toBeNull()
+    expect(owedTask(lane, [task(), later])).toBeNull()
   })
 
   it('matches by session id, so a previous run’s t3 is not this lane', () => {
-    expect(owedTask(lane, [task({ claudeSessionId: 'OLD' })], [])).toBeNull()
+    expect(owedTask(lane, [task({ claudeSessionId: 'OLD' })])).toBeNull()
+  })
+
+  it('matches a task stamped with an earlier id of a lane resumed in place', () => {
+    const resumed = { ...lane, terminalId: 't12', claudeSessionId: undefined, terminalIds: ['t3', 't12'] }
+    expect(owedTask(resumed, [task({ claudeSessionId: undefined })])?.id).toBe('task-1')
   })
 
   it('never for a coordinator’s own lane', () => {
-    expect(owedTask({ ...lane, roleId: 'operator' }, [task()], [])).toBeNull()
+    expect(owedTask({ ...lane, roleId: 'operator' }, [task()])).toBeNull()
+  })
+})
+
+describe('whether the report is still owed', () => {
+  const ask = (answer: boolean) => { const calls: ReportQuery[] = []; return { calls, fn: async (q: ReportQuery) => { calls.push(q); return answer } } }
+
+  it('the query carries every id the lane has had, the task, the project and the task start', () => {
+    const q = reportQueryFor({ terminalId: 't12', terminalIds: ['t3', 't12'], projectId: 'p1' }, task())
+    expect(q).toEqual({ since: '2026-12-07T10:00:00.000Z', terminalIds: ['t3', 't12'], taskId: 'task-1', projectId: 'p1' })
+    expect(reportQueryFor({ terminalId: 't3', projectId: 'p1' }, task()).terminalIds).toEqual(['t3'])
+  })
+
+  it('a report counts under any of the lane’s ids, or naming the task, filed since it started', () => {
+    const q = reportQueryFor({ terminalId: 't12', terminalIds: ['t3', 't12'], projectId: 'p1' }, task())
+    expect(reportCovers({ terminalId: 't3', projectId: 'p1', at: '2026-12-07T10:30:00Z' }, q)).toBe(true)
+    expect(reportCovers({ terminalId: 't40', projectId: 'p1', at: '2026-12-07T10:30:00Z', taskId: 'task-1' }, q)).toBe(true)
+    expect(reportCovers({ terminalId: 't3', projectId: 'p1', at: '2026-12-07T09:00:00Z' }, q)).toBe(false)
+    expect(reportCovers({ terminalId: 't3', projectId: 'p2', at: '2026-12-07T10:30:00Z' }, q)).toBe(false)
+    expect(reportCovers({ terminalId: 't40', projectId: 'p1', at: '2026-12-07T10:30:00Z' }, q)).toBe(false)
+  })
+
+  // Review M1, the resume case: Code reports as t7, is suspended, resumes as t12, is closed.
+  it('regression: a report filed under the lane’s id from before a resume in place means nothing is owed', async () => {
+    const resumed = { ...lane, terminalId: 't12', claudeSessionId: undefined, terminalIds: ['t7', 't12'] }
+    const t = owedTask(resumed, [task({ terminalId: 't12', claudeSessionId: undefined })])!
+    const q = reportQueryFor(resumed, t)
+    const store = ask(false)
+    expect(await stillOwed(q, [{ terminalId: 't7', projectId: 'p1', at: '2026-12-07T10:30:00Z' }], store.fn)).toBe(false)
+    // Off the cache too: the store is asked with the old id in the list.
+    const store2 = ask(true)
+    expect(await stillOwed(q, [], store2.fn)).toBe(false)
+    expect(store2.calls[0].terminalIds).toEqual(['t7', 't12'])
+  })
+
+  // Review M1, the cache case: the report is older than the newest 200 the renderer holds.
+  it('regression: a report that has dropped out of the cache is found in the store', async () => {
+    const store = ask(true)
+    expect(await stillOwed(reportQueryFor(lane, task()), [], store.fn)).toBe(false)
+    expect(store.calls).toHaveLength(1)
+  })
+
+  it('owed only when the store answers that no report came', async () => {
+    expect(await stillOwed(reportQueryFor(lane, task()), [], ask(false).fn)).toBe(true)
+  })
+
+  it('nothing is sent when the store cannot be asked or fails', async () => {
+    expect(await stillOwed(reportQueryFor(lane, task()), [], undefined)).toBe(false)
+    expect(await stillOwed(reportQueryFor(lane, task()), [], async () => { throw new Error('ipc') })).toBe(false)
   })
 })
 

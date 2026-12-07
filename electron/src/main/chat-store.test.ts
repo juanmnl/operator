@@ -98,6 +98,23 @@ describe('ArtifactStore', () => {
   it('markApplied with no ids is a no-op, not an error', () => {
     expect(() => store.markApplied([])).not.toThrow()
   })
+
+  // Review M1: the lane alerts ask this rather than the renderer's newest-200 cache, with every
+  // terminal id the lane has had (a resume in place changes it).
+  it('hasReportSince: under any of the lane’s ids, or naming the task, since the task started', () => {
+    const s = new ArtifactStore(join(SANDBOX, 'artifacts-has-report.db'))
+    s.insertReport('2026-12-07T10:30:00.000Z', 't7', 'p1', 'code', null, 'before the resume', '[]')
+    for (let i = 0; i < 250; i++) s.insertReport('2026-12-07T11:00:00.000Z', `t${100 + i}`, 'p2', 'code', null, 'noise', '[]')
+    const q = { since: '2026-12-07T10:00:00.000Z', terminalIds: ['t7', 't12'], taskId: 'task-1', projectId: 'p1' }
+    expect(s.hasReportSince(q)).toBe(true)
+    expect(s.hasReportSince({ ...q, terminalIds: ['t12'] })).toBe(false)
+    expect(s.hasReportSince({ ...q, since: '2026-12-07T10:31:00.000Z' })).toBe(false)
+    expect(s.hasReportSince({ ...q, projectId: 'p9' })).toBe(false)
+    s.insertReport('2026-12-07T10:40:00.000Z', 't40', 'p1', 'code', 'task-1', 'names the task', '[]')
+    expect(s.hasReportSince({ ...q, terminalIds: [] })).toBe(true)
+    expect(s.hasReportSince({ ...q, terminalIds: [], taskId: null })).toBe(false)
+    s.close()
+  })
 })
 
 // The inbox replayed its whole history at the coordinator on every launch: `delivered_at` was

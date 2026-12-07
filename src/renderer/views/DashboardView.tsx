@@ -84,7 +84,7 @@ import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
 import { emptyNotifyBook, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, notificationsEnabled, type NotifyBook } from '../lib/needs-you'
-import { alertLine, alertStillTrue, askingDue, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, taskStateWords, type AlertLane, type AskingBook, type LaneAlert } from '../lib/lane-alerts'
+import { alertLine, alertStillTrue, askingDue, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, reportQueryFor, stillOwed, taskStateWords, type AlertLane, type AskingBook, type LaneAlert, type ReportQuery } from '../lib/lane-alerts'
 import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
 import { isAppChord } from '../lib/key-routing'
@@ -1210,13 +1210,28 @@ export function DashboardView() {
   /** When Operator spawned each pty, so a message typed into a lane that is still starting can wait
    *  for it (`whenLaneReady`). Absent for a lane it did not just start. */
   const spawnedAtRef = useRef(new Map<string, number>())
+  /** Every terminal id each lane has had in this renderer's life, by lane key, oldest first. A resume
+   *  in place (`spawnInPlace`) appends; any other spawn starts the list again, so a key reused for a
+   *  new launch does not inherit the last lane's ids. Read by the lane alerts (lib/lane-alerts), which
+   *  match a lane's reports under any of its ids. Lost on reload, which only makes them send less:
+   *  the lane's first spawn then reads as its current pty's. */
+  const laneIdsRef = useRef(new Map<string, string[]>())
   /** THE ONE WAY A LANE'S PTY IS SPAWNED here, so every path stamps `spawnedAtRef`: a launch, a
    *  restore (the project-resume card), and a resume in place. The restore path did not, and the
    *  lanes the card brought back read as quiet since their last transcript record and were
    *  suspended again on the next tick (QA final pass, O2). */
-  const spawnLanePty = async (cwd: string, launchOptions: Record<string, unknown>) => {
+  const spawnLanePty = async (cwd: string, launchOptions: Record<string, unknown>, resumedFrom?: string) => {
     const result = await window.operator.terminalSpawn(cwd, launchOptions)
-    if (result) spawnedAtRef.current.set(result.terminalId, Date.now())
+    if (result) {
+      spawnedAtRef.current.set(result.terminalId, Date.now())
+      const key = launchOptions.laneKey
+      if (typeof key === 'string' && key) {
+        // Only an id spawned in this run continues the list: a tab carried over from an earlier run
+        // holds a counter this run may have handed to another lane.
+        const before = resumedFrom && spawnedAtRef.current.has(resumedFrom) ? (laneIdsRef.current.get(key) ?? [resumedFrom]) : []
+        laneIdsRef.current.set(key, [...before, result.terminalId])
+      }
+    }
     return result
   }
   /** Claude session ids whose transcript holds a turn (main `conversationsWithTurn`). Positives only:
@@ -3186,6 +3201,10 @@ export function DashboardView() {
    *  the worst case is a lane that stays up until it reports again. Persisting it would make the
    *  failure point the other way — a stale stamp closing a lane that is mid-turn. */
   const doneReportsRef = useRef<Record<string, string>>({})
+  /** When each lane last called `task_status(…, 'done')`, by lane KEY (a resume in place keeps it).
+   *  Only that call: `doneReportsRef` also takes reports, and a coordinator told a lane "marked done
+   *  with task_status" must not be told it about a lane that only reported (lib/lane-alerts). */
+  const taskStatusDoneRef = useRef(new Map<string, string>())
 
   // THE ARTIFACT PLANE'S COMPLETION SIGNAL, applied here.
   //
@@ -3231,6 +3250,7 @@ export function DashboardView() {
             const tab = terminalsRef.current.find((t) => t.id === ev.terminalId)
             if (tab && (!ev.projectId || ev.projectId === tab.projectId)) {
               doneReportsRef.current[ev.terminalId] = ev.at
+              taskStatusDoneRef.current.set(tab.key, ev.at)
             }
           }
           // Resolve the project from the EVENT first, then from the lane that sent it — a lane
@@ -3993,6 +4013,7 @@ export function DashboardView() {
       finishTasks = finish()
     }
     delete doneReportsRef.current[terminalId]
+    if (tab) { taskStatusDoneRef.current.delete(tab.key); laneIdsRef.current.delete(tab.key) }
     // If this was a worktree session, clean up the worktree directory afterwards.
     // Branch is intentionally left intact — user may want to merge or review later.
     // A lane in the main checkout has neither field, and `cwd === sourceCwd` is refused as well:
@@ -4178,7 +4199,7 @@ export function DashboardView() {
         initialPrompt: opts.initialPrompt,
       },
     )
-    const result = await spawnLanePty(opts.cwd ?? tab.cwd, { ...launchOptions, laneKey: tab.key })
+    const result = await spawnLanePty(opts.cwd ?? tab.cwd, { ...launchOptions, laneKey: tab.key }, tab.id)
     if (!result) return null
     const next: TerminalTab = {
       ...tab,
@@ -5435,29 +5456,37 @@ export function DashboardView() {
     const session = [...sessionsRef.current].reverse().find((x) => x.terminalId === tab.id)
     const project = projectsRef.current.find((p) => p.id === tab.projectId)
     const role = (project?.roster ?? []).find((r) => r.id === tab.roleId)
+    const known = laneIdsRef.current.get(tab.key) ?? []
+    const terminalIds = known.includes(tab.id) ? known : [tab.id]
     return {
       terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId,
+      terminalIds,
       laneName: session ? sessionLabel({ session, role, customName: customNamesRef.current[session.id] }) : (role?.name ?? tab.roleId ?? 'A lane'),
       claudeSessionId: session && !session.id.startsWith('local-') ? session.id : undefined,
       phase: session?.phase, status: tab.ended ? 'ended' : session?.status, question: session?.question,
     }
   }, [])
-  /** The line for a lane that is ending, worked out BEFORE its tasks are closed, or null when it owes
-   *  no coordinator a report. Marks the lane handled; `forgetGone` undoes that when the close is
-   *  called off. */
-  const prepareGone = (tab: TerminalTab, closeOutcome?: 'done' | 'abandoned'): { key: string; alert: LaneAlert } | null => {
+  /** The line for a lane that is ending, worked out BEFORE its tasks are closed, or null when it can
+   *  owe no coordinator a report. Marks the lane handled; `forgetGone` undoes that when the close is
+   *  called off. Whether a report came is asked of the store when the line is committed. */
+  type PreparedGone = { key: string; alert: LaneAlert; query: ReportQuery }
+  const prepareGone = (tab: TerminalTab, closeOutcome?: 'done' | 'abandoned'): PreparedGone | null => {
     if (goneHandledRef.current.has(tab.id)) return null
     goneHandledRef.current.add(tab.id)
     const lane = alertLaneOf(tab)
-    const task = owedTask(lane, projectsRef.current.find((p) => p.id === tab.projectId)?.tasks ?? [], reportsRef.current)
+    const task = owedTask(lane, projectsRef.current.find((p) => p.id === tab.projectId)?.tasks ?? [])
     const coord = task && coordinatorTabFor(lane, task, terminalsRef.current)
     if (!task || !coord) return null
-    const said = doneReportsRef.current[tab.id]
-    const saidDone = !!said && Date.parse(said) >= Date.parse(task.startedAt ?? task.createdAt)
-    return { key: coord.key, alert: { kind: 'gone', laneTerminalId: tab.id, line: alertLine('gone', lane, task, taskStateWords(task, saidDone, closeOutcome)) } }
+    const said = taskStatusDoneRef.current.get(tab.key)
+    const calledDone = !!said && Date.parse(said) >= Date.parse(task.startedAt ?? task.createdAt)
+    return { key: coord.key, query: reportQueryFor(lane, task), alert: { kind: 'gone', laneTerminalId: tab.id, line: alertLine('gone', lane, task, taskStateWords(task, calledDone, closeOutcome)) } }
   }
-  const commitGone = (prepared: { key: string; alert: LaneAlert } | null) => {
-    if (prepared) enqueueAlert(laneAlertsRef.current, prepared.key, prepared.alert)
+  /** Queue the line once the lane is really ending, if the store says no report came. */
+  const commitGone = (prepared: PreparedGone | null) => {
+    if (!prepared) return
+    void stillOwed(prepared.query, reportsRef.current, window.operator.artifactHasReportSince).then((owed) => {
+      if (owed) enqueueAlert(laneAlertsRef.current, prepared.key, prepared.alert)
+    })
   }
   const forgetGone = (terminalId: string) => { goneHandledRef.current.delete(terminalId) }
   const laneGoneRef = useRef({ prepareGone, commitGone, forgetGone })
@@ -5471,10 +5500,13 @@ export function DashboardView() {
       for (const k of [...laneAlertsRef.current.keys()]) if (!keys.has(k)) laneAlertsRef.current.delete(k)
       const lanes = tabs.map(alertLaneOf)
       for (const lane of askingDue(askingBookRef.current, lanes, Date.now())) {
-        const task = owedTask(lane, projectsRef.current.find((p) => p.id === lane.projectId)?.tasks ?? [], reportsRef.current)
+        const task = owedTask(lane, projectsRef.current.find((p) => p.id === lane.projectId)?.tasks ?? [])
         const coord = task && coordinatorTabFor(lane, task, tabs)
-        if (!coord) continue
-        enqueueAlert(laneAlertsRef.current, coord.key, { kind: 'asking', laneTerminalId: lane.terminalId, line: alertLine('asking', lane) })
+        if (!task || !coord) continue
+        const alert: LaneAlert = { kind: 'asking', laneTerminalId: lane.terminalId, line: alertLine('asking', lane) }
+        void stillOwed(reportQueryFor(lane, task), reportsRef.current, window.operator.artifactHasReportSince).then((owed) => {
+          if (owed) enqueueAlert(laneAlertsRef.current, coord.key, alert)
+        })
       }
     }, ANNOUNCE_TICK_MS)
     return () => clearInterval(t)
