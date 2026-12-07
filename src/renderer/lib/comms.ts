@@ -201,9 +201,8 @@ export function reportsForTask(taskId: string, reports: readonly ArtifactReport[
  *
  *  SHORT ON PURPOSE, and it is not the report. The audit is emphatic that reports must keep the
  *  property `OPERATOR-REPLY` lacks — no racing a paste against the TUI's composer, no truncation
- *  cap standing in for a receipt — so this announces and points, and the text stays where it can
- *  be read without a delivery race: on the task if the lane named one, in the project's Comms
- *  timeline either way. */
+ *  cap standing in for a receipt — so this announces and points, and the coordinator pulls the
+ *  text itself with `read_report`, which has no delivery race. */
 /** How old an unannounced report may be and still be announced on its own line. Older ones are
  *  folded into ONE summary line (`staleSummary`) and then marked delivered, so a nine-day backlog
  *  does not come back as nine days of lines (the announce pass in DashboardView). Twelve hours
@@ -217,8 +216,14 @@ export function announceCutoff(now: number): string {
 
 export function announcement(report: ArtifactReport): string {
   const from = report.roleId || report.terminalId
-  const where = report.taskId ? 'on its task card' : 'in the project Comms log'
-  return `[Operator] report #${report.id} from ${from}: ${headline(report.summary, 80)} — full text ${where}`
+  // NAMES THE TOOL. The task card and the Comms log are screens; the coordinator cannot see either,
+  // so pointing it there left it with an 80-character headline and no way to the rest.
+  return `[Operator] report #${report.id} from ${from}: ${headline(report.summary, 80)} — read it with ${readReportCall(report.id)}`
+}
+
+/** How a coordinator reads a report in full: `read_report` on Operator's MCP server. */
+export function readReportCall(id: number | string): string {
+  return `mcp__operator__read_report(${id})`
 }
 
 /** Is this lane BETWEEN TURNS, i.e. safe to paste one announcement line into?
@@ -377,7 +382,7 @@ export const STALE_SUMMARY_MAX_IDS = 20
  *  Expiry used to mark them delivered and type NOTHING, so a coordinator that was starved or
  *  asleep for twelve hours lost the report without a trace (Design's #1789, 2026-10-02). One line
  *  keeps what the cutoff was for — no backlog replayed as a wall of lines — and still tells the
- *  coordinator which lanes reported and where the text is. Grouped by lane, oldest first. */
+ *  coordinator which lanes reported and how to read them. Grouped by lane, oldest first. */
 export function staleSummary(reports: readonly ArtifactReport[]): string {
   const byLane = new Map<string, number[]>()
   for (const r of [...reports].sort((a, b) => a.id - b.id).slice(0, STALE_SUMMARY_MAX_IDS)) {
@@ -388,5 +393,5 @@ export function staleSummary(reports: readonly ArtifactReport[]): string {
   const more = reports.length > STALE_SUMMARY_MAX_IDS ? ` and ${reports.length - STALE_SUMMARY_MAX_IDS} more` : ''
   const n = reports.length
   const hours = REPORT_ANNOUNCE_MAX_AGE_MS / 3_600_000
-  return `[Operator] ${n} ${n === 1 ? 'report' : 'reports'} older than ${hours} h ${n === 1 ? 'was' : 'were'} not announced while you were busy or away: ${listed}${more} — full text in the Comms log`
+  return `[Operator] ${n} ${n === 1 ? 'report' : 'reports'} older than ${hours} h ${n === 1 ? 'was' : 'were'} not announced while you were busy or away: ${listed}${more} — read each with ${readReportCall('<id>')}`
 }
