@@ -13,6 +13,7 @@ export interface NeedsYouNotice { terminalId: string; title: string; body: strin
 interface NotificationLike {
   on(event: 'click' | 'close', cb: () => void): unknown
   show(): void
+  close(): void
 }
 
 interface WindowLike {
@@ -35,6 +36,9 @@ export interface NotifierDeps {
  *  whatever the renderer sends. */
 const TITLE_MAX = 120
 const BODY_MAX = 160
+/** Notifications held at once. macOS does not reliably emit `close`, so one never clicked or
+ *  dismissed would otherwise stay in the map for the life of the app. The oldest goes first. */
+export const LIVE_MAX = 20
 const clip = (s: unknown, max: number) => {
   const chars = [...String(s ?? '').split('\n')[0]]
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('')
@@ -42,8 +46,16 @@ const clip = (s: unknown, max: number) => {
 
 export function createNeedsYouNotifier(d: NotifierDeps) {
   // HELD UNTIL CLICKED OR CLOSED. A notification object that is garbage-collected loses its click
-  // handler on macOS, so the click would do nothing. One per lane: a newer stall replaces the old.
+  // handler on macOS, so the click would do nothing. One per lane: a newer stall CLOSES the old one
+  // (an entry left in Notification Center with nothing holding it has a dead click), and past
+  // LIVE_MAX the oldest is closed too.
   const live = new Map<string, NotificationLike>()
+  const drop = (id: string) => {
+    const old = live.get(id)
+    if (!old) return
+    live.delete(id)
+    try { old.close() } catch { /* already gone */ }
+  }
   let lastBadge = -1
   return {
     notify(n: NeedsYouNotice): boolean {
@@ -59,7 +71,9 @@ export function createNeedsYouNotifier(d: NotifierDeps) {
         d.opened(id)
       })
       note.on('close', () => { if (live.get(id) === note) live.delete(id) })
+      drop(id)
       live.set(id, note)
+      while (live.size > LIVE_MAX) drop(live.keys().next().value as string)
       note.show()
       return true
     },

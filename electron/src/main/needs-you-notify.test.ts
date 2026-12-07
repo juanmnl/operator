@@ -1,18 +1,19 @@
 import { describe, it, expect } from 'vitest'
-import { createNeedsYouNotifier, type NotifierDeps } from './needs-you-notify'
+import { createNeedsYouNotifier, LIVE_MAX, type NotifierDeps } from './needs-you-notify'
 
 // Fakes only: a real Electron Notification would ask macOS for permission on first show.
 function setup(over: Partial<NotifierDeps> & { focused?: boolean } = {}) {
-  const shown: Array<{ title: string; body: string; handlers: Record<string, () => void> }> = []
+  const shown: Array<{ title: string; body: string; handlers: Record<string, () => void>; closed: number }> = []
   const calls = { showWindow: 0, opened: [] as string[], badges: [] as number[] }
   const notifier = createNeedsYouNotifier({
     isSupported: () => true,
     create: (opts) => {
       const handlers: Record<string, () => void> = {}
-      const entry = { ...opts, handlers }
+      const entry = { ...opts, handlers, closed: 0 }
       return {
         on: (ev, cb) => { handlers[ev] = cb },
         show: () => { shown.push(entry) },
+        close: () => { entry.closed += 1; handlers.close?.() },
       }
     },
     getWindow: () => ({ isDestroyed: () => false, isFocused: () => !!over.focused }),
@@ -63,6 +64,27 @@ describe('needs-you notifier', () => {
     expect(notifier.held()).toBe(2)
     shown[1].handlers.close()
     expect(notifier.held()).toBe(1)
+  })
+
+  // Review L1.
+  it('a newer notification for the same lane closes the older one', () => {
+    const { notifier, shown } = setup()
+    notifier.notify({ terminalId: 't1', title: 'a', body: 'first' })
+    notifier.notify({ terminalId: 't1', title: 'a', body: 'second' })
+    expect(shown[0].closed).toBe(1)
+    expect(shown[1].closed).toBe(0)
+    expect(notifier.held()).toBe(1)
+    // The old one's late close does not drop the new one.
+    shown[0].handlers.close()
+    expect(notifier.held()).toBe(1)
+  })
+
+  it('holds at most LIVE_MAX, closing the oldest', () => {
+    const { notifier, shown } = setup()
+    for (let i = 0; i < LIVE_MAX + 3; i++) notifier.notify({ terminalId: `t${i}`, title: 'a', body: 'b' })
+    expect(notifier.held()).toBe(LIVE_MAX)
+    expect(shown.slice(0, 3).map((x) => x.closed)).toEqual([1, 1, 1])
+    expect(shown[3].closed).toBe(0)
   })
 
   it('sets the badge only when the count changes, and never below zero', () => {
