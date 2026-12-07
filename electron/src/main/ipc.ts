@@ -39,6 +39,7 @@ import type { CheckoutWatcher } from './checkout-health'
 import type { MemoryPressureWatcher } from './memory-pressure'
 import { reapPlan, reap, removeWorktreeDurably, removeSelected, checkAutoRemoval, quickWorktreeList, rescueWorktree, stampSessionClaims } from './worktree-reap'
 import { createLaunchTracker } from './launch-kind'
+import type { NeedsYouNotifier } from './needs-you-notify'
 
 /** One per main process, i.e. per app run: see launch-kind.ts. Module scope, not per registration. */
 const launchTracker = createLaunchTracker()
@@ -79,6 +80,8 @@ export interface Deps {
   /** The kernel's memory-pressure level (memory-pressure.ts). */
   memory?: MemoryPressureWatcher
   getWindow: () => BrowserWindow | null
+  /** The needs-you notification and Dock badge (needs-you-notify.ts). */
+  needsYou?: NeedsYouNotifier
   /** last-run.json (last-run.ts): the previous run's lanes, handed to the renderer at boot. */
   lastRun?: LastRunRecorder
   /** The renderer's lane tabs are back after a launch or reload: release the held dispatches and
@@ -560,6 +563,8 @@ export function registerIpc(d: Deps): void {
     // renderer's 1/s call is not an unhandled-channel warning every second.
     rendererHeartbeat: () => {},
     announceLog: (line) => { void logAnnounce(String(line)) },
+    needsYouNotify: (notice) => { d.needsYou?.notify(notice) },
+    needsYouBadge: (count) => { d.needsYou?.badge(Number(count)) },
   }
 
   for (const [method, handler] of Object.entries(invoke) as Array<[ApiMethod, (...a: unknown[]) => unknown]>) {

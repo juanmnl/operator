@@ -191,6 +191,16 @@ export function derivePhase(
   return 'waiting'
 }
 
+/** The first line of an `AskUserQuestion` call's first question, capped at 160 characters, or ''.
+ *  The input is `{ questions: [{ question, header, options, multiSelect }] }`; only the question
+ *  text is kept, since it is what a notification may show. */
+export function questionLine(input: unknown): string {
+  const qs = input && typeof input === 'object' ? (input as { questions?: unknown }).questions : undefined
+  const first = Array.isArray(qs) ? qs[0] : undefined
+  const q = first && typeof first === 'object' ? (first as { question?: unknown }).question : undefined
+  return typeof q === 'string' ? firstLine(q, 160) : ''
+}
+
 /** The `content` of the notice Claude Code writes after an idle compaction. See `applySystem`. */
 const IDLE_COMPACT_NOTICE = 'Compacted while idle'
 
@@ -348,9 +358,10 @@ export class Track {
   compactions = 0
   lastToolName: string | null = null
   openTools = new Set<string>()
-  /** Open `AskUserQuestion` tool_use ids on the MAIN thread. A subset of `openTools`, removed by
-   *  the same tool_result (answered, declined or interrupted — any result closes the question). */
-  openQuestions = new Set<string>()
+  /** Open `AskUserQuestion` tool_use ids on the MAIN thread, each with the first line of its first
+   *  question ('' when the input carried none). A subset of `openTools`, removed by the same
+   *  tool_result (answered, declined or interrupted — any result closes the question). */
+  openQuestions = new Map<string, string>()
   inSidechain = false
   activeSubagents = 0
   /** Background tasks started and not yet notified as finished: tool_use id → the result record's
@@ -908,7 +919,7 @@ export class Track {
       if (id) this.openTools.add(id)
       // A subagent cannot put a question to the user, and a sidechain record is not the lane's own
       // turn, so only the main thread's calls count.
-      if (id && name === 'AskUserQuestion' && v.isSidechain !== true) this.openQuestions.add(id)
+      if (id && name === 'AskUserQuestion' && v.isSidechain !== true) this.openQuestions.set(id, questionLine(input))
       this.applyTaskTools(name, input)
       // `SendMessage` is the lane's half of a bus dispatch. Remember what address this call was
       // aimed at so its result can be attributed when it lands — the result block carries only
@@ -1007,6 +1018,9 @@ export class Track {
       // assistant turn rather than `0k` with a full-looking bar.
       contextTokens: this.contextTokens || undefined,
       compactions: this.compactions || undefined,
+      // The newest open question's first line, for the macOS notification and the coordinator's
+      // stall line (renderer lib/needs-you, lib/lane-alerts). Absent when none is open.
+      question: [...this.openQuestions.values()].pop() || undefined,
     }
   }
 }

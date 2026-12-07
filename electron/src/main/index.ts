@@ -5,7 +5,7 @@
 // explicitly. That last part is not hygiene theatre — Operator has already lost a window to it
 // (2026-08-14: a stray Finder drop navigated the WKWebView to `file:///…/image.png`, and
 // closing the resulting window killed every lane's pty).
-import { app, BrowserWindow, Menu, session, shell } from 'electron'
+import { app, BrowserWindow, Menu, Notification, session, shell } from 'electron'
 import { join } from 'node:path'
 import { TerminalManager, activePortRanges } from './terminals'
 import { Transcript, type DispatchEvent, type ReplyEvent, type DeliveryEvent, type PromptEvent } from './transcript'
@@ -35,6 +35,7 @@ import { MemoryPressureWatcher, fakePressureFile, pressureSource } from './memor
 import { UpdateCounter, resourceLine, startResourceLog } from './resource-log'
 import { memorySnapshot, readMemTable } from './lane-memory'
 import { LastRunRecorder, lastRunFile } from './last-run'
+import { createNeedsYouNotifier } from './needs-you-notify'
 
 // Bundled to CJS (node-pty is a native CJS addon and a sandboxed preload has no ESM loader),
 // so `__dirname` is the real thing here — `import.meta.url` compiles to an empty string.
@@ -288,8 +289,9 @@ function teardown(): Promise<void> {
 function boot(): void {
   const win = () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null)
 
-  // Operator never sets a Dock badge, so any badge present is one a previewed page set through the
-  // Badging API before the preloads blocked it (see preload/badge-block.ts). Clear it.
+  // Operator's own badge counts lanes that need the user (needs-you-notify.ts) and starts at zero,
+  // so any badge present now is one a previewed page set through the Badging API before the
+  // preloads blocked it (see preload/badge-block.ts). Clear it.
   app.setBadgeCount(0)
   // Service workers are the one context the frame preloads cannot reach. Before the window, so a
   // previewed page's worker never starts without it.
@@ -489,7 +491,17 @@ function boot(): void {
     memory.start()
   }
 
-  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, checkouts, memory: memory ?? undefined, lastRun, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release() } })
+  // A lane that needs the user, while the window is unfocused: a notification whose click opens the
+  // lane, and the Dock badge. The renderer decides which lanes and when (lib/needs-you).
+  const needsYou = createNeedsYouNotifier({
+    isSupported: () => Notification.isSupported(),
+    create: (opts) => new Notification({ ...opts, silent: false }),
+    getWindow: win,
+    showWindow,
+    opened: (terminalId) => { const w = win(); if (w) broadcast(w, 'onNeedsYouOpen', terminalId) },
+    setBadge: (n) => { app.setBadgeCount(n) },
+  })
+  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, checkouts, memory: memory ?? undefined, lastRun, needsYou, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release() } })
   mainWindow = createWindow()
 
   // The menu bar. AFTER the window, because "Show Operator" shows it — and it is the one way

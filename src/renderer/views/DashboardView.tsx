@@ -83,6 +83,7 @@ import { Toasts, ToastMessage } from '../components/Toast'
 import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities } from '../themes'
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
+import { emptyNotifyBook, needsYouLanes, notifyStep, notificationsEnabled, type NotifyBook } from '../lib/needs-you'
 import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
 import { isAppChord } from '../lib/key-routing'
@@ -5587,6 +5588,33 @@ export function DashboardView() {
     }
   }, [sessions])
 
+  // A LANE THAT NEEDS YOU, while the window is unfocused: a macOS notification and the Dock badge.
+  // lib/needs-you decides which lanes and when; main shows them, and shows nothing while the window
+  // has focus. A timer rather than a session effect alone: a coordinator is announced only after it
+  // has stayed between turns for COORDINATOR_SETTLE_MS, and nothing changes when that time passes.
+  //
+  // FOCUS IS `document.hasFocus()`, not the window's blur event: blur also fires when focus moves into
+  // the Preview iframe, which is still the user looking at Operator. hasFocus counts nested frames.
+  // The events only make the pass run at once; the read waits a tick, until focus has moved.
+  const notifyBookRef = useRef<NotifyBook>(emptyNotifyBook())
+  useEffect(() => {
+    const pass = () => {
+      const lanes = needsYouLanes(terminalsRef.current, sessionsRef.current, projectsRef.current,
+        (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }))
+      const r = notifyStep(notifyBookRef.current, lanes, Date.now(), document.hasFocus(), notificationsEnabled())
+      notifyBookRef.current = r.book
+      for (const n of r.notices) window.operator.needsYouNotify?.(n)
+      window.operator.needsYouBadge?.(r.badge)
+    }
+    const soon = () => { window.setTimeout(pass, 0) }
+    window.addEventListener('focus', soon)
+    window.addEventListener('blur', soon)
+    const t = window.setInterval(pass, 1000)
+    return () => { clearInterval(t); window.removeEventListener('focus', soon); window.removeEventListener('blur', soon) }
+  }, [])
+  // A needs-you notification was clicked: main has shown and focused the window; open the lane.
+  useEffect(() => window.operator.onNeedsYouOpen?.((terminalId) => openLaneRef.current(terminalId)), [])
+
   /** ⌘W armed on a mid-turn lane: which one, until when, and the toast that says so. */
   const closeKeyArmRef = useRef<(CloseKeyArm & { toastId: string }) | null>(null)
   /** Close `active`, or arm first when it is mid-turn (lib/close-key). ⌘W and the palette's "Close
@@ -5613,6 +5641,25 @@ export function DashboardView() {
   }
   const closeOrArmRef = useRef(closeOrArm)
   closeOrArmRef.current = closeOrArm
+
+  /** Open a lane by terminal id, in whichever project it is: the ⌘1-9 path, with the project taken
+   *  from the tab, since the tailer's session does not carry one. */
+  const openLane = (terminalId: string) => {
+    const t = terminalsRef.current.find((x) => x.id === terminalId)
+    if (!t) return
+    const hookSession = sessionsRef.current.find((s) => s.terminalId === t.id)
+    if (hookSession) {
+      handleSelectSession({ ...hookSession, projectId: t.projectId ?? hookSession.projectId })
+    } else {
+      setActiveTerminalId(t.id)
+      setActiveSessionId(`local-${t.id}`)
+      setActiveFolderPrefs(null)
+      setGlobalPrefsActive(false)
+      if (t.projectId) setActiveProjectId(t.projectId)
+    }
+  }
+  const openLaneRef = useRef(openLane)
+  openLaneRef.current = openLane
 
   // Global keyboard shortcuts: Cmd+N new session, Cmd+W close active session,
   // Cmd+1..9 switch to local terminal by index.

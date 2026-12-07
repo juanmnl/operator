@@ -1,0 +1,83 @@
+import { describe, it, expect } from 'vitest'
+import { createNeedsYouNotifier, type NotifierDeps } from './needs-you-notify'
+
+// Fakes only: a real Electron Notification would ask macOS for permission on first show.
+function setup(over: Partial<NotifierDeps> & { focused?: boolean } = {}) {
+  const shown: Array<{ title: string; body: string; handlers: Record<string, () => void> }> = []
+  const calls = { showWindow: 0, opened: [] as string[], badges: [] as number[] }
+  const notifier = createNeedsYouNotifier({
+    isSupported: () => true,
+    create: (opts) => {
+      const handlers: Record<string, () => void> = {}
+      const entry = { ...opts, handlers }
+      return {
+        on: (ev, cb) => { handlers[ev] = cb },
+        show: () => { shown.push(entry) },
+      }
+    },
+    getWindow: () => ({ isDestroyed: () => false, isFocused: () => !!over.focused }),
+    showWindow: () => { calls.showWindow += 1 },
+    opened: (id) => { calls.opened.push(id) },
+    setBadge: (n) => { calls.badges.push(n) },
+    ...over,
+  })
+  return { notifier, shown, calls }
+}
+
+describe('needs-you notifier', () => {
+  it('shows a notification while the window is unfocused, and a click focuses the window and opens the lane', () => {
+    const { notifier, shown, calls } = setup()
+    expect(notifier.notify({ terminalId: 't3', title: 'thing · Code', body: 'Which branch?' })).toBe(true)
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toMatchObject({ title: 'thing · Code', body: 'Which branch?' })
+    shown[0].handlers.click()
+    expect(calls.showWindow).toBe(1)
+    expect(calls.opened).toEqual(['t3'])
+    expect(notifier.held()).toBe(0)
+  })
+
+  it('never shows one while the window has focus', () => {
+    const { notifier, shown } = setup({ focused: true })
+    expect(notifier.notify({ terminalId: 't3', title: 'a', body: 'b' })).toBe(false)
+    expect(shown).toHaveLength(0)
+  })
+
+  it('does nothing where notifications are unsupported, or for a malformed notice', () => {
+    const { notifier, shown } = setup({ isSupported: () => false })
+    expect(notifier.notify({ terminalId: 't3', title: 'a', body: 'b' })).toBe(false)
+    expect(setup().notifier.notify({ terminalId: '', title: 'a', body: 'b' })).toBe(false)
+    expect(shown).toHaveLength(0)
+  })
+
+  it('clips to one short line whatever it is sent', () => {
+    const { notifier, shown } = setup()
+    notifier.notify({ terminalId: 't1', title: 'x'.repeat(500), body: `first\n${'secret '.repeat(50)}` })
+    expect([...shown[0].title]).toHaveLength(120)
+    expect(shown[0].body).toBe('first')
+  })
+
+  it('holds each notification until it is clicked or closed', () => {
+    const { notifier, shown } = setup()
+    notifier.notify({ terminalId: 't1', title: 'a', body: 'b' })
+    notifier.notify({ terminalId: 't2', title: 'a', body: 'b' })
+    expect(notifier.held()).toBe(2)
+    shown[1].handlers.close()
+    expect(notifier.held()).toBe(1)
+  })
+
+  it('sets the badge only when the count changes, and never below zero', () => {
+    const { notifier, calls } = setup()
+    notifier.badge(2)
+    notifier.badge(2)
+    notifier.badge(0)
+    notifier.badge(-1)
+    notifier.badge(Number.NaN)
+    expect(calls.badges).toEqual([2, 0])
+  })
+
+  it('keeps the badge at zero while the window has focus', () => {
+    const { notifier, calls } = setup({ focused: true })
+    notifier.badge(3)
+    expect(calls.badges).toEqual([0])
+  })
+})

@@ -132,6 +132,9 @@ export interface AgentSession {
    *  typing or a message (lib/idle-suspend). Its `status` is `ended`. */
   suspended?: boolean
   permissionMode?: string
+  /** While `phase` is `asking`: the first line of the open question, capped at 160 characters.
+   *  Absent when no question is open or its input had no text. */
+  question?: string
   /** Cumulative token usage parsed from the transcript (absent until the first turn). */
   usage?: TokenUsage
 }
