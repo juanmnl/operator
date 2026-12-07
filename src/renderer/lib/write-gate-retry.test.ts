@@ -80,40 +80,12 @@ describe('a write main refuses', () => {
     expect(writes).toEqual([])
   })
 
-  it('the rescue CR: held by main, then sent once main takes it', async () => {
+  it('no bare Return is ever written after a paste, whatever main answers', async () => {
     const c = clock()
     const writes: string[] = []
-    let refuseCr = 2
-    const q = createSubmitQueue({
-      write: (_id, data) => {
-        if (data === '\r' && refuseCr > 0) { refuseCr--; return 'held' as const }
-        writes.push(data)
-        return 'written' as const
-      },
-      ...c,
-    })
+    const q = createSubmitQueue({ write: (_id, data) => { writes.push(data); return 'written' as const }, ...c })
     await q.submit('t1', 'hello')
-    expect(writes).toEqual([submitSequence('hello'), '\r'])
-  })
-
-  it('the rescue CR: not sent when the turn is confirmed while main holds it', async () => {
-    const c = clock()
-    const writes: string[] = []
-    let crAttempts = 0
-    let q!: ReturnType<typeof createSubmitQueue>
-    q = createSubmitQueue({
-      write: (_id, data) => {
-        if (data === '\r') {
-          crAttempts++
-          if (crAttempts === 2) q.confirm('t1')
-          return 'held' as const
-        }
-        writes.push(data)
-        return 'written' as const
-      },
-      ...c,
-    })
-    expect(await q.submit('t1', 'hello')).toBe(true)
+    await q.idle()
     expect(writes).toEqual([submitSequence('hello')])
   })
 
@@ -139,7 +111,7 @@ describe('a write main refuses', () => {
     const q = createSubmitQueue({ write: () => { n++; return 'gone' as const }, onUndelivered: (_id, text) => lost.push(text), ...c })
     expect(await q.submit('t1', 'hello')).toBe(true)
     await q.idle()
-    expect(n).toBe(2) // the paste and the rescue CR, no retries
+    expect(n).toBe(1) // the paste, no retries
     expect(lost).toEqual(['hello'])
   })
 })

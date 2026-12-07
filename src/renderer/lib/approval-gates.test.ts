@@ -15,7 +15,7 @@
 //                 draft             keys held at a suspended lane, typed on wake
 //                 clearComposer     a dispatch retry's clear
 //                 attachImages      images pasted ahead of a submission
-//                 rescue CR         the bare Return a submission sends when no turn shows
+//                 (no rescue CR)    the bare Return sent when no turn showed; removed 2026-12-07
 //   comms         canAnnounceTo / announceSkip   which coordinators an announce pass serves
 //   idle-suspend  suspendDecision                 idle suspend (timed and memory pressure)
 //   lane-lifecycle laneCloseDecision              auto-close
@@ -160,7 +160,7 @@ describe.each(HELD)('submit queue — %s', (_name, held) => {
     expect(writes).toEqual(['\x1b[200~/tmp/a.png\x1b[201~'])
   })
 
-  it('the rescue CR: a prompt that opens after the paste gets no bare Return', async () => {
+  it('a prompt that opens after the paste gets no bare Return', async () => {
     const { q, writes, see } = harness()
     q.observable('t1')
     see({ status: 'active', phase: 'running' })

@@ -131,7 +131,11 @@ export const SUBMIT_NUDGE_MAX_MS = 6000
  *  possibly arrive; this is finer than the floor only so the wait ENDS promptly once it does. */
 export const CONFIRM_POLL_MS = 250
 
-/** How long to wait for a turn before firing the rescue CR at all.
+/** How long a submission holds its lane's chain waiting for its turn before the next one goes in.
+ *
+ *  The rescue CR this once timed was removed on 2026-12-07 (see `submit`); the wait stays, so a
+ *  second paste never lands on a first one the TUI is still committing. The history below is why
+ *  the number is this large.
  *
  *  Deliberately far larger than any nudge constant above, and that is the whole trade the closed
  *  loop buys. An open-loop timer has to be small enough to rescue promptly AND large enough never
@@ -385,7 +389,7 @@ export interface SubmitQueue {
    *  NOTHING IS WRITTEN WHILE IT IS TRUE, unlike `busy`. A running lane takes a pasted message
    *  into its queue; a permission prompt takes the paste's Return as its answer, and its
    *  highlighted option is "Yes". `submit`, `attachImages`, `draft` and `clearComposer` wait for it
-   *  to clear, in order, with no timeout; `submitTyped` refuses; the rescue CR waits too. Operator
+   *  to clear, in order, with no timeout; `submitTyped` refuses. Operator
    *  never answers the prompt: the person does, in the pane.
    *
    *  With `holdUntilKnown`, a terminal this was never called for is held as if blocked. A hold
@@ -702,20 +706,6 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           while (!confirmed() && !cancelled() && now() < deadline) {
             await sleep(Math.min(CONFIRM_POLL_MS, deadline - now()))
           }
-          // NO RESCUE CR INTO A PROMPT. A permission prompt can open after the paste went in; a bare
-          // Return then approves it. Wait for it to close, then decide as below. The CR itself goes
-          // through main's gate, and a refusal waits here again.
-          let rescued = false
-          for (;;) {
-            while (holds(id) && !confirmed() && !cancelled()) {
-              dialogHeld.add(id)
-              await sleep(DIALOG_POLL_MS)
-            }
-            dialogHeld.delete(id)
-            if (confirmed() || cancelled()) break
-            if (await put(id, '\r')) { rescued = true; break }
-            await heldInMain(id)
-          }
           // DETACHED, deliberately. Waiting for the verdict inside the chain would make every
           // submission hold its terminal for the whole confirmation window, so a burst of
           // dispatches to one lane — the exact thing the coordinator's charter encourages —
@@ -774,11 +764,13 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
             watchDelivery(true)
             return true
           }
-          if (!rescued) return true
           lastAt.set(id, now())
-          // Still open-loop past this point unless someone is watching, so give the rescue its
-          // own window and then say so. No second CR: if a bare CR did not commit it, another
-          // one will not either, and each extra keystroke is another chance to split something.
+          // NO RESCUE RETURN (removed 2026-12-07). A bare Return sent after an unconfirmed paste
+          // answered whatever the lane showed by then: it approved a Bash permission prompt and a
+          // plan (ExitPlanMode), picked the highlighted AskUserQuestion option and pressed Accept on
+          // an MCP form. In every probe the paste was submitted, queued or consumed without it
+          // (dev/results/typing-hold-probes-2026-12-07.md, section 2). A message that really is
+          // stranded in the composer is reported undelivered below, and the person sends it.
           if (!deps.onUndelivered) { awaiting.delete(id); return true }
           watchDelivery()
           return true

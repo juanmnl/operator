@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createSubmitQueue, submitSequence, nudgeDelayFor, rescueDelayFor, SUBMIT_GAP_MS, SUBMIT_NUDGE_MS, SUBMIT_NUDGE_MAX_MS, RESCUE_AFTER_MS, CONFIRM_POLL_MS, CONFIRM_WINDOW_MS, type SubmitQueue, clearComposerSequence, composerLines, MAX_CLEAR_LINES, DRAFT_POLL_MS } from './submit-queue'
+import { createSubmitQueue, submitSequence, nudgeDelayFor, rescueDelayFor, SUBMIT_GAP_MS, SUBMIT_NUDGE_MS, SUBMIT_NUDGE_MAX_MS, RESCUE_AFTER_MS, CONFIRM_WINDOW_MS, type SubmitQueue, clearComposerSequence, composerLines, MAX_CLEAR_LINES, DRAFT_POLL_MS } from './submit-queue'
 import { noteDraftKey, hasUnsentInput, clearUnsentInput } from './lane-keystrokes'
 
 /** A deterministic clock: `sleep` advances virtual time instead of waiting. */
@@ -47,22 +47,21 @@ describe('createSubmitQueue', () => {
     expect(subs[2].at - subs[1].at).toBeGreaterThanOrEqual(SUBMIT_GAP_MS)
   })
 
-  it('follows every submission with a bare-CR nudge after the commit window', async () => {
+  it('sends no bare Return after a submission, and holds the lane until the horizon', async () => {
     const clock = fakeClock()
     const writes: { at: number; data: string }[] = []
     const q = createSubmitQueue({ write: (_id, data) => writes.push({ at: clock.now(), data }), ...clock })
 
     q.observable('t1')
     await q.submit('t1', 'A')
+    await q.submit('t1', 'B')
 
-    // The stranded-draft rescue: paste+CR, then a lone CR once we KNOW no turn started —
-    // submits a draft whose original CR was swallowed, no-op otherwise.
-    expect(writes.map((w) => w.data)).toEqual([submitSequence('A'), '\r'])
-    // It now waits the RESCUE horizon, not a guess at commit time. Nothing confirms in this
-    // test, so this is the degraded path: no observation available, so we wait a long time and
-    // then guess — which is strictly the old behaviour, moved to where it can't corrupt.
-    expect(writes[1].at - writes[0].at).toBe(rescueDelayFor('A'))
-    expect(writes[1].at - writes[0].at).toBeGreaterThanOrEqual(RESCUE_AFTER_MS)
+    // The rescue Return was removed (2026-12-07 probes): a bare Return answered whatever prompt
+    // the lane showed by then. Only the pastes go out.
+    expect(writes.map((w) => w.data)).toEqual([submitSequence('A'), submitSequence('B')])
+    // The chain still waits for A's turn, up to the horizon, before B goes in.
+    expect(writes[1].at - writes[0].at).toBeGreaterThanOrEqual(rescueDelayFor('A'))
+    expect(rescueDelayFor('A')).toBeGreaterThanOrEqual(RESCUE_AFTER_MS)
   })
 
   it('waits LONGER before nudging a long message', async () => {
@@ -72,9 +71,10 @@ describe('createSubmitQueue', () => {
 
     q.observable('t1')
     await q.submit('t1', 'x'.repeat(2000))
+    await q.submit('t1', 'next')
 
     const delay = writes[1].at - writes[0].at
-    expect(delay).toBe(rescueDelayFor('x'.repeat(2000)))
+    expect(delay).toBeGreaterThanOrEqual(rescueDelayFor('x'.repeat(2000)))
     // The length term survives as GRACE on top of the horizon, not as the model: it was never
     // wrong, it was just never the dominant term (load is).
     expect(delay).toBeGreaterThanOrEqual(RESCUE_AFTER_MS)
@@ -95,13 +95,11 @@ describe('createSubmitQueue', () => {
     const writes: { id: string; data: string }[] = []
     const q = createSubmitQueue({ write: (id, data) => writes.push({ id, data }), ...clock })
 
-    await Promise.all([q.submit('t1', 'A'), q.submit('t2', 'B')])
+    await Promise.all([q.submit('t1', 'A'), q.submit('t1', 'A2'), q.submit('t2', 'B')])
 
-    // Independent lanes interleave: t2's paste goes out BEFORE t1's nudge completes.
-    // (A shared chain would serialize the full t1 task — paste + nudge — first. The
-    // shared fake clock advances during sleeps, so wall-time assertions can't be used.)
-    const kinds = writes.map((w) => `${w.id}:${w.data === '\r' ? 'nudge' : 'paste'}`)
-    expect(kinds).toEqual(['t1:paste', 't2:paste', 't1:nudge', 't2:nudge'])
+    // Independent lanes interleave: t2's paste goes out BEFORE t1's chain gets to its second
+    // message, which waits on the first one's turn.
+    expect(writes.map((w) => `${w.id}:${w.data}`)).toEqual([`t1:${submitSequence('A')}`, `t2:${submitSequence('B')}`, `t1:${submitSequence('A2')}`])
   })
 
   it('does not delay a submission that comes long after the previous one', async () => {
@@ -135,13 +133,13 @@ describe('createSubmitQueue', () => {
     expect(pastes(seen.map((data) => ({ data }))).map((w) => w.data)).toEqual([submitSequence('after')]) // the failure didn't stall the queue
   })
 
-  it('nudges land between submissions, never reordered across them', async () => {
+  it('submissions to one lane go out in order, with nothing between them', async () => {
     const clock = fakeClock()
     const writes: string[] = []
     const q = createSubmitQueue({ write: (_id, data) => writes.push(data), ...clock })
 
     await Promise.all([q.submit('t1', 'A'), q.submit('t1', 'B')])
-    expect(writes).toEqual([submitSequence('A'), '\r', submitSequence('B'), '\r'])
+    expect(writes).toEqual([submitSequence('A'), submitSequence('B')])
   })
 })
 
@@ -285,24 +283,24 @@ describe('cancelNudge', () => {
     }
   })
 
-  it('still fires it when nothing interrupted', async () => {
+  it('writes only the paste when nothing interrupted: there is no rescue Return to disarm', async () => {
     const { q, writes } = queueWithHook()
     await q.submit('t1', 'x'.repeat(80))
-    expect(writes.map((w) => w.data)).toEqual([submitSequence('x'.repeat(80)), '\r'])
+    expect(writes.map((w) => w.data)).toEqual([submitSequence('x'.repeat(80))])
   })
 
   it('is PER TERMINAL — stopping one lane must not disarm another', async () => {
     const { q, writes } = queueWithHook((qq) => qq.cancelNudge('t1'))
     await Promise.all([q.submit('t1', 'A'), q.submit('t2', 'B')])
     expect(writes.filter((w) => w.id === 't1').map((w) => w.data)).toEqual([submitSequence('A')])
-    expect(writes.filter((w) => w.id === 't2').map((w) => w.data)).toEqual([submitSequence('B'), '\r'])
+    expect(writes.filter((w) => w.id === 't2').map((w) => w.data)).toEqual([submitSequence('B')])
   })
 
   it('only disarms the nudge in flight — a LATER send is a new intent', async () => {
     const { q, writes } = queueWithHook((qq) => qq.cancelNudge('t1')) // fires once, on the first wait
     await q.submit('t1', 'A')
     await q.submit('t1', 'B')
-    expect(writes.map((w) => w.data)).toEqual([submitSequence('A'), submitSequence('B'), '\r'])
+    expect(writes.map((w) => w.data)).toEqual([submitSequence('A'), submitSequence('B')])
   })
 })
 
@@ -351,20 +349,25 @@ describe('delivery confirmation', () => {
     expect(writes.map((w) => w.data)).toEqual([submitSequence('x'.repeat(900))])
   })
 
-  it('still fires it when nothing confirmed — the stranded-draft rescue is intact', async () => {
-    const { q, writes } = queueWithHook()
+  it('sends no Return when nothing confirmed: the stranded message is reported instead', async () => {
+    const lost: string[] = []
+    const { q, writes } = queueWithHook({ onUndelivered: (_id, text) => lost.push(text) })
     await q.submit('t1', 'A')
-    expect(writes.map((w) => w.data)).toEqual([submitSequence('A'), '\r'])
+    await q.idle()
+    expect(writes.map((w) => w.data)).toEqual([submitSequence('A')])
+    expect(lost).toEqual(['A'])
   })
 
   it('ignores a confirmation from BEFORE the submission', async () => {
     // A dispatch routinely goes to a lane that is already running, whose transcript is already
     // producing turns. Counting one of those would confirm a message still in the composer.
-    const { q, writes } = queueWithHook()
+    const lost: string[] = []
+    const { q } = queueWithHook({ onUndelivered: (_id, text) => lost.push(text) })
     q.confirm('t1')
     q.confirm('t1')
     await q.submit('t1', 'A')
-    expect(writes.map((w) => w.data)).toEqual([submitSequence('A'), '\r'])
+    await q.idle()
+    expect(lost).toEqual(['A'])
   })
 
   it('reports a submission that never became a turn', async () => {
@@ -372,15 +375,15 @@ describe('delivery confirmation', () => {
     const { q, writes } = queueWithHook({ onUndelivered: (id, text) => lost.push([id, text]) })
     await q.submit('t1', 'do the thing')
     await q.idle()
-    // Rescue CR went out, the window passed, still nothing.
-    expect(writes.map((w) => w.data)).toEqual([submitSequence('do the thing'), '\r'])
+    // The horizon and the window passed, still nothing.
+    expect(writes.map((w) => w.data)).toEqual([submitSequence('do the thing')])
     expect(lost).toEqual([['t1', 'do the thing']])
   })
 
-  it('says nothing when the RESCUE worked — confirmed after the CR', async () => {
+  it('says nothing when the turn is confirmed late, after the horizon', async () => {
     const lost: string[] = []
-    // Nothing confirms before the horizon, so the rescue CR fires; the confirmation lands
-    // during the window that follows it — the rescue worked, so there is nothing to report.
+    // Nothing confirms before the horizon; the confirmation lands during the window that
+    // follows it, so there is nothing to report.
     const { q, writes } = queueWithHook({
       after: [RESCUE_AFTER_MS + 1, (qq) => qq.confirm('t1')],
       onUndelivered: (_id, text) => lost.push(text),
@@ -388,7 +391,7 @@ describe('delivery confirmation', () => {
     q.observable('t1')
     await q.submit('t1', 'A')
     await q.idle()
-    expect(writes.map((w) => w.data)).toEqual([submitSequence('A'), '\r'])
+    expect(writes.map((w) => w.data)).toEqual([submitSequence('A')])
     expect(lost).toEqual([])
   })
 
@@ -403,10 +406,11 @@ describe('delivery confirmation', () => {
     expect(lost).toEqual([])
   })
 
-  it('never sends a SECOND rescue CR — each keystroke is another chance to split', async () => {
+  it('never sends a bare Return — it would answer whatever prompt the lane shows', async () => {
     const { q, writes } = queueWithHook({ onUndelivered: () => {} })
     await q.submit('t1', 'A')
-    expect(writes.filter((w) => w.data === '\r').length).toBe(1)
+    await q.idle()
+    expect(writes.filter((w) => w.data === '\r').length).toBe(0)
   })
 
   it('exposes what a terminal is awaiting, and clears it once settled', async () => {
@@ -435,7 +439,7 @@ describe('delivery confirmation', () => {
     await Promise.all([q.submit('t1', 'A'), q.submit('t2', 'B')])
     await q.idle()
     expect(writes.filter((w) => w.id === 't1').map((w) => w.data)).toEqual([submitSequence('A')])
-    expect(writes.filter((w) => w.id === 't2').map((w) => w.data)).toEqual([submitSequence('B'), '\r'])
+    expect(writes.filter((w) => w.id === 't2').map((w) => w.data)).toEqual([submitSequence('B')])
     expect(lost).toEqual(['t2'])
   })
 
@@ -604,11 +608,10 @@ describe('the split under LOAD — commit time independent of length', () => {
     }
   })
 
-  it('past the rescue horizon it DEGRADES to guessing — the honest limit of the design', async () => {
-    // Worth pinning rather than hiding. With nothing ever confirming there is no way to tell a
-    // slow commit from a swallowed CR, so at the horizon the rescue fires and can still land
-    // mid-apply. This is only reachable when nobody is watching the transcript (an untracked
-    // `local-` session); a watched lane confirms whenever it finally commits, however late.
+  it('past the horizon nothing is guessed: no Return goes out, so nothing is split', async () => {
+    // With nothing ever confirming there is no way to tell a slow commit from a swallowed CR. The
+    // rescue Return used to guess at the horizon and could land mid-apply; it is gone (2026-12-07),
+    // so a slow commit lands whole, late.
     const clock = fakeClock()
     const tui = slowTui(RESCUE_AFTER_MS * 2)
     const text = 'T'.repeat(REPORTED_LEN)
@@ -619,7 +622,7 @@ describe('the split under LOAD — commit time independent of length', () => {
     await q.submit('t1', text)
     await q.idle()
     tui.settle(clock.now() + 120_000)
-    expect(tui.turns.length).toBe(2) // split — and there is no constant that would have helped
+    expect(tui.turns).toEqual([text])
   })
 
   it('a slow commit that NEVER arrives is reported, not silently lost', async () => {
@@ -673,13 +676,15 @@ describe('observable vs. unwatched terminals', () => {
     expect(rescueDelayFor('A', SUBMIT_NUDGE_MS, false)).toBe(nudgeDelayFor('A'))
   })
 
-  it('an UNWATCHED terminal behaves exactly as it does today — no better, no worse', async () => {
+  it('an UNWATCHED terminal holds its chain only for the open-loop delay', async () => {
     const clock = fakeClock()
     const writes: { at: number; data: string }[] = []
     const q = createSubmitQueue({ write: (_id, data) => writes.push({ at: clock.now(), data }), ...clock })
     await q.submit('t1', 'A') // never marked observable
-    expect(writes.map((w) => w.data)).toEqual([submitSequence('A'), '\r'])
-    expect(writes[1].at - writes[0].at).toBe(nudgeDelayFor('A'))
+    await q.submit('t1', 'B')
+    expect(writes.map((w) => w.data)).toEqual([submitSequence('A'), submitSequence('B')])
+    // Nothing to wait FOR: the next message follows after the open-loop delay, not the horizon.
+    expect(writes[1].at - writes[0].at).toBe(nudgeDelayFor('A') + SUBMIT_GAP_MS)
   })
 
   it('a burst on an unwatched terminal is not stalled by the horizon', async () => {
@@ -697,15 +702,17 @@ describe('observable vs. unwatched terminals', () => {
     const writes: { id: string; at: number; data: string }[] = []
     const q = createSubmitQueue({ write: (id, data) => writes.push({ id, at: clock.now(), data }), ...clock })
     q.observable('t1')
-    await Promise.all([q.submit('t1', 'A'), q.submit('t2', 'B')])
-    const cr = (id: string) => writes.find((w) => w.id === id && w.data === '\r')!
-    const paste = (id: string) => writes.find((w) => w.id === id && w.data !== '\r')!
-    expect(cr('t1').at - paste('t1').at).toBe(RESCUE_AFTER_MS) // watched → patient
-    // Unwatched → today's timing. Bounded rather than exact: the two lanes share one virtual
-    // clock here, so t1's 250ms poll steps round t2's wait up to the next tick.
-    const t2 = cr('t2').at - paste('t2').at
-    expect(t2).toBeGreaterThanOrEqual(nudgeDelayFor('B'))
-    expect(t2).toBeLessThan(nudgeDelayFor('B') + CONFIRM_POLL_MS * 2)
+    await Promise.all([q.submit('t1', 'A'), q.submit('t1', 'A2'), q.submit('t2', 'B'), q.submit('t2', 'B2')])
+    const gapOf = (id: string) => {
+      const mine = writes.filter((w) => w.id === id)
+      return mine[1].at - mine[0].at
+    }
+    expect(gapOf('t1')).toBe(RESCUE_AFTER_MS + SUBMIT_GAP_MS) // watched → patient
+    // Unwatched → the open-loop delay. Bounded rather than exact: the two lanes share one virtual
+    // clock here, so t1's polls advance it while t2 waits out its delay and the gap.
+    const t2 = gapOf('t2')
+    expect(t2).toBeGreaterThanOrEqual(nudgeDelayFor('B') + SUBMIT_GAP_MS)
+    expect(t2).toBeLessThan(RESCUE_AFTER_MS / 4)
   })
 })
 
@@ -779,7 +786,7 @@ describe('a keystroke disarms the rescue', () => {
     await Promise.all([q.submit('t1', 'A'), q.submit('t2', 'B')])
     await q.idle()
     expect(writes.filter((w) => w.id === 't1').map((w) => w.data)).toEqual([submitSequence('A')])
-    expect(writes.filter((w) => w.id === 't2').map((w) => w.data)).toEqual([submitSequence('B'), '\r'])
+    expect(writes.filter((w) => w.id === 't2').map((w) => w.data)).toEqual([submitSequence('B')])
   })
 
   it('leaves nothing armed to disarm once the turn is confirmed', async () => {
