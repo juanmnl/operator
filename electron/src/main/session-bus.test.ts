@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll } from 'vitest'
+import { describe, it, expect, afterAll, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -240,5 +240,26 @@ describe('waitingState — the descriptor as the tailer applies it', () => {
     expect(waitingState(b, STARTED + DESCRIPTOR_START_SLACK_MS + 1)).toBeNull()
     expect(waitingState(b, STARTED + 1_000)).toEqual({ phase: 'approval' })
     expect(waitingState(b, STARTED - 5_000)).toEqual({ phase: 'approval' })
+  })
+})
+
+describe('readBusSessions — two live descriptors for one session (review L4)', () => {
+  it('logs the pair once, however often it is read', async () => {
+    const home = join(SANDBOX, 'dup')
+    const dir = join(home, '.claude', 'sessions')
+    mkdirSync(dir, { recursive: true })
+    // Two processes that are alive: this one and its parent.
+    writeFileSync(join(dir, 'a.json'), descriptor({ sessionId: 'uuid-dup', pid: process.pid, startedAt: 1 }))
+    writeFileSync(join(dir, 'b.json'), descriptor({ sessionId: 'uuid-dup', pid: process.ppid, startedAt: 2 }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const prev = process.env.HOME
+    process.env.HOME = home
+    try {
+      for (let i = 0; i < 5; i++) expect((await readBusSessions()).get('uuid-dup')?.pid).toBe(process.ppid)
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('two descriptors for session uuid-dup'))).toHaveLength(1)
+    } finally {
+      process.env.HOME = prev
+      warn.mockRestore()
+    }
   })
 })

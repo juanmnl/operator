@@ -101,6 +101,9 @@ export function preferSession(a: BusSession, b: BusSession): BusSession {
   return b.pid > a.pid ? b : a
 }
 
+/** Duplicate descriptor pairs already logged by `readBusSessions`, as `sessionId:pidA:pidB`. */
+const duplicatesLogged = new Set<string>()
+
 /** Every live session, by `sessionId`.
  *
  *  The directory is world-readable and holds one file per session; the owner-only `.key` siblings
@@ -127,8 +130,13 @@ export async function readBusSessions(): Promise<Map<string, BusSession>> {
       if (prior) {
         const winner = preferSession(prior, s)
         // Logged rather than silent: two descriptors for one session means a process died in a
-        // way that left its file, and that is worth being able to see afterwards.
-        console.warn(`[bus] two descriptors for session ${s.sessionId} (pid ${prior.pid} and ${s.pid}); using ${winner.pid}`)
+        // way that left its file, and that is worth being able to see afterwards. Once per pair:
+        // the tailer reads this every second (review L4).
+        const pair = `${s.sessionId}:${Math.min(prior.pid, s.pid)}:${Math.max(prior.pid, s.pid)}`
+        if (!duplicatesLogged.has(pair)) {
+          duplicatesLogged.add(pair)
+          console.warn(`[bus] two descriptors for session ${s.sessionId} (pid ${prior.pid} and ${s.pid}); using ${winner.pid}`)
+        }
         out.set(s.sessionId, winner)
         return
       }
