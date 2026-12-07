@@ -501,7 +501,7 @@ function boot(): void {
     getWindow: win,
     showWindow,
     rendererListening: () => routed.isReleased(),
-    opened: (terminalId) => { const w = win(); if (w) broadcast(w, 'onNeedsYouOpen', terminalId) },
+    opened: (laneKey) => { const w = win(); if (w) broadcast(w, 'onNeedsYouOpen', laneKey) },
     setBadge: (n) => { app.setBadgeCount(n) },
   })
   registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, checkouts, memory: memory ?? undefined, lastRun, needsYou, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release(); needsYou?.rendererReady() } })

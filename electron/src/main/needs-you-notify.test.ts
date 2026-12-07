@@ -29,7 +29,7 @@ function setup(over: Partial<NotifierDeps> & { focused?: boolean } = {}) {
 describe('needs-you notifier', () => {
   it('shows a notification while the window is unfocused, and a click focuses the window and opens the lane', () => {
     const { notifier, shown, calls } = setup()
-    expect(notifier.notify({ terminalId: 't3', title: 'thing · Code', body: 'Which branch?' })).toBe(true)
+    expect(notifier.notify({ laneKey: 't3', title: 'thing · Code', body: 'Which branch?' })).toBe(true)
     expect(shown).toHaveLength(1)
     expect(shown[0]).toMatchObject({ title: 'thing · Code', body: 'Which branch?' })
     shown[0].handlers.click()
@@ -38,30 +38,40 @@ describe('needs-you notifier', () => {
     expect(notifier.held()).toBe(0)
   })
 
+  // Review L5: the lane resumed in place since the notice, so its terminal id changed; its key did not.
+  it('is keyed by the lane key, and the click opens that key', () => {
+    const { notifier, shown, calls } = setup()
+    notifier.notify({ laneKey: 'p1:code', title: 'a', body: 'first' })
+    notifier.notify({ laneKey: 'p1:code', title: 'a', body: 'second' })
+    expect(notifier.held()).toBe(1)
+    shown[1].handlers.click()
+    expect(calls.opened).toEqual(['p1:code'])
+  })
+
   it('never shows one while the window has focus', () => {
     const { notifier, shown } = setup({ focused: true })
-    expect(notifier.notify({ terminalId: 't3', title: 'a', body: 'b' })).toBe(false)
+    expect(notifier.notify({ laneKey: 't3', title: 'a', body: 'b' })).toBe(false)
     expect(shown).toHaveLength(0)
   })
 
   it('does nothing where notifications are unsupported, or for a malformed notice', () => {
     const { notifier, shown } = setup({ isSupported: () => false })
-    expect(notifier.notify({ terminalId: 't3', title: 'a', body: 'b' })).toBe(false)
-    expect(setup().notifier.notify({ terminalId: '', title: 'a', body: 'b' })).toBe(false)
+    expect(notifier.notify({ laneKey: 't3', title: 'a', body: 'b' })).toBe(false)
+    expect(setup().notifier.notify({ laneKey: '', title: 'a', body: 'b' })).toBe(false)
     expect(shown).toHaveLength(0)
   })
 
   it('clips to one short line whatever it is sent', () => {
     const { notifier, shown } = setup()
-    notifier.notify({ terminalId: 't1', title: 'x'.repeat(500), body: `first\n${'secret '.repeat(50)}` })
+    notifier.notify({ laneKey: 't1', title: 'x'.repeat(500), body: `first\n${'secret '.repeat(50)}` })
     expect([...shown[0].title]).toHaveLength(120)
     expect(shown[0].body).toBe('first')
   })
 
   it('holds each notification until it is clicked or closed', () => {
     const { notifier, shown } = setup()
-    notifier.notify({ terminalId: 't1', title: 'a', body: 'b' })
-    notifier.notify({ terminalId: 't2', title: 'a', body: 'b' })
+    notifier.notify({ laneKey: 't1', title: 'a', body: 'b' })
+    notifier.notify({ laneKey: 't2', title: 'a', body: 'b' })
     expect(notifier.held()).toBe(2)
     shown[1].handlers.close()
     expect(notifier.held()).toBe(1)
@@ -70,8 +80,8 @@ describe('needs-you notifier', () => {
   // Review L1.
   it('a newer notification for the same lane closes the older one', () => {
     const { notifier, shown } = setup()
-    notifier.notify({ terminalId: 't1', title: 'a', body: 'first' })
-    notifier.notify({ terminalId: 't1', title: 'a', body: 'second' })
+    notifier.notify({ laneKey: 't1', title: 'a', body: 'first' })
+    notifier.notify({ laneKey: 't1', title: 'a', body: 'second' })
     expect(shown[0].closed).toBe(1)
     expect(shown[1].closed).toBe(0)
     expect(notifier.held()).toBe(1)
@@ -82,7 +92,7 @@ describe('needs-you notifier', () => {
 
   it('holds at most LIVE_MAX, closing the oldest', () => {
     const { notifier, shown } = setup()
-    for (let i = 0; i < LIVE_MAX + 3; i++) notifier.notify({ terminalId: `t${i}`, title: 'a', body: 'b' })
+    for (let i = 0; i < LIVE_MAX + 3; i++) notifier.notify({ laneKey: `t${i}`, title: 'a', body: 'b' })
     expect(notifier.held()).toBe(LIVE_MAX)
     expect(shown.slice(0, 3).map((x) => x.closed)).toEqual([1, 1, 1])
     expect(shown[3].closed).toBe(0)
@@ -92,7 +102,7 @@ describe('needs-you notifier', () => {
   it('a click that creates the window opens the lane once the new renderer is ready', () => {
     let t = 1000
     const { notifier, shown, calls } = setup({ showWindow: () => true, now: () => t })
-    notifier.notify({ terminalId: 't3', title: 'a', body: 'b' })
+    notifier.notify({ laneKey: 't3', title: 'a', body: 'b' })
     shown[0].handlers.click()
     expect(calls.opened).toEqual([])
     t += 5000
@@ -105,7 +115,7 @@ describe('needs-you notifier', () => {
   it('holds the click while the renderer is reloading, and drops one held too long', () => {
     let t = 1000
     const { notifier, shown, calls } = setup({ rendererListening: () => false, now: () => t })
-    notifier.notify({ terminalId: 't3', title: 'a', body: 'b' })
+    notifier.notify({ laneKey: 't3', title: 'a', body: 'b' })
     shown[0].handlers.click()
     t += OPEN_MAX_AGE_MS + 1
     notifier.rendererReady()

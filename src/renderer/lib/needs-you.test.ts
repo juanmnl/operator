@@ -5,7 +5,7 @@ import {
 } from './needs-you'
 
 const lane = (terminalId: string, phase: string, extra: Partial<NeedsYouLane> = {}): NeedsYouLane => ({
-  terminalId, projectId: 'p1', projectName: 'thing', laneName: terminalId, roleId: 'code', status: 'active', phase, ...extra,
+  terminalId, laneKey: `k-${terminalId}`, projectId: 'p1', projectName: 'thing', laneName: terminalId, roleId: 'code', status: 'active', phase, ...extra,
 })
 const coord = (terminalId: string, phase: string, extra: Partial<NeedsYouLane> = {}) => lane(terminalId, phase, { roleId: 'operator', laneName: 'Operator', ...extra })
 
@@ -136,7 +136,7 @@ describe('notifyStep — the badge', () => {
 describe('noticeFor', () => {
   it('says project, lane and the question’s first line, nothing more', () => {
     const n = noticeFor(lane('t3', 'asking', { laneName: 'Code', question: 'Which branch?\nsecret file contents' }), 'asking')
-    expect(n).toEqual({ terminalId: 't3', title: 'thing · Code', body: 'Which branch?' })
+    expect(n).toEqual({ terminalId: 't3', laneKey: 'k-t3', title: 'thing · Code', body: 'Which branch?' })
   })
 
   it('has fixed bodies when there is no question text, and for a coordinator', () => {
@@ -159,7 +159,7 @@ describe('the setting', () => {
 
 describe('needsYouLanes', () => {
   it('takes role and project from the tab, phase and question from the session', () => {
-    const tabs = [{ id: 't0', projectId: 'p1', roleId: 'operator' }, { id: 't1', projectId: 'p1', roleId: 'code', ended: true }, { id: 't2' }]
+    const tabs = [{ id: 't0', key: 'k0', projectId: 'p1', roleId: 'operator' }, { id: 't1', key: 'k1', projectId: 'p1', roleId: 'code', ended: true }, { id: 't2', key: 'k2' }]
     const sessions = [
       { terminalId: 't0', projectName: 'dir', status: 'active', phase: 'waiting' },
       { terminalId: 't1', projectName: 'dir', status: 'active', phase: 'asking', question: 'Q?' },
@@ -167,8 +167,8 @@ describe('needsYouLanes', () => {
     const projects = [{ id: 'p1', name: 'Thing', roster: [{ id: 'operator', name: 'Operator' }, { id: 'code', name: 'Code' }] }]
     const lanes = needsYouLanes(tabs, sessions, projects, (_s, role) => role?.name ?? 'Session')
     expect(lanes).toEqual([
-      { terminalId: 't0', projectId: 'p1', projectName: 'Thing', laneName: 'Operator', roleId: 'operator', status: 'active', phase: 'waiting', question: undefined },
-      { terminalId: 't1', projectId: 'p1', projectName: 'Thing', laneName: 'Code', roleId: 'code', status: 'ended', phase: 'asking', question: 'Q?' },
+      { terminalId: 't0', laneKey: 'k0', projectId: 'p1', projectName: 'Thing', laneName: 'Operator', roleId: 'operator', status: 'active', phase: 'waiting', question: undefined },
+      { terminalId: 't1', laneKey: 'k1', projectId: 'p1', projectName: 'Thing', laneName: 'Code', roleId: 'code', status: 'ended', phase: 'asking', question: 'Q?' },
     ])
   })
 })

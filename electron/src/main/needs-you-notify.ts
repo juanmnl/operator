@@ -8,7 +8,9 @@
 // ELECTRON IS INJECTED so the tests never construct a real `Notification`: the first one shown by
 // an app asks macOS for permission, and a test run must not put that prompt on screen.
 
-export interface NeedsYouNotice { terminalId: string; title: string; body: string }
+/** `laneKey` is the renderer's tab key, not its terminal id: a lane resumed in place gets a new
+ *  terminal id and keeps its key, so a click after a resume still opens it. */
+export interface NeedsYouNotice { laneKey: string; title: string; body: string }
 
 interface NotificationLike {
   on(event: 'click' | 'close', cb: () => void): unknown
@@ -30,8 +32,8 @@ export interface NotifierDeps {
   showWindow: () => boolean | void
   /** Is a renderer up and subscribed? False from a crash or reload until it says it is ready. */
   rendererListening: () => boolean
-  /** Tell the renderer which lane was clicked. */
-  opened: (terminalId: string) => void
+  /** Tell the renderer which lane was clicked, by its key. */
+  opened: (laneKey: string) => void
   setBadge: (count: number) => void
   now?: () => number
 }
@@ -70,12 +72,12 @@ export function createNeedsYouNotifier(d: NotifierDeps) {
   let pendingOpen: { id: string; at: number } | null = null
   return {
     notify(n: NeedsYouNotice): boolean {
-      if (!n || typeof n.terminalId !== 'string' || !n.terminalId) return false
+      if (!n || typeof n.laneKey !== 'string' || !n.laneKey) return false
       const win = d.getWindow()
       if (win && !win.isDestroyed() && win.isFocused()) return false
       if (!d.isSupported()) return false
       const note = d.create({ title: clip(n.title, TITLE_MAX), body: clip(n.body, BODY_MAX) })
-      const id = n.terminalId
+      const id = n.laneKey
       note.on('click', () => {
         live.delete(id)
         const created = d.showWindow() === true

@@ -27,6 +27,9 @@ export const COORDINATOR_SETTLE_MS = 4_000
 /** What these functions need to know about one lane. */
 export interface NeedsYouLane {
   terminalId: string
+  /** The tab's key. A resume in place changes `terminalId` and keeps this, so a notification clicked
+   *  after one still finds the lane. */
+  laneKey: string
   projectId?: string
   projectName: string
   laneName: string
@@ -37,7 +40,7 @@ export interface NeedsYouLane {
 }
 
 /** The tab fields `needsYouLanes` reads. */
-export interface NeedsYouTab { id: string; projectId?: string; roleId?: string; ended?: boolean }
+export interface NeedsYouTab { id: string; key: string; projectId?: string; roleId?: string; ended?: boolean }
 
 /** One `NeedsYouLane` per open tab that has a tracked session, in tab order. The role and project
  *  come from the TAB: the tailer's session carries neither. `nameOf` is the app's lane label. */
@@ -55,6 +58,7 @@ export function needsYouLanes(
     const role = (project?.roster ?? []).find((r) => r.id === tab.roleId)
     out.push({
       terminalId: tab.id,
+      laneKey: tab.key,
       projectId: tab.projectId,
       projectName: project?.name ?? s.projectName,
       laneName: nameOf(s, role),
@@ -121,7 +125,9 @@ export interface NotifyBook {
 
 export const emptyNotifyBook = (): NotifyBook => ({ phase: {}, stalls: {} })
 
-export interface Notice { terminalId: string; title: string; body: string }
+/** `laneKey` is what main keys the notification and the click's open request by; `terminalId` is
+ *  the stall's key in the book. */
+export interface Notice { terminalId: string; laneKey: string; title: string; body: string }
 
 const BUSY = new Set(['running', 'compacting'])
 
@@ -144,7 +150,7 @@ export function noticeFor(lane: NeedsYouLane, kind: NeedsYouKind): Notice {
   const title = `${lane.projectName} · ${lane.laneName}`
   const q = (lane.question ?? '').split('\n')[0].trim()
   const body = kind === 'asking' ? (q ? clip(q, 160) : 'Has a question for you') : 'Finished its turn and is waiting on you'
-  return { terminalId: lane.terminalId, title: clip(title, 120), body }
+  return { terminalId: lane.terminalId, laneKey: lane.laneKey, title: clip(title, 120), body }
 }
 
 const clip = (s: string, max: number) => ([...s].length > max ? `${[...s].slice(0, max - 1).join('')}…` : s)

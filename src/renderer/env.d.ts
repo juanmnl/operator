@@ -128,11 +128,11 @@ declare global {
       setDockIcon: (variant: 'light' | 'dark') => void
       /** Show a macOS notification for a lane that needs the user (lib/needs-you). Main shows
        *  nothing while the window has focus. Electron only. */
-      needsYouNotify?: (notice: { terminalId: string; title: string; body: string }) => void
+      needsYouNotify?: (notice: { laneKey: string; title: string; body: string }) => void
       /** The Dock badge: lanes that need the user and were notified while unfocused. Electron only. */
       needsYouBadge?: (count: number) => void
       /** A needs-you notification was clicked: main has focused the window; open this lane. */
-      onNeedsYouOpen?: (callback: (terminalId: string) => void) => () => void
+      onNeedsYouOpen?: (callback: (laneKey: string) => void) => () => void
       /** Write a pasted image (base64) to a temp file; resolves to its path. */
       savePastedImage: (dataB64: string, ext: string) => Promise<string>
       onFileDrop: (callback: (paths: string[]) => void) => () => void

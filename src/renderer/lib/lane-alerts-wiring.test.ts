@@ -48,3 +48,13 @@ describe('queued dispatches keep who dispatched them (review M3)', () => {
     expect(bodyOf('markTasksRunning')).toMatch(/\{ \.\.\.t, status: 'running' as const/)
   })
 })
+
+describe('a notification click opens the lane by its key (review L5)', () => {
+  it('looks the tab up by key, so a lane resumed in place since the notice still opens', () => {
+    const at = src.indexOf('window.operator.onNeedsYouOpen?.(')
+    expect(at).toBeGreaterThan(-1)
+    const handler = src.slice(at, src.indexOf('}), [])', at))
+    expect(handler).toContain('t.key === laneKey')
+    expect(handler).not.toMatch(/t\.id === /)
+  })
+})

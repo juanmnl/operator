@@ -5746,8 +5746,12 @@ export function DashboardView() {
     const t = window.setInterval(pass, 1000)
     return () => { clearInterval(t); window.removeEventListener('focus', soon); window.removeEventListener('blur', soon) }
   }, [])
-  // A needs-you notification was clicked: main has shown and focused the window; open the lane.
-  useEffect(() => window.operator.onNeedsYouOpen?.((terminalId) => openLaneRef.current(terminalId)), [])
+  // A needs-you notification was clicked: main has shown and focused the window; open the lane. By its
+  // KEY: a lane resumed in place since the notice (an idle coordinator, most often) has a new id.
+  useEffect(() => window.operator.onNeedsYouOpen?.((laneKey) => {
+    const tab = terminalsRef.current.find((t) => t.key === laneKey)
+    if (tab) openLaneRef.current(tab.id)
+  }), [])
 
   /** ⌘W armed on a mid-turn lane: which one, until when, and the toast that says so. */
   const closeKeyArmRef = useRef<(CloseKeyArm & { toastId: string }) | null>(null)
