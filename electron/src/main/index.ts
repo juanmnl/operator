@@ -35,7 +35,7 @@ import { MemoryPressureWatcher, fakePressureFile, pressureSource } from './memor
 import { UpdateCounter, resourceLine, startResourceLog } from './resource-log'
 import { memorySnapshot, readMemTable } from './lane-memory'
 import { LastRunRecorder, lastRunFile } from './last-run'
-import { createNeedsYouNotifier } from './needs-you-notify'
+import { createNeedsYouNotifier, type NeedsYouNotifier } from './needs-you-notify'
 
 // Bundled to CJS (node-pty is a native CJS addon and a sandboxed preload has no ESM loader),
 // so `__dirname` is the real thing here — `import.meta.url` compiles to an empty string.
@@ -62,6 +62,8 @@ let stopResourceLog: (() => void) | null = null
 /** last-run.json: this run's live lanes, and whether it ended through teardown (last-run.ts). */
 let lastRun: LastRunRecorder | null = null
 let lastRunTimer: ReturnType<typeof setInterval> | null = null
+/** The needs-you notification and Dock badge (needs-you-notify.ts). Set in `boot`. */
+let needsYou: NeedsYouNotifier | null = null
 
 /** How often last-run.json is re-checked for a lane that called worktree_done. The MCP server
  *  records a release in the store, not through main, so nothing else announces it. */
@@ -200,7 +202,7 @@ function createWindow(): BrowserWindow {
   win.on('resize', () => broadcast(win, 'onWindowResize'))
   // Activation → page focus → the renderer picks the element (activation.ts, src/renderer/lib/refocus).
   win.on('focus', () => onWindowFocused(win, () => broadcast(win, 'onWindowActivated')))
-  win.on('closed', () => { mainWindow = null })
+  win.on('closed', () => { mainWindow = null; needsYou?.windowGone() })
 
   loadApp(win)
   return win
@@ -493,15 +495,16 @@ function boot(): void {
 
   // A lane that needs the user, while the window is unfocused: a notification whose click opens the
   // lane, and the Dock badge. The renderer decides which lanes and when (lib/needs-you).
-  const needsYou = createNeedsYouNotifier({
+  needsYou = createNeedsYouNotifier({
     isSupported: () => Notification.isSupported(),
     create: (opts) => new Notification({ ...opts, silent: false }),
     getWindow: win,
     showWindow,
+    rendererListening: () => routed.isReleased(),
     opened: (terminalId) => { const w = win(); if (w) broadcast(w, 'onNeedsYouOpen', terminalId) },
     setBadge: (n) => { app.setBadgeCount(n) },
   })
-  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, checkouts, memory: memory ?? undefined, lastRun, needsYou, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release() } })
+  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, checkouts, memory: memory ?? undefined, lastRun, needsYou, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release(); needsYou?.rendererReady() } })
   mainWindow = createWindow()
 
   // The menu bar. AFTER the window, because "Show Operator" shows it — and it is the one way
@@ -520,11 +523,14 @@ function boot(): void {
 }
 
 /** Show and focus the main window, recreating it if it is gone — the same answer `activate`
- *  gives. Closing the window is not quitting on macOS, and the lanes keep running behind it. */
-function showWindow(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createWindow()
-  mainWindow.show()
-  mainWindow.focus()
+ *  gives. Closing the window is not quitting on macOS, and the lanes keep running behind it.
+ *  True when it had to create the window. */
+function showWindow(): boolean {
+  const created = !mainWindow || mainWindow.isDestroyed()
+  if (created) mainWindow = createWindow()
+  mainWindow!.show()
+  mainWindow!.focus()
+  return created
 }
 
 /** Relabel the tray from the same lane list the quit guard reads, so the menu and the guard

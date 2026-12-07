@@ -25,11 +25,15 @@ export interface NotifierDeps {
   isSupported: () => boolean
   create: (opts: { title: string; body: string }) => NotificationLike
   getWindow: () => WindowLike | null
-  /** Show and focus the main window (index.ts `showWindow`). */
-  showWindow: () => void
+  /** Show and focus the main window (index.ts `showWindow`). True when it had to create the window:
+   *  its renderer is not listening yet. */
+  showWindow: () => boolean | void
+  /** Is a renderer up and subscribed? False from a crash or reload until it says it is ready. */
+  rendererListening: () => boolean
   /** Tell the renderer which lane was clicked. */
   opened: (terminalId: string) => void
   setBadge: (count: number) => void
+  now?: () => number
 }
 
 /** Caps applied here as well as in the renderer, so nothing long reaches Notification Center
@@ -39,6 +43,9 @@ const BODY_MAX = 160
 /** Notifications held at once. macOS does not reliably emit `close`, so one never clicked or
  *  dismissed would otherwise stay in the map for the life of the app. The oldest goes first. */
 export const LIVE_MAX = 20
+/** A click held for a renderer that is starting is dropped after this: opening a lane a minute after
+ *  the click is not what was asked. */
+export const OPEN_MAX_AGE_MS = 60_000
 const clip = (s: unknown, max: number) => {
   const chars = [...String(s ?? '').split('\n')[0]]
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('')
@@ -57,6 +64,10 @@ export function createNeedsYouNotifier(d: NotifierDeps) {
     try { old.close() } catch { /* already gone */ }
   }
   let lastBadge = -1
+  const now = d.now ?? Date.now
+  // A click whose window had to be created, or whose renderer is reloading: sent when the renderer
+  // says it is ready (`rendererReady`). A broadcast before then reaches no listener. The newest wins.
+  let pendingOpen: { id: string; at: number } | null = null
   return {
     notify(n: NeedsYouNotice): boolean {
       if (!n || typeof n.terminalId !== 'string' || !n.terminalId) return false
@@ -67,8 +78,9 @@ export function createNeedsYouNotifier(d: NotifierDeps) {
       const id = n.terminalId
       note.on('click', () => {
         live.delete(id)
-        d.showWindow()
-        d.opened(id)
+        const created = d.showWindow() === true
+        if (created || !d.rendererListening()) pendingOpen = { id, at: now() }
+        else d.opened(id)
       })
       note.on('close', () => { if (live.get(id) === note) live.delete(id) })
       drop(id)
@@ -86,6 +98,18 @@ export function createNeedsYouNotifier(d: NotifierDeps) {
       if (n === lastBadge) return
       lastBadge = n
       d.setBadge(n)
+    },
+    /** The renderer has subscribed (main's `rendererReady`): send a click held for it. */
+    rendererReady(): void {
+      const p = pendingOpen
+      pendingOpen = null
+      if (p && now() - p.at <= OPEN_MAX_AGE_MS) d.opened(p.id)
+    },
+    /** The window closed. No renderer is left to update the badge, so it goes to zero rather than
+     *  keeping its last count until a window opens. */
+    windowGone(): void {
+      lastBadge = 0
+      d.setBadge(0)
     },
     /** For the tests: notifications still held. */
     held: () => live.size,

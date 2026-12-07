@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createNeedsYouNotifier, LIVE_MAX, type NotifierDeps } from './needs-you-notify'
+import { createNeedsYouNotifier, LIVE_MAX, OPEN_MAX_AGE_MS, type NotifierDeps } from './needs-you-notify'
 
 // Fakes only: a real Electron Notification would ask macOS for permission on first show.
 function setup(over: Partial<NotifierDeps> & { focused?: boolean } = {}) {
@@ -18,6 +18,7 @@ function setup(over: Partial<NotifierDeps> & { focused?: boolean } = {}) {
     },
     getWindow: () => ({ isDestroyed: () => false, isFocused: () => !!over.focused }),
     showWindow: () => { calls.showWindow += 1 },
+    rendererListening: () => true,
     opened: (id) => { calls.opened.push(id) },
     setBadge: (n) => { calls.badges.push(n) },
     ...over,
@@ -85,6 +86,40 @@ describe('needs-you notifier', () => {
     expect(notifier.held()).toBe(LIVE_MAX)
     expect(shown.slice(0, 3).map((x) => x.closed)).toEqual([1, 1, 1])
     expect(shown[3].closed).toBe(0)
+  })
+
+  // Review L4: the window was closed, so the click creates it and the renderer has not subscribed.
+  it('a click that creates the window opens the lane once the new renderer is ready', () => {
+    let t = 1000
+    const { notifier, shown, calls } = setup({ showWindow: () => true, now: () => t })
+    notifier.notify({ terminalId: 't3', title: 'a', body: 'b' })
+    shown[0].handlers.click()
+    expect(calls.opened).toEqual([])
+    t += 5000
+    notifier.rendererReady()
+    expect(calls.opened).toEqual(['t3'])
+    notifier.rendererReady()
+    expect(calls.opened).toEqual(['t3'])
+  })
+
+  it('holds the click while the renderer is reloading, and drops one held too long', () => {
+    let t = 1000
+    const { notifier, shown, calls } = setup({ rendererListening: () => false, now: () => t })
+    notifier.notify({ terminalId: 't3', title: 'a', body: 'b' })
+    shown[0].handlers.click()
+    t += OPEN_MAX_AGE_MS + 1
+    notifier.rendererReady()
+    expect(calls.opened).toEqual([])
+  })
+
+  it('the badge goes to zero when the window closes', () => {
+    const { notifier, calls } = setup()
+    notifier.badge(2)
+    notifier.windowGone()
+    expect(calls.badges).toEqual([2, 0])
+    // A later count from a new renderer is set again.
+    notifier.badge(2)
+    expect(calls.badges).toEqual([2, 0, 2])
   })
 
   it('sets the badge only when the count changes, and never below zero', () => {
