@@ -653,18 +653,13 @@ export function patchRoleIn(roster: Role[] | undefined, id: string, patch: Parti
  *
  *  ITS TASKS KEEP NAMING IT. This used to clear `roleId` to `undefined` on every task pointing at
  *  the deleted lane, and that was a quiet lie: a task filed against Code, after Code is deleted,
- *  read as "Unassigned" — i.e. as though nobody had ever been asked. The board has a built,
- *  reviewed treatment for exactly this state (`AgentChip`'s `lostRoleId` → `code — lane gone`,
- *  and the assignee picker's `gone` branch), and because deleting a lane is the ONLY action that
- *  can produce a dangling roleId, clearing it here made that UI unreachable through the only path
- *  a user has. Two lanes built it, one verified it, and nobody could see it.
+ *  read as "Unassigned", as though nobody had ever been asked.
  *
- *  Keeping the reference costs nothing that was working: such a task is excluded from
- *  `dispatchable` and skipped by Start all either way. What it buys is that the board says what
- *  actually happened and offers the picker to fix it, instead of erasing the provenance and
- *  presenting the result as a fresh backlog item. `startProjectTasks` still hands a task back to
- *  the unassigned backlog when its lane cannot be recreated — but it does that explicitly, with a
- *  toast that names the lane, which is the difference. */
+ *  Keeping the reference costs nothing that was working: such a task is skipped by Start all
+ *  either way. On Team it is listed under "Queued for no lane", whose lane picker names the lane
+ *  that is gone and gives it a live one (the Board's assignee picker did this until the Board was
+ *  removed, 2026-12-07). `startProjectTasks` still hands a task back to no lane when its lane
+ *  cannot be recreated, but it does that explicitly, with a toast that names the lane. */
 export function removeRoleFrom(project: Project, id: string): Pick<Project, 'roster' | 'tasks'> {
   return { roster: (project.roster ?? []).filter((r) => r.id !== id) }
 }

@@ -53,7 +53,7 @@ describe('callbacks do not change identity with session state', () => {
   })
 
   // The ones on the retained chain, and the others that were recreated by session events.
-  for (const name of ['setPanelOpen', 'togglePanel', 'focusTerminal', 'openLaneTerminal', 'dispatchToRole', 'sendProjectTask', 'startProjectTasks', 'handleSelectSession', 'handleResumeProject', 'resumePreviousRun', 'handleDumpBuffer']) {
+  for (const name of ['setPanelOpen', 'togglePanel', 'focusTerminal', 'dispatchToRole', 'startProjectTasks', 'handleSelectSession', 'handleResumeProject', 'resumePreviousRun', 'handleDumpBuffer']) {
     it(`${name} depends on no session state and reads it through refs`, () => {
       const cb = byName.get(name)
       expect(cb, `${name} is a useCallback`).toBeDefined()

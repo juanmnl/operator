@@ -90,7 +90,7 @@ await p.waitForTimeout(900)
 await p.screenshot({ path: '/tmp/nav-5-sidebar.png' })
 
 // 8. The section "+" opens Project Home, which must carry the back chevron. It says ROSTER,
-// so it must land on TEAM — it called handleOpenProjectHome, which hard-sets the board.
+// so it must land on TEAM (Project Home has opened on Team since 2026-12-07).
 await p.locator('button[aria-label="Add an agent on the roster"]').click()
 await p.waitForTimeout(800)
 console.log('8 Project Home + back chevron:', (await p.locator('button[aria-label="All projects"]').count()) > 0)
@@ -186,7 +186,7 @@ const afterClick = await p.evaluate(() => ({
   kills: window.__calls.filter(c => c.fn === 'terminalKill').length,
   rows: document.querySelectorAll('[data-session-row]').length,
 }))
-console.log('12 lands on Project Home (board):', afterClick.atHome && afterClick.tab === 'board', `(tab=${afterClick.tab})`)
+console.log('12 lands on Project Home (team):', afterClick.atHome && afterClick.tab === 'team', `(tab=${afterClick.tab})`)
 console.log('12 agent unfocused:', afterClick.header === 'project', `(header ${ptyBefore.header}→${afterClick.header})`)
 console.log('12 …but its pty is still alive:', afterClick.xterm && afterClick.kills === ptyBefore.kills && afterClick.rows === ptyBefore.rows,
   `(xterm ${afterClick.xterm}, kills ${afterClick.kills}, rows ${ptyBefore.rows}→${afterClick.rows})`)
@@ -271,7 +271,7 @@ const afterEnter = await p.evaluate(() => ({
     ? 'the header'
     : document.activeElement?.tagName.toLowerCase(),
 }))
-console.log('13 Enter navigates home:', afterEnter.view === 'project' && afterEnter.tab === 'board', JSON.stringify(afterEnter))
+console.log('13 Enter navigates home:', afterEnter.view === 'project' && afterEnter.tab === 'team', JSON.stringify(afterEnter))
 console.log('13 focus survives activation (not <body>):', afterEnter.active === 'the header', `(activeElement=${afterEnter.active})`)
 
 // 13b. THE SAME TAB STOP AT PROJECT HOME. Every state assertion above runs in a session, which

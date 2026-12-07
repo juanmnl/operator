@@ -6,7 +6,6 @@
 // and every rule in `dangerousRemovalReason` is there because some path shape would otherwise
 // have taken something that was not a worktree with it.
 import { execFile } from 'node:child_process'
-import { loginShell } from './login-shell'
 import { lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -421,31 +420,6 @@ export async function worktreeDiff(path: string, base?: string): Promise<Worktre
   }
 
   return { branch: branch || undefined, files, diff, ...(baseMissing ? { baseMissing: true } : {}) }
-}
-
-/** The DURABLE diff for a done task, from the source repo, after the worktree directory is gone
- *  (close removes the dir and keeps the branch). Three dots: the branch's own work, not the
- *  base's movement since. */
-export async function branchDiff(sourceRoot: string, branch: string, baseBranch: string): Promise<WorktreeDiff> {
-  const range = `${baseBranch}...${branch}`
-  const files: FileChange[] = []
-  const nameStatus = await gitOk(sourceRoot, ['diff', range, '--name-status'])
-  for (const line of (nameStatus ?? '').split('\n')) {
-    const cols = line.split('\t')
-    if (cols.length < 2) continue
-    files.push({ path: cols[cols.length - 1], status: `${cols[0]} `, added: 0, removed: 0 })
-  }
-  const numstat = await gitOk(sourceRoot, ['diff', range, '--numstat'])
-  for (const line of (numstat ?? '').split('\n')) {
-    const cols = line.split('\t')
-    if (cols.length !== 3) continue
-    const entry = files.find((f) => f.path === cols[2])
-    const added = Number.parseInt(cols[0], 10) || 0
-    const removed = Number.parseInt(cols[1], 10) || 0
-    if (entry) { entry.added = added; entry.removed = removed }
-    else files.push({ path: cols[2], status: 'M ', added, removed })
-  }
-  return { branch, files, diff: (await gitOk(sourceRoot, ['diff', range, '--no-color'])) ?? '' }
 }
 
 // --- removal, and the guard that has to come with it ---------------------------------------
@@ -883,26 +857,6 @@ export async function discardBranch(worktreePath: string, sourceRoot: string, br
   if (lane.stopLane) await lane.stopLane()
   await removeWorktree(worktreePath, sourceRoot).catch(() => {})
   await gitOk(sourceRoot, ['branch', '-D', branch])
-}
-
-/** The verification gate: run a project's check command in a lane's directory.
- *
- *  THE USER'S login shell (`-lc`, as `lib.rs:1228` runs it) because the command is the project's
- *  own (`npm test`, `cargo test`) and usually needs a PATH only a login shell sets up — an
- *  nvm-managed `node` is exactly as invisible to `/bin/sh` as `claude` was. 10-minute cap, and
- *  the OUTPUT COMES BACK EITHER WAY — a check that fails is the interesting case, and its output
- *  is the reason. */
-export async function runCheck(cwd: string, command: string): Promise<{ ok: boolean; code?: number; output: string }> {
-  return new Promise((resolve) => {
-    const child = execFile(loginShell(), ['-lc', command], { cwd, maxBuffer: 16 * 1024 * 1024, timeout: 600_000 },
-      (err, stdout, stderr) => {
-        const output = `${stdout}${stderr}`.trim()
-        if (!err) return resolve({ ok: true, code: 0, output })
-        const code = (err as NodeJS.ErrnoException & { code?: number }).code
-        resolve({ ok: false, code: typeof code === 'number' ? code : undefined, output: output || String(err) })
-      })
-    child.stdin?.end()
-  })
 }
 
 /** Does this path still exist AS A DIRECTORY? Deliberately not `worktreeStatus`, which conflates

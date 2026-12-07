@@ -17,13 +17,13 @@ const PROJECTS = [
 const view = (over: Partial<ViewState>): ViewState => ({
   contentMode: 'gallery',
   projectId: null,
-  projectTab: 'board',
+  projectTab: 'team',
   galleryTab: 'projects',
   folderPrefs: null,
   ...over,
 })
 
-const OVERVIEW: NavOrigin = { projectId: null, mode: 'gallery', projectTab: 'board', galleryTab: 'overview' }
+const OVERVIEW: NavOrigin = { projectId: null, mode: 'gallery', projectTab: 'team', galleryTab: 'overview' }
 
 describe('isPageMode', () => {
   it('names exactly the five modes that wear PageShell', () => {
@@ -36,7 +36,7 @@ describe('isPageMode', () => {
 describe('describeOrigin', () => {
   it("records the gallery's TAB, not just the gallery", () => {
     expect(describeOrigin(view({ contentMode: 'gallery', galleryTab: 'overview' })))
-      .toEqual({ projectId: null, mode: 'gallery', projectTab: 'board', galleryTab: 'overview' })
+      .toEqual({ projectId: null, mode: 'gallery', projectTab: 'team', galleryTab: 'overview' })
     expect(describeOrigin(view({ contentMode: 'gallery', galleryTab: 'projects' })))
       .toMatchObject({ galleryTab: 'projects' })
     expect(describeOrigin(view({ contentMode: 'gallery', galleryTab: 'activity' })))
@@ -78,7 +78,7 @@ describe('describeOrigin', () => {
     // You are in a lane and you hit Preferences from the rail's foot. The scope around the lane
     // is still its project, and `contentMode` ranks a live lane above the project home.
     expect(describeOrigin(view({ contentMode: 'localTerminal', projectId: 'p1', terminalId: 't3' })))
-      .toEqual({ projectId: 'p1', mode: 'project', projectTab: 'board', lane: { terminalId: 't3' } })
+      .toEqual({ projectId: 'p1', mode: 'project', projectTab: 'team', lane: { terminalId: 't3' } })
   })
 
   it('records a lane that belongs to no project', () => {
@@ -105,19 +105,19 @@ describe('originLabel', () => {
   })
 
   it('names a project by its name', () => {
-    expect(originLabel({ projectId: 'p1', mode: 'project', projectTab: 'board' }, PROJECTS)).toBe('operator')
+    expect(originLabel({ projectId: 'p1', mode: 'project', projectTab: 'team' }, PROJECTS)).toBe('operator')
   })
 
   it('names each settings page as the page names itself', () => {
-    expect(originLabel({ projectId: null, mode: 'prefs', projectTab: 'board' }, PROJECTS)).toBe('Preferences')
-    expect(originLabel({ projectId: null, mode: 'globalPrefs', projectTab: 'board' }, PROJECTS)).toBe('Global settings')
-    expect(originLabel({ projectId: null, mode: 'agents', projectTab: 'board' }, PROJECTS)).toBe('Agents')
-    expect(originLabel({ projectId: null, mode: 'tuning', projectTab: 'board' }, PROJECTS)).toBe('Tuning')
+    expect(originLabel({ projectId: null, mode: 'prefs', projectTab: 'team' }, PROJECTS)).toBe('Preferences')
+    expect(originLabel({ projectId: null, mode: 'globalPrefs', projectTab: 'team' }, PROJECTS)).toBe('Global settings')
+    expect(originLabel({ projectId: null, mode: 'agents', projectTab: 'team' }, PROJECTS)).toBe('Agents')
+    expect(originLabel({ projectId: null, mode: 'tuning', projectTab: 'team' }, PROJECTS)).toBe('Tuning')
   })
 
   it('binds the project name to its separator, so neither is ever left alone on a line', () => {
     const label = originLabel({
-      projectId: 'p1', mode: 'prefs', projectTab: 'board',
+      projectId: 'p1', mode: 'prefs', projectTab: 'team',
       folderPrefs: { projectPath: '/a', projectName: 'mantel landing' },
     }, PROJECTS)
     expect(label).toBe('Project settings · mantel landing')
@@ -125,7 +125,7 @@ describe('originLabel', () => {
   })
 
   it("names a lane with the lane's own display name, never its id", () => {
-    const lane: NavOrigin = { projectId: 'p1', mode: 'project', projectTab: 'board', lane: { terminalId: 't3' } }
+    const lane: NavOrigin = { projectId: 'p1', mode: 'project', projectTab: 'team', lane: { terminalId: 't3' } }
     const live: LaneRef[] = [{ terminalId: 't3', name: 'Code' }]
     expect(originLabel(lane, PROJECTS, live)).toBe('Code')
   })
@@ -133,7 +133,7 @@ describe('originLabel', () => {
   it('renders NO control when the lane is gone — never its project instead', () => {
     // A lane can end, be closed, or have its worktree reaped while the user sits in settings.
     // Falling back to "operator" would label the control with one destination and land on another.
-    const lane: NavOrigin = { projectId: 'p1', mode: 'project', projectTab: 'board', lane: { terminalId: 't3' } }
+    const lane: NavOrigin = { projectId: 'p1', mode: 'project', projectTab: 'team', lane: { terminalId: 't3' } }
     expect(originLabel(lane, PROJECTS, [])).toBeNull()
     expect(originLabel(lane, PROJECTS, [{ terminalId: 't9', name: 'Review' }])).toBeNull()
     // A live lane with no usable name is the same answer.
@@ -141,20 +141,20 @@ describe('originLabel', () => {
   })
 
   it('still names a project home by its project — the lane field is what changes the rule', () => {
-    const home: NavOrigin = { projectId: 'p1', mode: 'project', projectTab: 'board' }
+    const home: NavOrigin = { projectId: 'p1', mode: 'project', projectTab: 'team' }
     expect(originLabel(home, PROJECTS, [{ terminalId: 't3', name: 'Code' }])).toBe('operator')
   })
 
   it('returns null rather than a label it cannot keep', () => {
     // The project was forgotten while the settings page was open. No label, so no control.
-    expect(originLabel({ projectId: 'gone', mode: 'project', projectTab: 'board' }, PROJECTS)).toBeNull()
-    expect(originLabel({ projectId: 'p1', mode: 'project', projectTab: 'board' }, [])).toBeNull()
+    expect(originLabel({ projectId: 'gone', mode: 'project', projectTab: 'team' }, PROJECTS)).toBeNull()
+    expect(originLabel({ projectId: 'p1', mode: 'project', projectTab: 'team' }, [])).toBeNull()
   })
 })
 
 describe('pushOrigin', () => {
-  const prefs: NavOrigin = { projectId: null, mode: 'prefs', projectTab: 'board' }
-  const globals: NavOrigin = { projectId: null, mode: 'globalPrefs', projectTab: 'board' }
+  const prefs: NavOrigin = { projectId: null, mode: 'prefs', projectTab: 'team' }
+  const globals: NavOrigin = { projectId: null, mode: 'globalPrefs', projectTab: 'team' }
 
   it('records the origin when a page is entered', () => {
     expect(pushOrigin([], OVERVIEW, 'folderPrefs:/a')).toEqual([OVERVIEW])
@@ -183,19 +183,19 @@ describe('pushOrigin', () => {
   })
 
   it('treats two lanes of one project as two places', () => {
-    const a: NavOrigin = { projectId: 'p1', mode: 'project', projectTab: 'board', lane: { terminalId: 't1' } }
-    const b: NavOrigin = { projectId: 'p1', mode: 'project', projectTab: 'board', lane: { terminalId: 't2' } }
+    const a: NavOrigin = { projectId: 'p1', mode: 'project', projectTab: 'team', lane: { terminalId: 't1' } }
+    const b: NavOrigin = { projectId: 'p1', mode: 'project', projectTab: 'team', lane: { terminalId: 't2' } }
     expect(originKey(a)).toBe('lane:t1')
     expect(originKey(b)).toBe('lane:t2')
     expect(originKey(a)).not.toBe(originKey(b))
     // …and neither is the project's home.
-    expect(originKey({ projectId: 'p1', mode: 'project', projectTab: 'board' })).toBe('project:p1')
+    expect(originKey({ projectId: 'p1', mode: 'project', projectTab: 'team' })).toBe('project:p1')
     // A chain from lane A to a settings page and on to lane B is three places, not a loop.
-    expect(pushOrigin([a], { projectId: null, mode: 'prefs', projectTab: 'board' }, 'lane:t2')).toEqual([a, { projectId: null, mode: 'prefs', projectTab: 'board' }])
+    expect(pushOrigin([a], { projectId: null, mode: 'prefs', projectTab: 'team' }, 'lane:t2')).toEqual([a, { projectId: null, mode: 'prefs', projectTab: 'team' }])
   })
 
   it('treats two projects settings pages as two places', () => {
-    const a: NavOrigin = { projectId: 'p1', mode: 'prefs', projectTab: 'board', folderPrefs: { projectPath: '/a', projectName: 'a' } }
+    const a: NavOrigin = { projectId: 'p1', mode: 'prefs', projectTab: 'team', folderPrefs: { projectPath: '/a', projectName: 'a' } }
     expect(originKey(a)).toBe('folderPrefs:/a')
     expect(pushOrigin([OVERVIEW], a, 'folderPrefs:/b')).toEqual([OVERVIEW, a])
   })
@@ -203,7 +203,7 @@ describe('pushOrigin', () => {
   it('keeps the chain short', () => {
     let stack: NavOrigin[] = []
     for (let i = 0; i < ORIGIN_STACK_MAX + 5; i++) {
-      stack = pushOrigin(stack, { projectId: `p${i}`, mode: 'project', projectTab: 'board' }, `folderPrefs:/${i}`)
+      stack = pushOrigin(stack, { projectId: `p${i}`, mode: 'project', projectTab: 'team' }, `folderPrefs:/${i}`)
     }
     expect(stack).toHaveLength(ORIGIN_STACK_MAX)
     expect(stack[stack.length - 1].projectId).toBe(`p${ORIGIN_STACK_MAX + 4}`)
@@ -215,8 +215,8 @@ describe('originKey', () => {
     expect(originKey(OVERVIEW)).toBe('gallery:overview')
     expect(originKey({ ...OVERVIEW, galleryTab: undefined })).toBe('gallery:projects')
     expect(originKey({ projectId: 'p1', mode: 'project', projectTab: 'team' }))
-      .toBe(originKey({ projectId: 'p1', mode: 'project', projectTab: 'board' }))
-    expect(originKey({ projectId: null, mode: 'agents', projectTab: 'board' })).toBe('agents')
+      .toBe(originKey({ projectId: 'p1', mode: 'project', projectTab: 'memory' }))
+    expect(originKey({ projectId: null, mode: 'agents', projectTab: 'team' })).toBe('agents')
   })
 })
 

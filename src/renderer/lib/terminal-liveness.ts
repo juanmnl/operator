@@ -17,7 +17,7 @@
 // answers from `try_wait` on the real child rather than from the existence of a pty entry.
 //
 // Pure and exported so the rule can be tested without a DOM or a pty — the same shape as
-// `partitionBoard` and `landingFor`.
+// `landingFor`.
 
 export interface LivenessTab {
   id: string

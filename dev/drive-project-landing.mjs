@@ -3,7 +3,7 @@
 // Every project used to open on the roster board; then, once a project could have several lanes,
 // "several lanes → the room they talk in" sent you to the channel. The channel is deleted, and
 // the rule collapsed to two answers: exactly one LIVE lane → straight into that agent, everything
-// else → the BOARD, which is project home. One rule — entering a project shows you the work.
+// else → Project Home on its TEAM tab (the Board until 2026-12-07).
 //
 // The fixtures give all three: `operator` has 4 lanes with 3 live, `uwazi_app` has 2, `el-encanto`
 // has 1 (Code, and it IS live), and `?solo=1` is a one-lane project with nothing running.
@@ -16,11 +16,8 @@ await p.addInitScript(() => { try { localStorage.clear() } catch { /* quota */ }
 
 /** What surface are we looking at? Read from the DOM, not from state. */
 const surface = () => p.evaluate(() => {
-  // The board is project home, so it is checked FIRST: the Team tab still renders roster rows,
-  // but landing never opens it — a driver that matched the roster first would read the board's
-  // own tab bar as a roster landing.
-  if (document.querySelector('[data-board], [data-board-column], [data-board-empty]')) return 'board'
-  if (document.querySelector('[data-roster-row], [data-role-card]')) return 'roster'
+  // Project Home on Team: read the active tab, not the roster rows, which an empty roster lacks.
+  if (document.querySelector('[data-project-tab-active]')?.getAttribute('data-project-tab') === 'team') return 'team'
   if (document.querySelector('.xterm, [data-terminal-pane]')) return 'session'
   return 'unknown'
 })
@@ -38,13 +35,13 @@ const enter = async (name, query = '') => {
 
 console.log('=== the rule ===')
 for (const [name, query, expected] of [
-  ['operator', '', 'board'],        // 4 lanes — was 'channel'
-  ['uwazi_app', '', 'board'],       // 2 lanes — was 'channel'
+  ['operator', '', 'team'],         // 4 lanes — was 'channel', then 'board'
+  ['uwazi_app', '', 'team'],        // 2 lanes — was 'channel', then 'board'
   // el-encanto has ONE roster lane (code) but its fixture session deliberately carries no
-  // roleId, so nothing is live AS that lane — the board is the correct answer, not session.
-  ['el-encanto', '', 'board'],
+  // roleId, so nothing is live AS that lane — Team is the correct answer, not session.
+  ['el-encanto', '', 'team'],
   ['solo-demo', '?solo=live', 'session'], // 1 lane, LIVE → straight into it
-  ['solo-demo', '?solo=1', 'board'],      // 1 lane, IDLE → the board
+  ['solo-demo', '?solo=1', 'team'],       // 1 lane, IDLE → Team
 ]) {
   const r = await enter(name, query)
   console.log(`  ${name.padEnd(11)} ${String(r.lanes)} lane(s) → ${r.surface.padEnd(8)} (expect ${expected})  ${r.surface === expected ? 'OK' : 'MISMATCH'}`)
@@ -62,7 +59,7 @@ await p.reload({ waitUntil: 'load' })
 await p.waitForTimeout(3000)
 await p.locator('[data-rail-gallery]').click(); await p.waitForTimeout(700)
 await p.locator('[data-project-card]').first().click(); await p.waitForTimeout(1400)
-console.log(`  ${'(0 lanes)'.padEnd(11)} 0 lane(s) → ${(await surface()).padEnd(8)} (expect board)`)
+console.log(`  ${'(0 lanes)'.padEnd(11)} 0 lane(s) → ${(await surface()).padEnd(8)} (expect team)`)
 
 console.log('\n=== re-entering the project you are already in must not yank you ===')
 await p.goto(`http://localhost:${PORT}/dev/mock.html`, { waitUntil: 'load' })
@@ -86,6 +83,6 @@ console.log('  re-selected the SAME   →', afterReselect, afterReselect === par
 console.log('\n=== the project-home verb still works ===')
 const home = await p.locator('[data-toolbar-project-home], button').filter({ hasText: /^‹/ }).first().click().then(() => true).catch(() => false)
 await p.waitForTimeout(1000)
-console.log('  back-chevron →', home ? await surface() : 'not found on this surface', '(expect board)')
+console.log('  back-chevron →', home ? await surface() : 'not found on this surface', '(expect team)')
 await p.screenshot({ path: '/tmp/operator-shots/project-landing.png' })
 await b.close()

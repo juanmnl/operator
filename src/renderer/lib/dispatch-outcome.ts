@@ -3,8 +3,8 @@ import type { DispatchRecord, OwedSubmission } from '../../shared/types'
 // WHAT A DISPATCH OUTCOME SAYS TO A HUMAN. One vocabulary, for every surface that shows one.
 //
 // This lived in `lib/project-channel.ts` and moved out whole when the channel was deleted — the
-// mapping was never channel-specific, it just happened to be born there. `TaskBoard` already
-// imported it across that boundary, and the dispatch log had its own six-entry copy that was missing
+// mapping was never channel-specific, it just happened to be born there. The Board (removed
+// 2026-12-07) already imported it across that boundary, and the dispatch log had its own six-entry copy that was missing
 // the four outcomes that matter most (`hop-limit`, `pair-brake`, `paused`, `undelivered`), so it
 // printed raw enum strings for exactly the records the channel's death made it the sole surface
 // for. Two half-vocabularies for one concept is how a `pair-brake` ends up rendering as
@@ -25,11 +25,7 @@ export interface OutcomeChip {
 // `outcome === 'pending-approval'` directly — which is right, because whether a row gets an
 // Approve button depends on the approval GATE, not on how the row is inked.
 
-/** Can a human clear this record off the board by hand?
- *
- *  The guard lives here rather than inline in `rejectDispatch` for one reason: the dev board
- *  harness has to exercise the SAME predicate the app runs, or the driver would only be proving
- *  that a copy of the rule renders correctly.
+/** Can a human dismiss this record by hand (the Comms log's decline/dismiss)?
  *
  *  `undelivered` is in the set because it is TERMINAL and nothing retries it — `reportUndelivered`
  *  reclassifies a `sent` record and stops. Without it, seven of them piled up in Waiting since
@@ -38,6 +34,30 @@ export interface OutcomeChip {
  *  about a delivery bug, and `CommsLog` still shows it as `declined`. */
 export function canDismissDispatch(outcome: DispatchRecord['outcome']): boolean {
   return outcome === 'pending-approval' || outcome === 'unassigned' || outcome === 'undelivered'
+}
+
+/** The three outcomes that stop a dispatch until a human acts on it: held for approval, sent and
+ *  never started, or naming no lane. */
+const NEEDS_HUMAN = new Set<DispatchRecord['outcome']>(['pending-approval', 'undelivered', 'unassigned'])
+
+/** Does this record wait on a human? A `replyId` record is agent↔agent chat, not commissioned
+ *  work, and `retryDispatch`/`assignDispatch` would re-deliver it as a dispatch, so it never
+ *  counts. Shared by the Comms log's actions and header and by the rail's mark. */
+export function needsHuman(d: Pick<DispatchRecord, 'outcome' | 'replyId'>): boolean {
+  return !d.replyId && NEEDS_HUMAN.has(d.outcome)
+}
+
+/** How many of a project's dispatches wait on a human, per outcome. */
+export function waitingCounts(dispatches: readonly DispatchRecord[] | undefined): { held: number; undelivered: number; unassigned: number; total: number } {
+  const out = { held: 0, undelivered: 0, unassigned: 0, total: 0 }
+  for (const d of dispatches ?? []) {
+    if (!needsHuman(d)) continue
+    if (d.outcome === 'pending-approval') out.held++
+    else if (d.outcome === 'undelivered') out.undelivered++
+    else out.unassigned++
+    out.total++
+  }
+  return out
 }
 
 /** `outcome` → chip. One row per outcome, no invented states. */
@@ -56,7 +76,8 @@ export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip 
       // outcome ("lane idle, pre-auto-launch, or a failed launch") were equally undelivered, so
       // one honest label covers both. `warn`, with the other outcomes that never arrived. Also
       // written now for a dispatch that joined a launch which failed: the lane was not running,
-      // and the task is on the board. A retire that could not end its lane has its own outcome.
+      // and the task is queued for the lane on Team. A retire that could not end its lane has its
+      // own outcome.
       return { label: 'not delivered · lane wasn’t running', tone: 'warn' }
     case 'pending-approval':
       return { label: 'held · needs your approval', tone: 'warn' }
@@ -84,8 +105,9 @@ export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip 
     // Never sent: the lane had released its worktree and was mid-turn. The coordinator retries.
     case 'finishing':
       return { label: 'not delivered · lane finishing', tone: 'warn' }
-    // The retire's two fallbacks (review round 3, R3-6). Both leave the task on the board, and the
-    // lane WAS running, so neither may borrow `queued`'s "lane wasn't running".
+    // The retire's two fallbacks (review round 3, R3-6). Both leave the task queued for the lane
+    // (Team lists it), and the lane WAS running, so neither may borrow `queued`'s "lane wasn't
+    // running".
     case 'retiring':
       return { label: 'queued · ending the released lane first', tone: 'warn' }
     case 'not-retired':

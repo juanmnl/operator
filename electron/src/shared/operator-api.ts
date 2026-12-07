@@ -150,8 +150,6 @@ export const SPEC: Record<ApiMethod, MethodSpec> = {
   pathExists:             { delivery: 'invoke', impl: 'native', rust: 'lib.rs' },
   worktreeRemove:         { delivery: 'invoke', impl: 'native', rust: 'worktree.rs' },
   worktreeDiff:           { delivery: 'invoke', impl: 'native', rust: 'worktree.rs' },
-  branchDiff:             { delivery: 'invoke', impl: 'native', rust: 'worktree.rs' },
-  runCheck:               { delivery: 'invoke', impl: 'native', rust: 'worktree.rs' },
   worktreeCommit:         { delivery: 'invoke', impl: 'native', rust: 'worktree.rs' },
   worktreeMerge:          { delivery: 'invoke', impl: 'native', rust: 'worktree.rs' },
   worktreeDiscard:        { delivery: 'invoke', impl: 'native', rust: 'worktree.rs' },

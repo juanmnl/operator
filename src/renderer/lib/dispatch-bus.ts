@@ -4,14 +4,14 @@
 //
 // THE SHAPE, and it is the whole point: Operator stays the router, the bus is the transport, and
 // the LANE does the send. A lane asks Operator where a dispatch should go; Operator applies
-// exactly what the sentinel path applies — brakes, role resolution, the task and its board entry
-// — and answers with an address and the text to send. The lane then calls Claude Code's own
+// exactly what the sentinel path applies — brakes, role resolution, the task it records — and
+// answers with an address and the text to send. The lane then calls Claude Code's own
 // `SendMessage`. Operator never speaks the socket protocol: the wire framing and the peer token's
 // role are unconfirmed, and the blast radius of guessing is every live lane on the machine.
 //
 // WHY THE DECISION IS NOT IN THE MCP SERVER. `--mcp-serve` is a separate short-lived process per
 // call. The brakes are a pure function over state that lives in the app's memory
-// (`deliveryStateRef`), and the roster, the task list and the board are the app's data. A server
+// (`deliveryStateRef`), and the roster, the task list and the dispatch log are the app's data. A server
 // process could re-derive the durable half from disk but never the brake state, so it would apply
 // three of the four rules and silently drop the one that exists to stop a runaway. The server
 // asks; the app answers.
@@ -33,7 +33,7 @@ export interface DispatchVerdict {
    *  receiving lane reads an identical message whichever transport carried it. */
   text?: string
   /** The task this dispatch created, so the lane's `SendMessage` result can be recorded against
-   *  it. NOT set here: the board entry is minted by the caller after this verdict is decided, so
+   *  it. NOT set here: the task is minted by the caller after this verdict is decided, so
    *  the caller fills it in on the way to the wire. Declared here because it is part of the
    *  verdict a lane receives. */
   taskId?: string
@@ -42,7 +42,7 @@ export interface DispatchVerdict {
   /** Who the dispatch was routed to, on a `send`. Returned rather than left to the caller to
    *  reverse-engineer from the address: the router already resolved this lane, and re-deriving it
    *  by matching `to` back against the address map was a second, weaker resolution that silently
-   *  produced nothing on a miss — costing the board entry AND, once delivery confirmation existed,
+   *  produced nothing on a miss — costing the task record AND, once delivery confirmation existed,
    *  the confirmation too. Internal, like `held`; the wire fields are named explicitly in
    *  `mcp-serve`. */
   target?: { roleId: string; terminalId: string }
@@ -121,9 +121,9 @@ export function resolveDispatch(
       verdict: {
         outcome: 'refused',
         // Refused outright rather than held for approval, even from a non-coordinator. The
-        // sentinel HOLDS an unassigned dispatch because its unassigned path files a backlog
-        // task, and that is commissioning work; this path files nothing, so there is nothing to
-        // approve and naming the roster is the more useful answer to what is usually a typo.
+        // sentinel logs an unassigned dispatch for the person to route from the Comms log; this
+        // path files nothing, so there is nothing to approve or route, and naming the roster is
+        // the more useful answer to what is usually a typo.
         reason: `no lane "${req.lane}" in this project, and no preset by that name. `
           + `Roster: ${roster.map((r) => r.id).join(', ') || '(empty)'}`,
       },
@@ -183,7 +183,7 @@ export function resolveDispatch(
   // launch, which is the most consequential of them.
   //
   // The wire outcome is `refused` because from the calling lane's side that is the whole truth:
-  // nothing was sent and it must not retry. `held` carries the rest, for the board.
+  // nothing was sent and it must not retry. `held` carries the rest, for the Comms log on Team.
   if (dispatchNeedsApproval(req.fromRoleId)) {
     const toLabel = roster.find((r) => r.id === targetRoleId)?.name
     return {
@@ -261,7 +261,7 @@ function sendTo(
   prefix: string,
 ): { verdict: DispatchVerdict; brakes: DeliveryState } {
   // THE BRAKES, on the one path that is actually a message, and before anything is created: a
-  // board entry for a message that was never delivered is the same lie as a delivered-looking
+  // task record for a message that was never delivered is the same lie as a delivered-looking
   // dispatch that vanished, told the other way round.
   const evaluated = evaluateDelivery({
     // KEYED BY PROJECT AND ROLE (`laneKey`): every project's coordinator is `operator`.

@@ -25,9 +25,15 @@ import type { PreviousRunInfo, SavedSession } from '../../shared/types'
  *  for "a lane was focused" — which is the one value that cannot be restored as-is. */
 export type WorkspaceMode = 'gallery' | 'project' | 'agents' | 'tuning' | 'prefs' | 'globalPrefs' | 'session'
 
-export type WorkspaceProjectTab = 'board' | 'team' | 'memory'
-/** 'moodboard' was a tab until 2026-12-07; a stored one restores as the board. */
-const PROJECT_TABS: WorkspaceProjectTab[] = ['board', 'team', 'memory']
+export type WorkspaceProjectTab = 'team' | 'memory'
+/** The tabs a stored snapshot restores to. Anything else restores as Team, where a project opens:
+ *  'moodboard' was a tab until 2026-12-07, and so was 'board'. */
+const RESTORABLE_TABS: WorkspaceProjectTab[] = ['team', 'memory']
+
+/** A stored project tab, as it restores: Team unless it is one of today's other tabs. */
+export function coerceProjectTab(tab: unknown): WorkspaceProjectTab {
+  return RESTORABLE_TABS.find((t) => t === tab) ?? 'team'
+}
 
 /** The snapshot, written on change (never only at quit — an app that records where you were
  *  solely on a clean exit loses exactly the case this feature exists for). */
@@ -119,7 +125,7 @@ export type RestoreNote =
   | { kind: 'session-not-live'; name?: string }
   | { kind: 'lane-blocked'; name: string; blocker: ResumeBlocker }
 
-const DEFAULT_PLAN: RestorePlan = { projectId: null, mode: 'gallery', projectTab: 'board', lanes: [], notes: [] }
+const DEFAULT_PLAN: RestorePlan = { projectId: null, mode: 'gallery', projectTab: 'team', lanes: [], notes: [] }
 
 /** Is this snapshot one we understand? Anything else is treated as absent. */
 export function isWorkspace(v: unknown): v is Workspace {
@@ -193,7 +199,7 @@ export function planRestore({ workspace, projectIds, savedSessions, missingPaths
     mode = workspace.mode
   }
 
-  const projectTab = PROJECT_TABS.includes(workspace.projectTab) ? workspace.projectTab : 'board'
+  const projectTab = coerceProjectTab(workspace.projectTab)
   return { projectId, mode, projectTab, lanes, focused, notes }
 }
 
@@ -301,7 +307,7 @@ export function withLastRun(stored: Workspace | null, previous: PreviousRunInfo 
   if (!previous) return stored
   const liveKeys = previous.lanes.map((l) => l.key)
   if (stored) return { ...stored, liveKeys }
-  return { v: WORKSPACE_VERSION, projectId: null, mode: 'gallery', projectTab: 'board', liveKeys, at: previous.endedAt }
+  return { v: WORKSPACE_VERSION, projectId: null, mode: 'gallery', projectTab: 'team', liveKeys, at: previous.endedAt }
 }
 
 /** The lanes to resume without asking, oldest first: the last run's, when it did not end through

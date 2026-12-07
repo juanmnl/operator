@@ -7,14 +7,14 @@ import '../src/renderer/styles.css'
 import REAL from '../src/renderer/components/session/__fixtures__/real-git.diff?raw'
 
 // DEV-ONLY diff harness. Mounts the REAL <DiffBody> — which after move 04 is the only diff
-// renderer in the app (DiffPanel and TaskDiffCard go through it) — against
+// renderer in the app (DiffPanel goes through it) — against
 // the same real `git diff` fixture the parser test uses. Never bundled into the shipped app.
 //
 // It exists to measure `--add-fg` / `--del-fg` / `--add-bg` / `--del-bg` as PAINTED PIXELS in
 // every palette, in all four places a diff ink appears: the summary bar's totals, a file
 // header's per-file counts, an added row, and a removed row.
 //
-// The two backdrops matter and are both offered: `--bg-terminal` is what TaskDiffCard and the
+// The two backdrops matter and are both offered: `--bg-terminal` is what the
 // Review panel put behind the diff; `--bg-surface` is the file header's own background.
 
 // The fixture's `files` list, matching the real diff above — same paths, and the same porcelain

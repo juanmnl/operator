@@ -15,13 +15,12 @@ type Active = NonNullable<EditState['active']>
 const SIDES = [['top', 'T'], ['right', 'R'], ['bottom', 'B'], ['left', 'L']] as const
 const COLOURS = [['background-color', 'Background'], ['color', 'Text'], ['border-color', 'Border']] as const
 
-export function PreviewEditPanel({ state, send, onCapture, onDispatch, onSendToTasks }: {
+export function PreviewEditPanel({ state, send, onCapture, onDispatch }: {
   state: EditState
   send: (cmd: EditCommand, extra?: Record<string, unknown>) => void
   /** Capture a crop of the element's current box; resolves to the stored path. */
   onCapture: (active: Active, id: string) => Promise<string | null>
   onDispatch?: (text: string, images?: string[]) => void
-  onSendToTasks?: (text: string) => void
 }) {
   const a = state.active!
   const shown = (prop: string) => a.values[prop] ?? a.current?.[prop] ?? ''
@@ -36,7 +35,7 @@ export function PreviewEditPanel({ state, send, onCapture, onDispatch, onSendToT
     beforeShots.current.set(a.uid, onCapture(a, `pick-edit-${a.uid}-before`))
   }, [a.uid]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const sendTo = async (target: 'console' | 'tasks') => {
+  const sendChanges = async () => {
     if (!changes.length || sending) return
     setSending(true)
     try {
@@ -47,7 +46,7 @@ export function PreviewEditPanel({ state, send, onCapture, onDispatch, onSendToT
         scope: 'element', changes,
       }, { before, after })
       const images = [before, after].filter((p): p is string => !!p)
-      if (target === 'console') onDispatch?.(text, images); else onSendToTasks?.(text)
+      onDispatch?.(text, images)
     } finally {
       setSending(false)
     }
@@ -72,8 +71,7 @@ export function PreviewEditPanel({ state, send, onCapture, onDispatch, onSendToT
           <Btn label="Undo" title="Undo the last change to this element" disabled={!a.history} onClick={() => send('undo', { uid: a.uid })} />
           <Btn label="Reset" title="Remove every change to this element" disabled={!Object.keys(a.values).length} onClick={() => send('reset', { uid: a.uid })} />
           <Btn label="Reset all" title="Remove every change on this page" disabled={!state.count} onClick={() => send('resetAll')} />
-          {onDispatch && <Btn label={sending ? 'Sending…' : '→ Console'} title="Send the changes to the lane now" accent disabled={!changes.length || sending} onClick={() => { void sendTo('console') }} />}
-          {onSendToTasks && <Btn label="→ Tasks" title="Add the changes as a task" accent disabled={!changes.length || sending} onClick={() => { void sendTo('tasks') }} />}
+          {onDispatch && <Btn label={sending ? 'Sending…' : '→ Console'} title="Send the changes to the lane now" accent disabled={!changes.length || sending} onClick={() => { void sendChanges() }} />}
           <Btn label="Close" title="Stop editing this element (changes stay on the page)" onClick={() => send('deselect')} />
         </span>
       </div>

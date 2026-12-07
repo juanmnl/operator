@@ -31,7 +31,7 @@ beforeEach(async () => {
   document.body.appendChild(host)
   root = createRoot(host)
   await act(async () => {
-    root.render(h(AppPreviewPanel, { url: 'http://localhost:5173/', storageKey: 'test-pending-pick', onDispatch: () => {}, onSendToTasks: () => {} }))
+    root.render(h(AppPreviewPanel, { url: 'http://localhost:5173/', storageKey: 'test-pending-pick', onDispatch: () => {} }))
   })
   await settle()
   const inspect = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Inspect')

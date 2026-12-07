@@ -71,8 +71,7 @@ export interface ReportRow {
   from: string
   /** The lane it was addressed to. Absent on the column's legacy rows meant the coordinator. */
   to: string
-  /** The task it answers, when the lane named one. This is the join that puts a result on its
-   *  card; see `reportsForTask`. */
+  /** The task it answers, when the lane named one. */
   taskId?: string
   title: string
   summary: string
@@ -95,6 +94,8 @@ export interface DispatchRow {
   chip: OutcomeChip
   /** The brake's OWN sentence, persisted at block time. Shown as the `ⓘ` line. */
   note?: string
+  /** Set on an agent↔agent reply delivery. Such a row is never retried or routed as a dispatch. */
+  replyId?: string
 }
 
 /** One row in the merged timeline. `kind` selects which half of the union is populated. */
@@ -177,24 +178,10 @@ export function projectComms(args: {
       outcome: d.outcome,
       chip: chipForOutcome(d.outcome),
       note: d.note,
+      ...(d.replyId ? { replyId: d.replyId } : {}),
     })),
   ]
   return rows.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
-}
-
-/** THE RESULT ON THE TASK. Reports that name this task, oldest first — a lane can report twice
- *  on one task and the second one is not a correction of the first, it is the next instalment.
- *
- *  EXACT `taskId` MATCH ONLY, deliberately. The tempting fallback — "a report from this task's
- *  lane, timestamped between its start and its close" — attaches a result to work that never
- *  claimed it, and a lane running three tasks in an afternoon would get three wrong answers that
- *  look exactly like right ones. A task with no report shows no result section at all, which is
- *  true and checkable; the unattached report is still in the project timeline. */
-export function reportsForTask(taskId: string, reports: readonly ArtifactReport[]): ReportRow[] {
-  return reports
-    .filter((r) => r.taskId === taskId)
-    .map((r) => toReportRow(r))
-    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
 }
 
 /** The one pty line an idle coordinator gets when a report lands.

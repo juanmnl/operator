@@ -224,8 +224,6 @@ declare global {
       pathExists?: (path: string) => Promise<boolean>
       worktreeRemove: (path: string, sourceRoot: string) => Promise<{ ok: boolean; error?: string }>
       worktreeDiff: (path: string, base?: string) => Promise<WorktreeDiff>
-      branchDiff: (sourceRoot: string, branch: string, baseBranch: string) => Promise<WorktreeDiff>
-      runCheck: (cwd: string, command: string) => Promise<{ ok: boolean; code?: number; output: string }>
       worktreeCommit: (path: string, message: string) => Promise<{ ok: boolean; sha?: string; error?: string }>
       /** Refused while a lane other than `ownTerminalId` runs in the worktree that has `branch`
        *  checked out. `ownTerminalId` is the lane being merged on purpose: main STOPS it, after every

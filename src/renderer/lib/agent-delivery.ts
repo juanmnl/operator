@@ -219,9 +219,9 @@ export function evaluateDelivery(input: DeliveryInput): { decision: DeliveryDeci
       decision: {
         kind: 'block', reason: 'hop-limit', hop,
         // The notes name the way out, and it is one a person can find: typing into the lane's
-        // terminal resets it (`onHumanSubmit` in DashboardView), as does Send → on a board task.
+        // terminal resets it (`onHumanSubmit` in DashboardView).
         note: runaway
-          ? `"${fromName}" has sent ${LANE_SEND_LIMIT} agent-to-agent messages with no human in the loop. Nothing was sent. It can send again once you type into its terminal or press Send → on a board task for it.`
+          ? `"${fromName}" has sent ${LANE_SEND_LIMIT} agent-to-agent messages with no human in the loop. Nothing was sent. It can send again once you type into its terminal.`
           : threadDead
             ? `"${fromName}" and "${toName}" are in a chain that already reached ${HOP_LIMIT} hops. Type into either lane's terminal to let them speak again.`
             : `Chain reached ${HOP_LIMIT} hops without a human in it. Delivery stopped; type into "${toName}"'s terminal to restart the chain.`,

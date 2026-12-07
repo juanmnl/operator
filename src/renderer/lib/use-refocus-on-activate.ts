@@ -11,7 +11,7 @@ import { getTerminal } from './terminal-registry'
 
 /** What the view on screen is, read at the moment of activation. */
 export interface ActivationView {
-  /** The lane whose terminal is on screen, if one is (not the board, not settings). */
+  /** The lane whose terminal is on screen, if one is (not Team, not settings). */
   laneOnScreen?: string
 }
 

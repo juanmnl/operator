@@ -1,25 +1,29 @@
 import { useEffect, useState } from 'react'
-import type { ArtifactReport, Project } from '../../../shared/types'
+import type { ArtifactReport, Project, Role } from '../../../shared/types'
 import { localTime } from '../../lib/local-time'
 import { projectComms, reportStateLabel, rowKey, type CommsRow } from '../../lib/comms'
+import { needsHuman, waitingCounts } from '../../lib/dispatch-outcome'
 import { ReportBody } from './ReportBody'
 
 // THE PROJECT'S COMMS RECORD — every routed `OPERATOR-DISPATCH`, every agent→agent reply
 // delivery, and every report a lane handed back, on ONE timeline. Who asked whom to do what, how
 // it landed, and what came back.
 //
-// A DIAGNOSTIC, NOT A MAILBOX. Collapsed by default on the Team screen; you open it when
-// something looks wrong. It counts nothing that clears by being looked at — the only number in
-// its header is `needs approval`, which is a fact about the world that stays true until you act
-// on it, not a chore that resolves itself the moment you glance. This is the surface that
-// replaced the per-lane Inbox on 2026-08-29; see `lib/comms.ts` for why per-lane lost.
+// A DIAGNOSTIC, NOT A MAILBOX. Collapsed by default at the top of the Team screen; you open it
+// when something looks wrong. It counts nothing that clears by being looked at — the numbers in
+// its header are the dispatches waiting on you (held, sent and never started, naming no lane),
+// facts that stay true until you act on them. This is the surface that replaced the per-lane
+// Inbox on 2026-08-29; see `lib/comms.ts` for why per-lane lost.
 //
-// It is the ONLY surface for the agent↔agent brake outcomes. The channel used to fold them into
-// the reply's own row; the board deliberately excludes them, because a record with a `replyId` is
-// chat about work rather than work (see TaskBoard's WAITING_OUTCOMES). So this is where a
-// `hop-limit` or a `pair-brake` is visible at all — which is why it carries no label map of its
-// own (an earlier six-entry copy was missing all four brake outcomes, so it printed raw enum
-// strings for exactly those records) and reads the shared vocabulary instead.
+// IT IS WHERE YOU ACT ON A STOPPED DISPATCH. Approve/decline a held one, Retry or dismiss one that
+// was sent and never started, route or dismiss one that named no lane. These lived on the Board's
+// Waiting column until the Board was removed (2026-12-07). Which records qualify is `needsHuman`:
+// a `replyId` record is agent↔agent chat, never retried or routed as a dispatch.
+//
+// It is the ONLY surface for the agent↔agent brake outcomes, so this is where a `hop-limit` or a
+// `pair-brake` is visible at all — which is why it carries no label map of its own (an earlier
+// six-entry copy was missing all four brake outcomes, so it printed raw enum strings for exactly
+// those records) and reads the shared vocabulary instead.
 //
 // IT RENDERS ITS HEADER EVEN AT ZERO. An empty surface that hides itself is indistinguishable
 // from a broken one, and that ambiguity is the whole reason this record exists.
@@ -33,38 +37,55 @@ const WARN_INK = 'color-mix(in srgb, var(--color-warning) 50%, var(--fg))'
  *  dense column is a legend, and the distinction that matters here is will-arrive vs won't. */
 const PROGRESS_INK = 'color-mix(in srgb, var(--fg) 80%, transparent)'
 
-export function CommsLog({ project, reports, onApprove, onReject }: {
+export function CommsLog({ project, reports, onApprove, onReject, onRetry, onRoute }: {
   project: Project
   /** Every report the app knows about; scoped to this project by `projectComms`. */
   reports?: readonly ArtifactReport[]
   /** Approve a held dispatch — delivers it. Absent = read-only log. */
   onApprove?: (id: string) => void
+  /** Decline a held dispatch, or dismiss an undelivered or unassigned one (`canDismissDispatch`). */
   onReject?: (id: string) => void
+  /** Re-deliver an `undelivered` dispatch. Absent = no Retry rendered. */
+  onRetry?: (id: string) => void
+  /** Route an `unassigned` dispatch to one of the project's lanes. Absent = no picker rendered. */
+  onRoute?: (id: string, roleId: string) => void
 }) {
   const dispatches = project.dispatches ?? []
-  const pending = dispatches.filter((d) => d.outcome === 'pending-approval')
-  // A pending dispatch that is invisible is just a dropped one, so the section starts OPEN when
-  // something is waiting instead of hiding it behind the collapsed default — and re-opens if one
+  const waiting = waitingCounts(dispatches)
+  // A stopped dispatch that is invisible is just a dropped one, so the section starts OPEN when
+  // something waits on you instead of hiding it behind the collapsed default — and re-opens if one
   // arrives while you're looking elsewhere. Still collapsible by hand afterwards.
-  const [open, setOpen] = useState(pending.length > 0)
+  const [open, setOpen] = useState(waiting.total > 0)
   const [expanded, setExpanded] = useState<string | null>(null)
-  const pendingCount = pending.length
-  useEffect(() => { if (pendingCount > 0) setOpen(true) }, [pendingCount])
+  const waitingTotal = waiting.total
+  useEffect(() => { if (waitingTotal > 0) setOpen(true) }, [waitingTotal])
 
-  const roleOf = (id?: string) => project.roster?.find((r) => r.id === id)
-  const rows = projectComms({ projectId: project.id, reports: reports ?? [], records: dispatches })
+  const roles = project.roster ?? []
+  const roleOf = (id?: string) => roles.find((r) => r.id === id)
+  const all = projectComms({ projectId: project.id, reports: reports ?? [], records: dispatches })
+  // The rows waiting on you lead, newest first, then the timeline. In a log of hundreds of rows a
+  // held dispatch from last week would otherwise sit below everything that happened since.
+  const acts = (row: CommsRow) => row.kind === 'dispatch' && needsHuman(row)
+  const rows = [...all.filter(acts), ...all.filter((r) => !acts(r))]
+  const parts = [
+    waiting.held ? `${waiting.held} needs approval` : null,
+    waiting.undelivered ? `${waiting.undelivered} not started` : null,
+    waiting.unassigned ? `${waiting.unassigned} no lane` : null,
+  ].filter(Boolean)
 
   return (
-    <div style={{ borderTop: '1px solid var(--border)', marginTop: 18, paddingTop: 14, fontFamily: 'var(--font-body)' }}>
+    // At the TOP of Team, above the roster, so a stopped dispatch is above the fold. Collapsed it
+    // is one line; open, its rows scroll inside a bounded box so the roster stays reachable.
+    <div data-comms-log style={{ borderBottom: '1px solid var(--border)', marginBottom: 14, paddingBottom: 12, fontFamily: 'var(--font-body)' }}>
       <button
         onClick={() => setOpen((v) => !v)}
         style={{ display: 'flex', alignItems: 'center', gap: 5, background: 'transparent', border: 'none', cursor: 'pointer', outline: 'none', padding: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--fg-muted)' }}
       >
         <span style={{ display: 'inline-block', transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 120ms' }}>▸</span>
         Comms · {rows.length}
-        {pending.length > 0 && (
-          <span data-dispatch-pending-count style={{ color: 'var(--status-waiting, var(--accent))', letterSpacing: '0.06em' }}>
-            · {pending.length} needs approval
+        {parts.length > 0 && (
+          <span data-dispatch-pending-count={waiting.total} style={{ color: 'var(--status-waiting, var(--accent))', letterSpacing: '0.06em' }}>
+            · {parts.join(' · ')}
           </span>
         )}
       </button>
@@ -80,7 +101,7 @@ export function CommsLog({ project, reports, onApprove, onReject }: {
         </div>
       )}
       {open && rows.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 8 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 8, maxHeight: 360, overflowY: 'auto' }}>
           {rows.map((row) => (
             <CommsRowView
               key={rowKey(row)}
@@ -91,8 +112,11 @@ export function CommsLog({ project, reports, onApprove, onReject }: {
               toAccent={roleOf(row.to)?.accent}
               expanded={expanded === rowKey(row)}
               onToggle={() => setExpanded((k) => (k === rowKey(row) ? null : rowKey(row)))}
+              roles={roles}
               onApprove={onApprove}
               onReject={onReject}
+              onRetry={onRetry}
+              onRoute={onRoute}
             />
           ))}
         </div>
@@ -101,7 +125,7 @@ export function CommsLog({ project, reports, onApprove, onReject }: {
   )
 }
 
-function CommsRowView({ row, fromName, fromAccent, toName, toAccent, expanded, onToggle, onApprove, onReject }: {
+function CommsRowView({ row, fromName, fromAccent, toName, toAccent, expanded, onToggle, roles, onApprove, onReject, onRetry, onRoute }: {
   row: CommsRow
   fromName?: string
   fromAccent?: string
@@ -109,13 +133,20 @@ function CommsRowView({ row, fromName, fromAccent, toName, toAccent, expanded, o
   toAccent?: string
   expanded: boolean
   onToggle: () => void
+  /** The project's lanes, for routing a dispatch that named none. */
+  roles: readonly Role[]
   onApprove?: (id: string) => void
   onReject?: (id: string) => void
+  onRetry?: (id: string) => void
+  onRoute?: (id: string, roleId: string) => void
 }) {
   // BRANCH ON THE ENUM, never on the label. `chipForOutcome` owns every word this row prints,
   // and a surface that re-derives meaning by matching its strings is how a second, disagreeing
   // vocabulary gets born — the failure `lib/comms.ts` and `dispatch-outcome.ts` both record.
-  const pending = row.kind === 'dispatch' && row.outcome === 'pending-approval'
+  const waits = row.kind === 'dispatch' && needsHuman(row)
+  const pending = waits && row.outcome === 'pending-approval'
+  const undelivered = waits && row.outcome === 'undelivered'
+  const unrouted = waits && row.outcome === 'unassigned'
   // HH:MM LOCAL — the date is rarely the point here. A slice would show UTC.
   const time = localTime(row.at)
   // A REPORT THAT REACHED NOBODY is the one thing in this list that means something is broken
@@ -136,8 +167,8 @@ function CommsRowView({ row, fromName, fromAccent, toName, toAccent, expanded, o
         display: 'flex', alignItems: 'baseline', gap: 8, padding: '3px 2px', fontSize: 11,
         // A faint tint marks the ones still waiting — no left-edge stripe, no border on a
         // radiused element, and no group opacity (it would halve every child's contrast).
-        background: pending ? 'var(--overlay-subtle)' : 'transparent',
-        borderRadius: pending ? 4 : 0,
+        background: waits ? 'var(--overlay-subtle)' : 'transparent',
+        borderRadius: waits ? 4 : 0,
       }}>
         <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--fg-muted)', fontVariantNumeric: 'tabular-nums' }}>{time}</span>
         <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: fromAccent || 'var(--fg-muted)' }}>{fromName ?? row.from}</span>
@@ -205,6 +236,40 @@ function CommsRowView({ row, fromName, fromAccent, toName, toAccent, expanded, o
             title="Decline — this task is never delivered"
             style={{ flexShrink: 0, padding: '1px 5px', borderRadius: 'var(--radius-sm)', border: 'none', background: 'transparent', color: 'var(--fg-muted)', cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.06em' }}
           >reject</button>
+        )}
+        {/* SENT AND NEVER STARTED. Retry leads: it re-delivers the whole message through the same
+            path an approval uses (`retryDispatch`), so a retry that fails again lands back here. */}
+        {undelivered && onRetry && (
+          <button
+            data-dispatch-retry={row.id}
+            onClick={() => onRetry(String(row.id))}
+            title={`Send this to ${toName ?? 'the lane'} again — it was sent once and never started`}
+            style={{ flexShrink: 0, padding: '1px 7px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--btn-bg)', color: 'var(--fg)', cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.06em' }}
+          >retry</button>
+        )}
+        {/* NAMED NO LANE. Route it to a real one: the same delivery path an approval uses, so an
+            idle lane launches exactly as for any other dispatch. */}
+        {unrouted && onRoute && roles.length > 0 && (
+          <select
+            data-dispatch-route={row.id}
+            aria-label="Route to a lane"
+            defaultValue=""
+            onChange={(e) => { if (e.target.value) onRoute(String(row.id), e.target.value) }}
+            title="Send this to one of the project's lanes"
+            style={{ flexShrink: 0, maxWidth: 110, padding: '1px 4px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--btn-bg)', color: 'var(--fg)', cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: 9 }}
+          >
+            <option value="" disabled>route to…</option>
+            {roles.map((r) => (<option key={r.id} value={r.id}>{r.name}</option>))}
+          </select>
+        )}
+        {/* Dismiss is NOT a retry: it records `rejected`, and the row stays here as declined. */}
+        {(undelivered || unrouted) && onReject && (
+          <button
+            data-dispatch-dismiss={row.id}
+            onClick={() => onReject(String(row.id))}
+            title="Dismiss — it is never delivered and stays in this log as declined"
+            style={{ flexShrink: 0, padding: '1px 5px', borderRadius: 'var(--radius-sm)', border: 'none', background: 'transparent', color: 'var(--fg-muted)', cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.06em' }}
+          >dismiss</button>
         )}
       </div>
 

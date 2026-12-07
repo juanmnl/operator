@@ -112,7 +112,6 @@ export function installRealBridge() {
     inspectRepo: async () => ({ isRepo: true, root: PROJECT_PATH, branch: 'main', dirty: false }),
     worktreeStatus: async () => ({ exists: false }),
     worktreeDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
-    branchDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
     pickFolder: async () => PROJECT_PATH,
 
     terminalWrite: (id: string, data: string) => { calls.push({ fn: 'terminalWrite', id, data, at: Date.now() }) },
@@ -120,7 +119,6 @@ export function installRealBridge() {
       calls.push({ fn: 'terminalSpawn', cwd, opts })
       return { terminalId: `tm${Math.random()}`, cwd }
     },
-    runCheck: async () => ({ ok: true, output: 'qa-real: checks green' }),
     saveSessions: noop, saveProjects: noop, setActiveSession: noop, rendererHeartbeat: noop,
     showMainWindow: noop, startWindowDrag: noop, toggleWindowMaximize: noop, quitApp: noop,
     growWindowWidth: noop, openExternal: noop, revealPath: async () => {}, setDockIcon: noop, terminalStart: noop,

@@ -223,7 +223,7 @@ const TOOLS = [
     name: 'dispatch',
     description:
       'Hand a task to another lane in THIS project. Operator resolves the lane, applies the '
-      + 'delivery brakes, creates the task and its board entry, and answers with where to send. '
+      + 'delivery brakes, records the task, and answers with where to send. '
       + 'TWO STEPS: if the answer says `send`, you must then call SendMessage with the `to` and '
       + '`text` it gives you — this tool does not deliver, it routes. If the answer says '
       + '`launching`, Operator is starting that lane with your task as its opening brief and you '

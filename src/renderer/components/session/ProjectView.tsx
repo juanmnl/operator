@@ -1,4 +1,4 @@
-import type { ArtifactReport, Project, ProjectPatch, Role, ProjectTask } from '../../../shared/types'
+import type { ArtifactReport, Project, ProjectPatch, Role } from '../../../shared/types'
 import { ToolbarTabs } from '../ToolbarTabs'
 import { useEffect, useState } from 'react'
 import type { ProjectIdentity } from '../../../shared/types'
@@ -8,29 +8,25 @@ import { DragRegion } from '../DragRegion'
 import { SidebarToggle } from '../SidebarToggle'
 import { RosterPanel, type LaneSession } from './RosterPanel'
 import { ProjectMemoryPanel } from './ProjectMemoryPanel'
-import { TaskBoard, type LaneSignal } from './TaskBoard'
 import { CommsLog } from './CommsLog'
 import { TOOLBAR_BAND_H } from '../../lib/chrome'
 
 // The project-level workspace. Home for the things that belong to the PROJECT (not a single
 // session).
 //
-// THE BOARD IS PROJECT HOME. It used to be the roster: entering a project landed you on six
-// agent cards with model/effort/worktree controls, and the actual work — the task queue — sat
-// below the fold. That inversion is what made the app read as an org chart rather than a place
-// where work happens. The primary object is the WORK now; the agent is a chip on a card.
-//
-// The roster keeps everything it had, one tab across, as Team. Six lanes, same names, same
-// charters — this is a demotion of the roster's PROMINENCE, never of its cast.
+// TEAM IS PROJECT HOME: the lanes, what each is running and has queued, and the Comms log of what
+// was asked of whom, with the actions on a dispatch that stopped. The Board (Backlog · Running ·
+// Waiting · Done) was Project Home until 2026-12-07; its unique actions moved here and it was
+// removed (dev/results/scale-back-batch-2-2026-12-07.md).
 
-type ProjectTab = 'board' | 'team' | 'memory'
-const LABELS: Record<ProjectTab, string> = { board: 'Board', team: 'Team', memory: 'Memory' }
+type ProjectTab = 'team' | 'memory'
+const LABELS: Record<ProjectTab, string> = { team: 'Team', memory: 'Memory' }
 
 export function ProjectView({
   project, tab, onSelectTab, onBack, onToggleSidebar, sidebarCollapsed,
-  onUpdateProject, onLaunchRole, liveRoles, suspendedRoles, laneSessions, laneSignals, onFocusTerminal, onCloseTerminal,
-  onAddTask, onAssignTask, onRemoveTask, onSendTask, onStartAll, onSetTaskStatus,
-  onApproveDispatch, onRejectDispatch, onAssignDispatch, onRetryDispatch, onOpenLaneTerminal,
+  onUpdateProject, onLaunchRole, liveRoles, suspendedRoles, laneSessions, onFocusTerminal, onCloseTerminal,
+  onRemoveTask, onSendTask, onAssignTask,
+  onApproveDispatch, onRejectDispatch, onAssignDispatch, onRetryDispatch,
   resumableCount, onResumeProject, onCloseProject, chatterPaused, onToggleChatter,
   addLaneRequest, onAddLaneRequestHandled, reports,
 }: {
@@ -53,32 +49,23 @@ export function ProjectView({
   suspendedRoles?: ReadonlySet<string>
   /** roleId → live session runtime (phase/usage), for the Team card's mission-control read. */
   laneSessions?: Record<string, LaneSession>
-  /** roleId → what that lane is DOING right now, for the board's running cards. Same source
-   *  object as `laneSessions` — two narrower views of one map, so the two surfaces can't
-   *  disagree about which lane is busy. */
-  laneSignals?: Record<string, LaneSignal>
-  /** Every report the app knows about, scoped to this project by the surfaces that read it.
-   *  Two consumers, one fetch: the board joins them onto their tasks, and the Comms log lists
-   *  the rest — so a result never appears in two places that can disagree. */
+  /** Every report the app knows about, scoped to this project by the Comms log. */
   reports?: readonly ArtifactReport[]
   onFocusTerminal?: (terminalId: string) => void
   onCloseTerminal?: (terminalId: string) => void
-  onAddTask: (text: string, roleId?: string) => void
-  onAssignTask: (taskId: string, roleId?: string) => void
+  /** Delete a queued task from a lane's queued list on Team. */
   onRemoveTask: (taskId: string) => void
-  onSendTask: (task: ProjectTask) => void
-  onStartAll: () => void
-  onSetTaskStatus: (taskId: string, status: ProjectTask['status']) => void
+  /** Send one queued task to its lane (live: pasted in; idle: launched with its queue). */
+  onSendTask?: (taskId: string) => void
+  /** Give a queued task that names no lane of the roster one of its lanes. */
+  onAssignTask?: (taskId: string, roleId: string) => void
   /** Approve / decline a dispatch a NON-coordinator lane asked for. Absent = read-only log. */
   onApproveDispatch?: (projectId: string, id: string) => void
   onRejectDispatch?: (projectId: string, id: string) => void
   /** Re-deliver a dispatch that was sent and never arrived — same loop, so a failed retry is
    *  visible as another failure. */
   onRetryDispatch?: (projectId: string, id: string) => void
-  /** Focus a lane AND navigate to it; returns false when the id is no longer a live tab, so the
-   *  caller can fall back rather than silently doing nothing. */
-  onOpenLaneTerminal?: (terminalId: string) => boolean
-  /** Route an unassigned dispatch to a real lane — the Waiting card's recovery path. */
+  /** Route an unassigned dispatch to a real lane, from the Comms log. */
   onAssignDispatch?: (projectId: string, id: string, roleId: string) => void
   /** Saved-but-not-live agents of this project — resumable as a group. */
   resumableCount?: number
@@ -96,7 +83,7 @@ export function ProjectView({
   addLaneRequest?: boolean
   onAddLaneRequestHandled?: () => void
 }) {
-  const tabs: ProjectTab[] = ['board', 'team', 'memory']
+  const tabs: ProjectTab[] = ['team', 'memory']
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, background: 'var(--bg-terminal)' }}>
       <DragRegion data-toolbar-header="project" style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 12, height: TOOLBAR_BAND_H, padding: '0 16px', boxSizing: 'border-box', borderBottom: '1px solid var(--border)' }}>
@@ -185,54 +172,22 @@ export function ProjectView({
           nothing about it is visible.
           The toolbar header above is full-width and NOT centred, so it never moved: this view
           needs the reservation, not PageShell's move-the-header-inside restructure. */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: tab === 'team' || tab === 'memory' ? 'scroll' : undefined }}>
-        {/* THE BOARD gets a BOUNDED box and the full width — no centred measure column. The
-            760px column is exactly why the roster reads as a form, and the board is a board:
-            it measures its OWN width with a ResizeObserver to choose 4 / 2×2 / stacked columns,
-            so a parent that shrinks to fit its content would feed the measurement back into
-            itself. `height: 100%` + `minHeight: 0` gives it the definite height its inner
-            `flex: 1` grid resolves against; an auto-height parent renders it invisible. */}
-        {tab === 'board' && (
-          <div style={{ height: '100%', minHeight: 0, width: '100%' }}>
-            <TaskBoard
-              tasks={project.tasks ?? []}
-              roles={project.roster ?? []}
-              liveRoles={liveRoles}
-              dispatches={project.dispatches}
-              laneSignals={laneSignals}
-              reports={reports}
-              onAddTask={onAddTask}
-              onAssignTask={onAssignTask}
-              onRemoveTask={onRemoveTask}
-              onSendTask={onSendTask}
-              onStartAll={onStartAll}
-              onSetTaskStatus={onSetTaskStatus}
-              onApproveDispatch={onApproveDispatch && ((id) => onApproveDispatch(project.id, id))}
-              onAssignDispatch={onAssignDispatch && ((id, roleId) => onAssignDispatch(project.id, id, roleId))}
-              onRejectDispatch={onRejectDispatch && ((id) => onRejectDispatch(project.id, id))}
-              onRetry={onRetryDispatch && ((id: string) => onRetryDispatch(project.id, id))}
-              onOpenLane={(roleId) => {
-                // A lane that ISN'T running has no terminal to focus, and this guard used to end
-                // there — so on the one card that most needs it (a task sitting unread in a lane
-                // that never started) the button silently did nothing. That is the state the card
-                // is ABOUT: `never started` is printed two lines above it. Fall through to the
-                // roster, where a lane that isn't running is launched, so the control always
-                // moves you somewhere instead of dying on the exact case it exists for.
-                // OPEN, not focus. `onFocusTerminal` sets ids and nothing else, so from the board
-                // it changed state behind the screen and the click had no visible effect — the
-                // remaining dead path after the `else` was fixed. `onOpenLaneTerminal` navigates
-                // and REPORTS whether it landed, so a stale id (a lane that has since ended, which
-                // `liveRoles` does not filter out) falls through to the roster instead of being
-                // swallowed. Both branches now always move you somewhere.
-                const tid = liveRoles?.[roleId]
-                const opened = tid ? onOpenLaneTerminal?.(tid) ?? false : false
-                if (!opened) onSelectTab('team')
-              }}
-            />
-          </div>
-        )}
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'scroll' }}>
         {tab === 'team' && (
           <div style={{ maxWidth: 760, margin: '0 auto', padding: '10px 16px 28px' }}>
+            {/* THE COMMS LOG, ABOVE THE ROSTER. It is where a held, undelivered or unassigned
+                dispatch is acted on (approve/decline, retry/dismiss, route/dismiss), so it sits
+                above the fold and opens by itself when one is waiting. Collapsed it is one line.
+                It is also the record — who routed what to whom, how it landed, what came back —
+                and the only surface for the agent↔agent brake outcomes. */}
+            <CommsLog
+              project={project}
+              reports={reports}
+              onApprove={onApproveDispatch && ((id) => onApproveDispatch(project.id, id))}
+              onReject={onRejectDispatch && ((id) => onRejectDispatch(project.id, id))}
+              onRetry={onRetryDispatch && ((id) => onRetryDispatch(project.id, id))}
+              onRoute={onAssignDispatch && ((id, roleId) => onAssignDispatch(project.id, id, roleId))}
+            />
             <RosterPanel
               project={project}
               onUpdateProject={onUpdateProject}
@@ -242,23 +197,13 @@ export function ProjectView({
               laneSessions={laneSessions}
               onFocusTerminal={onFocusTerminal}
               onCloseTerminal={onCloseTerminal}
+              onRemoveTask={onRemoveTask}
+              onSendTask={onSendTask}
+              onAssignTask={onAssignTask}
               chatterPaused={chatterPaused}
               onToggleChatter={onToggleChatter}
               addLaneRequest={addLaneRequest}
               onAddLaneRequestHandled={onAddLaneRequestHandled}
-            />
-            {/* The COMMS LOG, not the board's Waiting column: the board shows only the records a
-                human can act on, and this is the record — who routed what to whom, how it landed,
-                and what came back. It is also the only surviving surface for the agent↔agent
-                brake outcomes once the channel is gone (they carry a `replyId`, so the board
-                excludes every one of them by rule), and for a report whose lane named no task.
-                A diagnostic you consult when something looks wrong; it counts nothing that
-                clears by being looked at. */}
-            <CommsLog
-              project={project}
-              reports={reports}
-              onApprove={onApproveDispatch && ((id) => onApproveDispatch(project.id, id))}
-              onReject={onRejectDispatch && ((id) => onRejectDispatch(project.id, id))}
             />
           </div>
         )}

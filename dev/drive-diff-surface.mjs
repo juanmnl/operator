@@ -1,5 +1,5 @@
-// SIX-PALETTE PASS over the diff surface — the one renderer (`DiffBody`) that `DiffPanel`
-// and `TaskDiffCard` go through (the side panel's Diff tab was removed on 2026-12-07).
+// SIX-PALETTE PASS over the diff surface — the renderer (`DiffBody`) that `DiffPanel` goes
+// through (the side panel's Diff tab and TaskDiffCard were removed on 2026-12-07).
 //
 // It measures `--add-fg` / `--del-fg` as PAINTED PIXELS: the ink's own colour composited through
 // its `--add-bg` / `--del-bg` row tint onto whichever backdrop is actually behind it, in all four

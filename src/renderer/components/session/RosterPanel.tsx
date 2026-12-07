@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { Project, ProjectPatch, Role, TokenUsage } from '../../../shared/types'
+import type { Project, ProjectPatch, ProjectTask, Role, TokenUsage } from '../../../shared/types'
 import { ROSTER_MODELS, charterOf, laneFromTeam, rolePresets, roleIdFrom, isCoordinator, reorderRoles, patchRoleIn, removeRoleFrom } from '../../lib/roster'
 import { AccentPicker } from '../AccentPicker'
 import { Segmented } from '../Segmented'
 import {
   resolveAgentConfig, worktreeStateOf,
 } from '../../lib/model-config'
-import { queuedCountsByRole } from '../../lib/task-lifecycle'
+import { isQueued, queuedCountsByRole } from '../../lib/task-lifecycle'
+import { relativeTime } from '../../lib/format'
 import { EFFORT_OPTIONS } from '../../lib/effort'
 import { useMenuPlacement } from '../../lib/menu-placement'
 
@@ -69,7 +70,7 @@ export function formatTokens(n: number): string {
  *  the raw token: there is no text there to fail a contrast floor. */
 const WARN_INK = 'color-mix(in srgb, var(--color-warning) 50%, var(--fg))'
 
-export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles, suspendedRoles, laneSessions, onFocusTerminal, onCloseTerminal, chatterPaused, onToggleChatter, addLaneRequest, onAddLaneRequestHandled }: {
+export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles, suspendedRoles, laneSessions, onFocusTerminal, onCloseTerminal, onRemoveTask, onSendTask, onAssignTask, chatterPaused, onToggleChatter, addLaneRequest, onAddLaneRequestHandled }: {
   project?: Project
   onUpdateProject?: (id: string, patch: ProjectPatch) => void
   /** Launch a lane. `brief` is what the user typed into "What do you want done?" — it rides
@@ -98,6 +99,13 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
   onFocusTerminal?: (terminalId: string) => void
   /** Close a lane's live session (the ■ on a live card). Distinct from deleting the lane. */
   onCloseTerminal?: (terminalId: string) => void
+  /** Delete a queued task from a lane's queued list. Absent = the list is read-only. */
+  onRemoveTask?: (taskId: string) => void
+  /** Send one queued task to its lane: pasted into a live lane, or an idle lane is launched and
+   *  picks up its queue. Absent = no `send` is drawn. */
+  onSendTask?: (taskId: string) => void
+  /** Give a queued task that names no lane of the roster a lane. Absent = no picker is drawn. */
+  onAssignTask?: (taskId: string, roleId: string) => void
   /** The agent→agent delivery kill switch, rehomed here from the deleted channel header.
    *  Absent = no control is drawn (nothing pretends to be switchable). */
   chatterPaused?: boolean
@@ -170,6 +178,8 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
   // Which idle lane is expanded into its full card for editing (at most one — the row is a
   // launch affordance, so opening an editor shouldn't turn the list back into a wall).
   const [expanded, setExpanded] = useState<string | null>(null)
+  // Which lane's queued tasks are listed under it (at most one). The `N queued` chip toggles it.
+  const [queueOpen, setQueueOpen] = useState<string | null>(null)
   const isLive = (id: string) => !!liveRoles?.[id]
   // A lane that's been removed or has since gone live isn't launchable, so it can't
   // stay in the selection — derived rather than synced, so there's no stale state to
@@ -215,6 +225,22 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
   // "28 QUEUED" was really 23 running + 7 done, and its Launch button offered to start tasks
   // that had already finished.
   const taskCounts = queuedCountsByRole(project.tasks)
+  // The queued list for one lane, oldest first: the top of it is what a launch picks up first.
+  // Rendered only while that lane's chip is open, and only while it still has queued tasks.
+  const queueFor = (roleId: string) => {
+    if (queueOpen !== roleId || !taskCounts[roleId]) return undefined
+    const tasks = (project.tasks ?? []).filter((t) => t.roleId === roleId && isQueued(t))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    return <QueuedTasks roleId={roleId} tasks={tasks} onRemove={onRemoveTask} onSend={onSendTask} />
+  }
+  const toggleQueue = (roleId: string) => setQueueOpen((cur) => (cur === roleId ? null : roleId))
+  // Queued tasks that name no lane of this roster: legacy rows filed unassigned, tasks whose lane
+  // was removed, and the ones "Start all" hands back when their lane is gone and has no template.
+  // The Board's backlog was their only surface, so they get one row here: readable, deletable, and
+  // each with a lane picker (the Board's AssigneePicker), which moves it into that lane's queue.
+  const NO_LANE = '__no-lane__'
+  const unlaned = (project.tasks ?? []).filter((t) => isQueued(t) && !roles.some((r) => r.id === t.roleId))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   const setRoles = (next: Role[]) => onUpdateProject?.(project.id, { roster: next })
   // Role edits are applied to the project as it is when the update lands, NOT to the
   // `roles` array this render closed over: recolouring one lane and renaming another
@@ -240,8 +266,8 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
     setRoles([...roles, role])
     setExpanded(role.id)
   }
-  // Removing a role also unassigns its queued tasks (back to the backlog) — otherwise they'd
-  // carry a stale roleId that no group matches and drop out of the queue UI.
+  // Removing a role leaves its queued tasks naming it (see removeRoleFrom). They show under
+  // "Queued for no lane", where each can be given another lane or deleted.
   const removeRole = (id: string) => onUpdateProject?.(project.id, (cur) => removeRoleFrom(cur, id))
 
   return (
@@ -349,7 +375,7 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
       )}
 
       {/* Project-level settings on ONE quiet row: whether a launch also brings up the dev
-          server, and the verification command run when a lane's task completes. */}
+          server, and the agent↔agent kill switch at the far end. */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
         <button
           onClick={() => setDevServer((v) => !v)}
@@ -365,22 +391,7 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
           </span>
           <span style={{ fontSize: 10 }}>dev server</span>
         </button>
-        <span style={{ width: 1, height: 12, background: 'var(--border)', flexShrink: 0 }} />
-        {/* Verification gate: shell command run in a lane's dir when its task completes
-            ("done" → "done and green"). Saved on blur; empty = gates off. */}
-        <input
-          key={project.id}
-          defaultValue={project.checkCommand ?? ''}
-          placeholder="e.g. npm test  — runs when a task completes; ✓/✗ shows on the task"
-          onBlur={(e) => { const v = e.target.value.trim(); if (v !== (project.checkCommand ?? '')) onUpdateProject?.(project.id, { checkCommand: v }) }}
-          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
-          spellCheck={false}
-          style={{
-            flex: 1, minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg)',
-            background: 'var(--overlay-subtle)', border: '1px solid var(--border)', borderRadius: 7,
-            padding: '5px 9px', outline: 'none',
-          }}
-        />
+        <span style={{ flex: 1 }} />
         {/* THE CHATTER KILL SWITCH. It lived in the channel header and had no second home, so
             deleting the channel would have left the state alive with no way to reach it — and
             a switch that exists for incidents is worthless if it is only reachable when there
@@ -392,7 +403,6 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
             --accent on Mission Control, so "paused" would have read as an ordinary lit control. */}
         {onToggleChatter && (
           <>
-            <span style={{ width: 1, height: 12, background: 'var(--border)', flexShrink: 0 }} />
             <button
               data-chatter-toggle={chatterPaused ? 'paused' : 'live'}
               onClick={onToggleChatter}
@@ -473,6 +483,9 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
             onPickAccent={(anchor) => setAccentFor({ roleId: role.id, ...anchor })}
             runningTask={(project.tasks ?? []).find((t) => t.status === 'running' && t.roleId === role.id)?.text}
             queued={taskCounts[role.id] ?? 0}
+            onToggleQueue={() => toggleQueue(role.id)}
+            queueOpen={queueOpen === role.id}
+            queueList={queueFor(role.id)}
             selected={false}
             onPatch={(patch) => patchRole(role.id, patch)}
             onRemove={() => removeRole(role.id)}
@@ -572,6 +585,9 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
                   live={false}
                   onPickAccent={(anchor) => setAccentFor({ roleId: role.id, ...anchor })}
                   queued={taskCounts[role.id] ?? 0}
+                  onToggleQueue={() => toggleQueue(role.id)}
+                  queueOpen={queueOpen === role.id}
+                  queueList={queueFor(role.id)}
                   selected={picked.includes(role.id)}
                   onToggleSelect={() => toggleSelect(role.id)}
                   onCollapse={() => setExpanded(null)}
@@ -582,10 +598,13 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
                   onView={() => {}}
                 />
               ) : (
+                <>
                 <LaneRow
                   role={role}
                   coordinator={isCoordinator(role.id)}
                   queued={taskCounts[role.id] ?? 0}
+                  onToggleQueue={() => toggleQueue(role.id)}
+                  queueOpen={queueOpen === role.id}
                   selected={picked.includes(role.id)}
                   onToggleSelect={() => toggleSelect(role.id)}
                   onExpand={() => setExpanded(role.id)}
@@ -594,6 +613,8 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
                   onPickAccent={(anchor) => setAccentFor({ roleId: role.id, ...anchor })}
                   onLaunch={() => { void launchRoles([role]) }}
                 />
+                {queueFor(role.id)}
+                </>
               )}
             </div>
           )
@@ -602,6 +623,16 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
         {/* The pattern the idle rows extend: same height, same quiet weight, same hover. */}
         <AddAgentControl presets={availablePresets} onAddPreset={addPreset} onAddBlank={addRole} openNonce={addLaneNonce} />
       </div>
+      )}
+
+      {unlaned.length > 0 && (
+        <div data-queued-no-lane style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, padding: `0 ${COLUMN_INSET}px`, fontSize: 11, color: 'var(--fg-muted)' }}>
+          <span>Queued for no lane</span>
+          <QueuedChip roleId={NO_LANE} queued={unlaned.length} open={queueOpen === NO_LANE} onToggle={() => toggleQueue(NO_LANE)} />
+        </div>
+      )}
+      {unlaned.length > 0 && queueOpen === NO_LANE && (
+        <QueuedTasks roleId={NO_LANE} tasks={unlaned} onRemove={onRemoveTask} lanes={roles} onAssign={onAssignTask} />
       )}
 
       {/* Lane colour picker. The roster is the source of truth for a lane's colour, so
@@ -624,7 +655,7 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
   )
 }
 
-function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queued = 0, selected, onToggleSelect, onCollapse, onDragStart, onDragEnd, onPatch, onRemove, onCloseSession, onLaunch, onView, onPickAccent, projectDefaults }: {
+function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queued = 0, onToggleQueue, queueOpen, queueList, selected, onToggleSelect, onCollapse, onDragStart, onDragEnd, onPatch, onRemove, onCloseSession, onLaunch, onView, onPickAccent, projectDefaults }: {
   role: Role
   /** Present when this card is an EXPANDED idle row — collapses back to its LaneRow. */
   onCollapse?: () => void
@@ -646,6 +677,10 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
   /** The task currently running on this lane (latest), for the "working on" line. */
   runningTask?: string
   queued?: number
+  /** The `N queued` chip opens this lane's queued list (`queueList`, drawn inside the card). */
+  onToggleQueue?: () => void
+  queueOpen?: boolean
+  queueList?: React.ReactNode
   /** Ticked for a batch launch (see the roster header's Launch button). */
   selected?: boolean
   onToggleSelect?: () => void
@@ -845,7 +880,7 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
               onRemove()
             }}
             title={confirmingRemove
-              ? `Click again to delete the ${role.name} lane: its model, effort, colour and charter go${queued > 0 ? `, and ${queued} queued task${queued > 1 ? 's' : ''} will need reassigning — they keep naming this lane` : ''}`
+              ? `Click again to delete the ${role.name} lane: its model, effort, colour and charter go${queued > 0 ? `, and ${queued} queued task${queued > 1 ? 's' : ''} will need reassigning under "Queued for no lane"` : ''}`
               : `Delete the ${role.name} lane`}
             aria-label={confirmingRemove ? `Confirm deleting ${role.name}` : `Delete ${role.name}`}
             data-role-remove={confirmingRemove ? 'confirm' : 'idle'}
@@ -888,11 +923,7 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
               {phase && phase !== 'idle' ? phase : 'live'}
             </span>
           )}
-          {queued > 0 && (
-            <span title={`${queued} queued task${queued > 1 ? 's' : ''} for this agent`} style={{ fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--fg-muted)', border: '1px solid var(--border)', borderRadius: 6, padding: '2px 6px' }}>
-              {queued} queued
-            </span>
-          )}
+          {queued > 0 && <QueuedChip roleId={role.id} queued={queued} open={queueOpen} onToggle={onToggleQueue} />}
           {coordinator && (
             <span title="Operator — runs the roster: routes work to the other lanes, does it itself when none fits" style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.1em', textTransform: 'uppercase', color: accent, opacity: 0.85 }}>
               operates
@@ -900,6 +931,8 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
           )}
         </div>
       )}
+
+      {queueList}
 
       {/* MIDDLE — what the live lane is working on, clamped to two lines. The per-lane token
           readout that used to sit here is HIDDEN for now: it priced attention it didn't earn
@@ -1276,12 +1309,14 @@ function AddAgentControl({ presets, onAddPreset, onAddBlank, openNonce = 0 }: {
  *  effort, so you can pick one without opening it) and "start it" — nothing else. Everything
  *  editable lives behind the ⌄, which swaps in the full RoleCard. */
 function LaneRow({
-  role, coordinator, queued = 0, selected, onToggleSelect, onExpand,
+  role, coordinator, queued = 0, onToggleQueue, queueOpen, selected, onToggleSelect, onExpand,
   onDragStart, onDragEnd, onPickAccent, onLaunch,
 }: {
   role: Role
   coordinator?: boolean
   queued?: number
+  onToggleQueue?: () => void
+  queueOpen?: boolean
   selected?: boolean
   onToggleSelect?: () => void
   onExpand: () => void
@@ -1365,15 +1400,7 @@ function LaneRow({
         {model} · {effort}{!isCoordinator(role.id) && resolveAgentConfig(role).useWorktree ? ' · worktree' : ''}
       </span>
 
-      {queued > 0 && (
-        <span title={`${queued} queued task${queued > 1 ? 's' : ''} for this agent`} style={{
-          flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.08em',
-          textTransform: 'uppercase', color: 'var(--fg-muted)',
-          border: '1px solid var(--border)', borderRadius: 6, padding: '2px 6px',
-        }}>
-          {queued} queued
-        </span>
-      )}
+      {queued > 0 && <QueuedChip roleId={role.id} queued={queued} open={queueOpen} onToggle={onToggleQueue} />}
       {coordinator && (
         <span title="Operator — runs the roster: routes work to the other lanes, does it itself when none fits" style={{
           flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.1em',
@@ -1408,3 +1435,117 @@ function LaneRow({
   )
 }
 
+
+/** The `N queued` chip on a lane's card or row. With `onToggle` it is a button that opens the
+ *  lane's queued list; without one it is the plain count it always was. */
+function QueuedChip({ roleId, queued, open, onToggle }: { roleId: string; queued: number; open?: boolean; onToggle?: () => void }) {
+  const style: React.CSSProperties = {
+    flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.08em',
+    textTransform: 'uppercase', color: open ? 'var(--fg)' : 'var(--fg-muted)',
+    border: '1px solid var(--border)', borderRadius: 6, padding: '2px 6px',
+    background: open ? 'var(--overlay-subtle)' : 'transparent',
+  }
+  const label = `${queued} queued`
+  const title = `${queued} queued task${queued > 1 ? 's' : ''} for this agent`
+  if (!onToggle) return <span title={title} style={style}>{label}</span>
+  return (
+    <button
+      data-queued-toggle={roleId}
+      aria-expanded={!!open}
+      onClick={(e) => { e.stopPropagation(); onToggle() }}
+      title={open ? 'Hide the queued tasks' : `${title} — show them`}
+      style={{ ...style, cursor: 'pointer', outline: 'none', lineHeight: 'inherit' }}
+    >{label}</button>
+  )
+}
+
+/** A lane's queued tasks, listed under its card or row: read one in full, send it, or delete it.
+ *
+ *  This is where queued work is seen since the Board was removed (2026-12-07). `send` is the
+ *  Board's `Send →`: a live lane gets the task pasted in, an idle one is launched and picks up
+ *  its queue. A live lane has no `Launch`, so without it a task queued for a live lane (the
+ *  dispatch path does this when it cannot end a released lane) could not be sent from here.
+ *  Delete is two presses, the same confirm the lane's own ✕ uses: a queued task is someone's
+ *  written request and there is no undo. */
+function QueuedTasks({ roleId, tasks, onRemove, onSend, lanes, onAssign }: {
+  roleId: string
+  tasks: ProjectTask[]
+  onRemove?: (taskId: string) => void
+  onSend?: (taskId: string) => void
+  /** Only on the "Queued for no lane" list: a picker per task that gives it one of these lanes. */
+  lanes?: Role[]
+  onAssign?: (taskId: string, roleId: string) => void
+}) {
+  const [open, setOpen] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState<string | null>(null)
+  return (
+    <ol data-queued-list={roleId} style={{ listStyle: 'none', margin: '6px 0 2px', padding: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {tasks.map((t) => {
+        const full = open === t.id
+        return (
+          <li key={t.id} data-queued-task={t.id} style={{ display: 'flex', alignItems: 'baseline', gap: 8, padding: `3px ${COLUMN_INSET}px`, fontSize: 11, borderRadius: 4, background: full ? 'var(--overlay-subtle)' : 'transparent' }}>
+            <button
+              data-queued-view={t.id}
+              aria-expanded={full}
+              onClick={(e) => { e.stopPropagation(); setOpen((cur) => (cur === t.id ? null : t.id)) }}
+              title={full ? 'Show less' : 'Show the whole task'}
+              style={{
+                flex: 1, minWidth: 0, textAlign: 'left', padding: 0, border: 'none', background: 'transparent',
+                cursor: 'pointer', outline: 'none', font: 'inherit', fontSize: 11, color: 'var(--fg)', lineHeight: 1.5,
+                ...(full
+                  ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }
+                  : { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }),
+              }}
+            >{t.text}</button>
+            <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--fg-muted)' }}>{relativeTime(t.createdAt)}</span>
+            {onSend && (
+              <button
+                data-queued-send={t.id}
+                onClick={(e) => { e.stopPropagation(); onSend(t.id) }}
+                title="Send this task to the lane now"
+                style={{
+                  flexShrink: 0, padding: '0 4px', border: 'none', borderRadius: 'var(--radius-sm)',
+                  background: 'transparent', color: 'var(--fg-muted)', cursor: 'pointer', outline: 'none',
+                  fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.06em',
+                }}
+              >send</button>
+            )}
+            {onAssign && lanes && lanes.length > 0 && (
+              // Same control as the Comms log's `route to…`. Picking a lane only queues the task
+              // there; it is sent by that lane's `send` or Launch, like any other queued task.
+              <select
+                data-queued-assign={t.id}
+                aria-label="Assign to a lane"
+                defaultValue=""
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => { if (e.target.value) onAssign(t.id, e.target.value) }}
+                title={t.roleId ? `Its lane, ${t.roleId}, is gone. Give it one of this project's lanes` : "Give it one of this project's lanes"}
+                style={{ flexShrink: 0, maxWidth: 110, padding: '1px 4px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--btn-bg)', color: 'var(--fg)', cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-mono)', fontSize: 9 }}
+              >
+                <option value="" disabled>assign to…</option>
+                {lanes.map((r) => (<option key={r.id} value={r.id}>{r.name}</option>))}
+              </select>
+            )}
+            {onRemove && (
+              <button
+                data-queued-delete={t.id}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (confirming === t.id) { setConfirming(null); onRemove(t.id) } else setConfirming(t.id)
+                }}
+                onBlur={() => setConfirming((cur) => (cur === t.id ? null : cur))}
+                title={confirming === t.id ? 'Click again to delete this task' : 'Delete this queued task'}
+                style={{
+                  flexShrink: 0, padding: '0 4px', border: 'none', borderRadius: 'var(--radius-sm)',
+                  background: confirming === t.id ? 'color-mix(in srgb, var(--color-error, #f85149) 18%, transparent)' : 'transparent',
+                  color: confirming === t.id ? 'var(--fg)' : 'var(--fg-muted)', cursor: 'pointer', outline: 'none',
+                  fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.06em',
+                }}
+              >{confirming === t.id ? 'delete?' : 'delete'}</button>
+            )}
+          </li>
+        )
+      })}
+    </ol>
+  )
+}

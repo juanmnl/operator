@@ -367,8 +367,6 @@ export function registerIpc(d: Deps): void {
       return { removed: result.removed, failed: result.failed, bytesFreed: result.bytesFreed, dryRun: result.dryRun, plan: result.plan }
     },
     worktreeDiff: (path, base) => wt.worktreeDiff(path, base),
-    branchDiff: (sourceRoot, branch, baseBranch) => wt.branchDiff(sourceRoot, branch, baseBranch),
-    runCheck: (cwd, command) => wt.runCheck(cwd, command),
     worktreeCommit: async (path, message) => {
       try { return { ok: true, sha: await wt.commitAll(path, message) } } catch (e) { return { ok: false, error: String(e) } }
     },

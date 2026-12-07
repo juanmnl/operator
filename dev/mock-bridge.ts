@@ -52,7 +52,6 @@ export const MOCK_PROJECTS = [
     name: 'operator',
     createdAt: now,
     lastActiveAt: now,
-    checkCommand: 'npm test',
     // Deliberately longer than two lines, so the gallery card's clamp is exercised rather
     // than assumed — an unclamped note would set the height of every card in its grid row.
     contextNotes: 'Mission control for working agents — the Tauri desktop app that hosts Claude Code, shows every tool call live, and lets a roster of lanes work in parallel git worktrees. Ship signed releases from CI; never regenerate the updater key.',
@@ -744,7 +743,6 @@ export function installMockBridge() {
     // how the workspace-restore driver stages a deleted folder without deleting one.
     pathExists: async (path: string) => !((window as unknown as { __missingPaths?: string[] }).__missingPaths ?? []).includes(path),
     worktreeDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
-    branchDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
     operatorHome: async () => '/tmp/mock-operator-home',
     pickFolder: async () => PROJECT_PATH,
 
@@ -758,7 +756,6 @@ export function installMockBridge() {
       calls.push({ fn: 'terminalSpawn', cwd, opts })
       return { terminalId: `tm${spawnN++}`, cwd, grid }
     },
-    runCheck: async () => ({ ok: true, output: 'mock: checks green' }),
     saveSessions: noop, saveProjects: noop, setActiveSession: noop, rendererHeartbeat: noop,
     showMainWindow: noop, quitApp: noop,
     // Quit guard. `onQuitRequested` hands the harness the trigger — `window.__quitRequest(req)`

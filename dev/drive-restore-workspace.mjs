@@ -149,7 +149,7 @@ const qTab = () => q.evaluate(() => document.querySelector('[data-project-tab-ac
 await q.goto(`http://localhost:${PORT}/dev/mock.html`, { waitUntil: 'load' })
 await q.waitForTimeout(3200)
 // Pick a lane in project A that `landingFor` would NOT choose on its own: operator's roster has
-// four lanes, so its rule says board.
+// four lanes, so its rule says Team.
 await q.locator('[data-session-row="s-res"]').click()
 await q.waitForTimeout(1200)
 const rememberedA = (await qWorkspace())?.lastAgentByProject
@@ -174,8 +174,8 @@ const activeRow = await q.evaluate(() => {
 console.log('7 back on A:', JSON.stringify(backOnA), 'rows:', activeRow)
 ok('switching back lands on the agent, not the project', backOnA.view === 'session', backOnA)
 
-// The two explicit destinations must still reach the board from there. Guarded: if the step
-// above regressed and we are on the board rather than in a lane, the session-only chevron does
+// The two explicit destinations must still reach Project Home (Team) from there. Guarded: if the
+// step above regressed and we are on Project Home rather than in a lane, the session-only chevron does
 // not exist — that must read as a FAIL on this line, not as a 30s timeout crash that hides
 // every check after it.
 const clickOr = async (sel, label) => {
@@ -184,15 +184,15 @@ const clickOr = async (sel, label) => {
 }
 if (await clickOr('[data-back-to-project]', 'the back chevron is present in the restored lane')) {
 await q.waitForTimeout(900)
-ok('the back chevron still reaches the board',
-  (await qView()) === 'project' && (await qTab()) === 'board', { view: await qView(), tab: await qTab() })
+ok('the back chevron still reaches Project Home on Team',
+  (await qView()) === 'project' && (await qTab()) === 'team', { view: await qView(), tab: await qTab() })
 }
 await q.locator('[data-session-row="s-res"]').click()
 await q.waitForTimeout(1000)
 await q.locator('[data-sidebar-project]').click()
 await q.waitForTimeout(900)
 ok('and so does the sidebar project header',
-  (await qView()) === 'project' && (await qTab()) === 'board', { view: await qView(), tab: await qTab() })
+  (await qView()) === 'project' && (await qTab()) === 'team', { view: await qView(), tab: await qTab() })
 
 await b.close()
 console.log(failed ? `\n${failed} FAILED` : '\nall checks passed')
