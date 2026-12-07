@@ -166,3 +166,54 @@ describe('the IPC seam', () => {
     expect(ipc).toMatch(/terminalWrite: \(id, data\) => d\.terminals\.write\(id, data\)/)
   })
 })
+
+describe('two prompts in one turn: waiting → busy → waiting (review H2)', () => {
+  const bus = (status: string, waitingFor?: string): BusSession => ({ pid: 7, sessionId: SID, socketPath: '/s', status, waitingFor })
+
+  it('a busy read within the settle period after waiting is refused', () => {
+    expect(gateVerdict(lane({ lastWaitingAt: 10_000 }), { bus: bus('busy') }, 10_080)).toMatchObject({ ok: false, reason: 'settling' })
+    expect(gateVerdict(lane({ lastWaitingAt: 10_000 }), { bus: bus('busy') }, 10_000 + 1499)).toMatchObject({ ok: false })
+    expect(gateVerdict(lane({ lastWaitingAt: 10_000 }), { bus: bus('busy') }, 10_000 + 1500).ok).toBe(true)
+  })
+
+  it('the writer remembers a `waiting` it read itself, through the tailer, and holds the gap after it', () => {
+    const tr = new Transcript()
+    tr.register('t1', { claudeSessionId: SID, cwd: '/tmp/x', permissionMode: null, projectId: 'p' })
+    const state: { bus?: BusSession } = { bus: bus('waiting', 'permission prompt') }
+    const writes: string[] = []
+    let t = 50_000
+    const realNow = Date.now
+    Date.now = () => t
+    try {
+      const w = createSubmitWriter({
+        isAlive: () => true,
+        write: (_id, d) => { writes.push(d) },
+        gateLane: (id) => tr.gateLane(id),
+        noteGateRead: (id, b) => tr.noteGateRead(id, b),
+        read: () => state,
+        log: () => {},
+        now: () => t,
+      })
+      expect(w('t1', 'a\r')).toBe('held') // prompt 1 open
+      t += 3000
+      state.bus = bus('busy') // prompt 1 approved; prompt 2 opens 80 ms later
+      expect(w('t1', 'a\r')).toBe('written') // 3 s since the last `waiting` read: nothing says otherwise
+      writes.length = 0
+      state.bus = bus('waiting', 'permission prompt')
+      t += 250
+      expect(w('t1', 'a\r')).toBe('held') // prompt 2
+      t += 80
+      state.bus = bus('busy') // the gap between prompt 2 and prompt 3
+      expect(w('t1', 'a\r')).toBe('held')
+      t += 250
+      state.bus = bus('waiting', 'permission prompt') // prompt 3
+      expect(w('t1', 'a\r')).toBe('held')
+      expect(writes).toEqual([])
+      t += 1600
+      state.bus = bus('idle')
+      expect(w('t1', 'a\r')).toBe('written')
+    } finally {
+      Date.now = realNow
+    }
+  })
+})

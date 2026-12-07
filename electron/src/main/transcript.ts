@@ -377,6 +377,9 @@ export class Track {
   busPid: number | undefined = undefined
   /** A descriptor has matched this lane at least once (main write-gate `GateLane.descriptorSeen`). */
   descriptorSeen = false
+  /** When the descriptor was last read as `waiting`, by a tick or by the write gate (write-gate
+   *  `WAITING_SETTLE_MS`). */
+  lastWaitingAt: number | undefined = undefined
   /** Open `AskUserQuestion` tool_use ids on the MAIN thread, each with the first line of its first
    *  question ('' when the input carried none). A subset of `openTools`, removed by the same
    *  tool_result (answered, declined or interrupted — any result closes the question). */
@@ -1116,6 +1119,7 @@ export class Transcript extends EventEmitter {
       spawnedAtMs: t.spawnedAtMs,
       pidHint: t.busPid,
       descriptorSeen: t.descriptorSeen,
+      lastWaitingAt: t.lastWaitingAt,
     }
   }
 
@@ -1125,6 +1129,7 @@ export class Transcript extends EventEmitter {
     if (!t || !bus) return
     t.busPid = bus.pid
     t.descriptorSeen = true
+    if (bus.status === 'waiting') t.lastWaitingAt = Date.now()
   }
 
   /** `isAlive` and `isActive` are injected rather than imported: the pty manager owns those
@@ -1194,7 +1199,11 @@ export class Transcript extends EventEmitter {
       // it is decided (dev/results/approval-hook-and-limit-check-2026-12-07.md). The descriptor
       // leaves `waiting` within about 80 ms of an answer, so this clears on the next tick.
       const desc = bus?.get(t.continuedIn ?? t.sessionId)
-      if (desc && !t.ended) { t.busPid = desc.pid; t.descriptorSeen = true }
+      if (desc && !t.ended) {
+        t.busPid = desc.pid
+        t.descriptorSeen = true
+        if (desc.status === 'waiting') t.lastWaitingAt = Date.now()
+      }
       const w = t.ended ? null : waitingState(desc, t.spawnedAtMs)
       if (w?.phase) phase = w.phase
       const dialogOpen = !!w?.dialogOpen

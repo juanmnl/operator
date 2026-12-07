@@ -187,6 +187,15 @@ export const DRAFT_POLL_MS = 250
  *  flag changes on a session update, which the tailer sends at most once a second. */
 export const DIALOG_POLL_MS = 250
 
+/** How long a lane must read typeable after a hold before Operator writes to it again (review H2).
+ *
+ *  A turn with two tool calls that both need approval shows two prompts, and Claude Code's
+ *  descriptor reads `busy` for about 80 ms between them. The tailer reads it once a second, so one
+ *  "not waiting" read can fall in that gap; lifting the hold on it typed into the second prompt.
+ *  1.5 s is more than one tick, so the second prompt's update arrives before the hold lifts. Main
+ *  applies the same period at the write (electron/src/main/write-gate.ts `WAITING_SETTLE_MS`). */
+export const DIALOG_SETTLE_MS = 1500
+
 /** How long to wait before the watchdog CR for a message of this length. */
 export function nudgeDelayFor(text: string, floorMs: number = SUBMIT_NUDGE_MS): number {
   return Math.min(SUBMIT_NUDGE_MAX_MS, floorMs + Math.round((text.length / 1000) * SUBMIT_NUDGE_PER_1K_MS))
@@ -379,7 +388,8 @@ export interface SubmitQueue {
    *  to clear, in order, with no timeout; `submitTyped` refuses; the rescue CR waits too. Operator
    *  never answers the prompt: the person does, in the pane.
    *
-   *  With `holdUntilKnown`, a terminal this was never called for is held as if blocked. */
+   *  With `holdUntilKnown`, a terminal this was never called for is held as if blocked. A hold
+   *  lifts only after the lane has read typeable for `DIALOG_SETTLE_MS`. */
   blocked(id: string, blocked: boolean): void
   /** How many submissions are waiting because the lane is `blocked`: `unwritten` while the chain is
    *  held on it, else 0. */
@@ -433,8 +443,18 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   const dialogs = new Set<string>()
   // Terminals whose state `blocked` has been told at least once — see `holdUntilKnown`.
   const known = new Set<string>()
-  /** Must Operator's writes to `id` wait? A prompt or dialog, or (`holdUntilKnown`) no state yet. */
-  const holds = (id: string) => dialogs.has(id) || (!!deps.holdUntilKnown && !known.has(id))
+  // When each terminal's last hold was lifted — see `DIALOG_SETTLE_MS`.
+  const clearedAt = new Map<string, number>()
+  /** Must Operator's writes to `id` wait? A prompt or dialog, a hold lifted less than
+   *  `DIALOG_SETTLE_MS` ago, or (`holdUntilKnown`) no state yet. */
+  const holds = (id: string) => {
+    if (dialogs.has(id) || (!!deps.holdUntilKnown && !known.has(id))) return true
+    const at = clearedAt.get(id)
+    if (at === undefined) return false
+    if (now() - at < DIALOG_SETTLE_MS) return true
+    clearedAt.delete(id)
+    return false
+  }
   // Terminals whose chain is waiting on `dialogs` right now — see `heldForDialog`.
   const dialogHeld = new Set<string>()
   /** Wait, in the chain, until `id` no longer shows a prompt or dialog. */
@@ -792,8 +812,8 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
     },
     blocked(id, blocked) {
       known.add(id)
-      if (blocked) dialogs.add(id)
-      else dialogs.delete(id)
+      if (blocked) { dialogs.add(id); clearedAt.delete(id) }
+      else if (dialogs.delete(id)) clearedAt.set(id, now())
     },
     heldForDialog(id) {
       return dialogHeld.has(id) || mainHeld.has(id) ? unwrittenCount.get(id) ?? 0 : 0

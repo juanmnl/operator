@@ -25,7 +25,7 @@
 //   task-lifecycle finishedTurn                   closing a task at the end of a turn
 import { describe, it, expect } from 'vitest'
 import type { AgentSession } from '../../shared/types'
-import { createSubmitQueue, submitSequence, typedSequence, clearComposerSequence, DIALOG_POLL_MS } from './submit-queue'
+import { createSubmitQueue, submitSequence, typedSequence, clearComposerSequence, DIALOG_POLL_MS, DIALOG_SETTLE_MS } from './submit-queue'
 import { holdsTyping, isMidTurnForDelivery, canAnnounceTo, announceSkip } from './comms'
 import { suspendDecision, type SuspendCandidate } from './idle-suspend'
 import { laneCloseDecision, type LaneSnapshot, type LaneClosePolicy } from './lane-lifecycle'
@@ -59,7 +59,7 @@ function harness() {
   const q = createSubmitQueue({ write: (_id, data) => { writes.push(data) }, ...c })
   /** What DashboardView does on every session update. */
   const see = (s: GateSession) => { q.busy('t1', isMidTurnForDelivery(s)); q.blocked('t1', holdsTyping(s)) }
-  return { q, writes, see }
+  return { q, writes, see, clock: c }
 }
 
 describe('the hold predicate', () => {
@@ -115,11 +115,14 @@ describe.each(HELD)('submit queue — %s', (_name, held) => {
   })
 
   it('submitTyped (/model, /effort): refused, nothing written', async () => {
-    const { q, writes, see } = harness()
+    const { q, writes, see, clock: c } = harness()
     see(held)
     expect(await q.submitTyped('t1', '/effort high')).toBe(false)
     expect(writes).toEqual([])
     see({ status: 'active', phase: 'waiting' })
+    // Refused until the lane has read typeable for the settle period (review H2).
+    expect(await q.submitTyped('t1', '/effort high')).toBe(false)
+    await c.sleep(DIALOG_SETTLE_MS)
     expect(await q.submitTyped('t1', '/effort high')).toBe(true)
     expect(writes).toEqual([typedSequence('/effort high')])
   })
@@ -397,5 +400,52 @@ describe('DashboardView wiring for the reload case (review H1)', () => {
 
   it('a lane that ends is released from the hold, so what waits is reported rather than stuck', () => {
     expect(view).toMatch(/onTerminalExit\([\s\S]{0,800}submitQueue\.blocked\(id, false\)/)
+  })
+})
+
+describe('a hold lifts only after a settle period (review H2)', () => {
+  it('waiting → busy → waiting within a tick writes nothing', async () => {
+    const { q, writes, see } = harness()
+    see(APPROVAL)
+    void q.submit('t1', 'hello')
+    await turns()
+    // The tailer read the ~80 ms gap between two prompts as running…
+    see({ status: 'active', phase: 'running' })
+    await turns(3) // ~750 ms of virtual time
+    // …and the second prompt on the next tick.
+    see(APPROVAL)
+    await turns(40)
+    expect(writes).toEqual([])
+  })
+
+  it('writes once the lane has read typeable for DIALOG_SETTLE_MS', async () => {
+    const c = clock()
+    const writes: Array<{ data: string; at: number }> = []
+    const q = createSubmitQueue({ write: (_id, data) => { writes.push({ data, at: c.now() }) }, ...c })
+    q.blocked('t1', true)
+    void q.submit('t1', 'hello')
+    await turns()
+    const liftedAt = c.now()
+    q.blocked('t1', false)
+    await turns(40)
+    expect(writes[0].data).toBe(submitSequence('hello'))
+    expect(writes[0].at - liftedAt).toBeGreaterThanOrEqual(DIALOG_SETTLE_MS)
+  })
+
+  it('a lane never held is not delayed', async () => {
+    const c = clock()
+    const writes: Array<{ data: string; at: number }> = []
+    const q = createSubmitQueue({ write: (_id, data) => { writes.push({ data, at: c.now() }) }, ...c })
+    q.blocked('t1', false)
+    void q.submit('t1', 'hello')
+    await turns()
+    expect(writes[0].at).toBe(0)
+  })
+
+  it('a slash command is refused during the settle period', async () => {
+    const { q, see } = harness()
+    see(APPROVAL)
+    see({ status: 'active', phase: 'waiting' })
+    expect(await q.submitTyped('t1', '/effort high')).toBe(false)
   })
 })

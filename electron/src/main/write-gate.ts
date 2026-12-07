@@ -31,10 +31,12 @@ export interface GateLane {
    *  read, so it is held; a lane that never had one (an older CLI, a missing sessions folder) is
    *  not, and the tailer logs it (session-bus M2). */
   descriptorSeen: boolean
+  /** When the tailer or this gate last read the descriptor as `waiting`, ms since the epoch. */
+  lastWaitingAt?: number
 }
 
 /** Why a write was refused, for the log and the tests. */
-export type GateRefusal = 'waiting' | 'unknown-status' | 'no-descriptor' | 'read-failed'
+export type GateRefusal = 'waiting' | 'settling' | 'unknown-status' | 'no-descriptor' | 'read-failed'
 
 export type GateVerdict =
   | { ok: true; bus?: BusSession }
@@ -45,6 +47,12 @@ export type GateVerdict =
  *  means a prompt, question or dialog. A status not listed here is held: it may be a new kind of
  *  wait. */
 export const TYPEABLE_STATUSES: ReadonlySet<string> = new Set(['idle', 'busy', 'shell'])
+
+/** How long after the lane last read `waiting` a write is still refused (review H2). Claude Code's
+ *  descriptor reads `busy` for about 80 ms between two permission prompts of one turn, so a single
+ *  "not waiting" read can fall between them. The renderer's queue waits as long before it writes
+ *  (src/renderer/lib/submit-queue `DIALOG_SETTLE_MS`); this covers a prompt the renderer never saw. */
+export const WAITING_SETTLE_MS = 1500
 
 const sessionsDir = () => join(homedir(), '.claude', 'sessions')
 
@@ -93,6 +101,7 @@ export function readLaneDescriptorSync(
 export function gateVerdict(
   lane: GateLane | null,
   read: { bus?: BusSession; error?: true },
+  nowMs: number = Date.now(),
 ): GateVerdict {
   if (!lane) return { ok: true }
   if (read.error) return { ok: false, reason: 'read-failed' }
@@ -100,6 +109,7 @@ export function gateVerdict(
   if (!bus) return lane.descriptorSeen ? { ok: false, reason: 'no-descriptor' } : { ok: true }
   if (bus.status === 'waiting') return { ok: false, reason: 'waiting', bus }
   if (!TYPEABLE_STATUSES.has(bus.status)) return { ok: false, reason: 'unknown-status', bus }
+  if (lane.lastWaitingAt !== undefined && nowMs - lane.lastWaitingAt < WAITING_SETTLE_MS) return { ok: false, reason: 'settling', bus }
   return { ok: true, bus }
 }
 
@@ -112,6 +122,7 @@ export interface SubmitWriterDeps {
   /** Injected for tests; the real one reads `~/.claude/sessions`. */
   read?: (lane: GateLane) => { bus?: BusSession; error?: true }
   log?: (line: string) => void
+  now?: () => number
 }
 
 /** Operator's write path into a lane: `written` once the bytes went to the pty, `held` when the gate
@@ -128,8 +139,10 @@ export function createSubmitWriter(d: SubmitWriterDeps): (id: string, data: stri
     if (!d.isAlive(id)) return 'gone'
     const lane = d.gateLane(id)
     const r = lane ? read(lane) : {}
-    const v = gateVerdict(lane, r)
+    const nowMs = (d.now ?? Date.now)()
+    // Noted before the verdict: a `waiting` read now starts the settle period for the next write.
     if (r.bus) d.noteGateRead(id, r.bus)
+    const v = gateVerdict(lane, r, nowMs)
     if (!v.ok) {
       if (logged.get(id) !== v.reason) {
         logged.set(id, v.reason)
