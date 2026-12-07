@@ -12,6 +12,7 @@ import { Transcript, type DispatchEvent, type ReplyEvent, type DeliveryEvent, ty
 import type { AgentSession, NarrationEntry } from '../../../src/shared/types'
 import { ChatStore, ArtifactStore } from './chat-store'
 import { QuitGuard, isBusy } from './quit'
+import { readBusSessions } from './session-bus'
 import { registerIpc, broadcast } from './ipc'
 import { startBench } from './bench'
 import { serve as serveMcp } from './mcp-serve'
@@ -435,6 +436,9 @@ function boot(): void {
     // The tailer polls once a second and Claude Code writes the prompt's record at submit, so the
     // record is normally read within a second or two of the Return.
     submittedRecently: (id) => terminals!.submittedWithin(id, 5000),
+    // Claude Code's own descriptors say when a lane shows a permission prompt or a dialog
+    // (session-bus `waitingState`); the transcript cannot.
+    busSessions: readBusSessions,
   })
 
   const quit = new QuitGuard(

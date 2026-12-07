@@ -27,8 +27,12 @@ export interface BusSession {
   sessionId: string
   /** `/tmp/cc-socks/<pid>.sock`, taken from the descriptor rather than assembled. */
   socketPath: string
-  /** Live: `idle` / `busy` / `shell`, updated in real time by the session itself. */
+  /** Live: `idle` / `busy` / `waiting` / `shell`, updated in real time by the session itself. */
   status: string
+  /** What a `waiting` session waits for: `permission prompt`, `input needed`, `sandbox request`,
+   *  `worker request` or `dialog open` (documented for `claude agents --json`, the same field the
+   *  descriptor carries; probed on 2.1.337). Absent when the descriptor has none. */
+  waitingFor?: string
   /** The name the Claude phone app and `ListAgents` show. */
   name?: string
   cwd?: string
@@ -57,6 +61,7 @@ export function parseBusSession(raw: string): BusSession | null {
     sessionId,
     socketPath,
     status: typeof d.status === 'string' ? d.status : 'unknown',
+    waitingFor: typeof d.waitingFor === 'string' ? d.waitingFor : undefined,
     startedAt: typeof d.startedAt === 'number' ? d.startedAt : undefined,
     name: typeof d.name === 'string' ? d.name : undefined,
     cwd: typeof d.cwd === 'string' ? d.cwd : undefined,
@@ -143,4 +148,37 @@ export function addressOf(sessions: Map<string, BusSession>, claudeSessionId: st
   if (!claudeSessionId) return null
   const hit = sessions.get(claudeSessionId)
   return hit ? `uds:${hit.socketPath}` : null
+}
+
+/** What a lane's descriptor says it is waiting on, as the tailer applies it. `phase`, when set,
+ *  replaces the derived phase; `dialogOpen` keeps the phase and marks the lane not safe to type into.
+ *  Research check: `dev/results/approval-hook-and-limit-check-2026-12-07.md` ("Check 1"). */
+export interface WaitingState { phase?: 'approval' | 'asking'; dialogOpen?: true }
+
+/** How much earlier than the pty a descriptor's process may have started and still be the lane's.
+ *  The CLI starts after Operator spawns its pty, so this only absorbs clock rounding. */
+export const DESCRIPTOR_START_SLACK_MS = 60_000
+
+/** Map a lane's descriptor to a `WaitingState`, or null for "today's behaviour".
+ *
+ *  `waitingFor` counts only while `status` is `waiting`: a value left next to any other status is
+ *  out of date. A descriptor whose process started well before this lane's pty belongs to an
+ *  earlier process on the same session (a resume whose own descriptor is not written yet), so it is
+ *  not this lane's. `readBusSessions` has already dropped descriptors whose process is gone. An
+ *  unknown `waitingFor` is ignored, not guessed at. */
+export function waitingState(bus: BusSession | undefined, spawnedAtMs?: number): WaitingState | null {
+  if (!bus || bus.status !== 'waiting' || !bus.waitingFor) return null
+  if (spawnedAtMs !== undefined && bus.startedAt !== undefined && bus.startedAt < spawnedAtMs - DESCRIPTOR_START_SLACK_MS) return null
+  switch (bus.waitingFor) {
+    case 'permission prompt':
+    case 'sandbox request':
+    case 'worker request':
+      return { phase: 'approval' }
+    case 'input needed':
+      return { phase: 'asking' }
+    case 'dialog open':
+      return { dialogOpen: true }
+    default:
+      return null
+  }
 }

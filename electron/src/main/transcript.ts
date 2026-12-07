@@ -21,6 +21,7 @@ import { operatorDir } from './store'
 import { summarize, firstLine } from './tool-summary'
 import { parseDispatches, parseReplies, directiveId } from './directives'
 import { isApiRequestLine } from './usage'
+import { waitingState, type BusSession } from './session-bus'
 // The RENDERER'S types, not a parallel set. The whole premise of this port is that the seam is
 // derived rather than restated, and that has to include the payload shapes: a session this
 // module builds must satisfy the same `AgentSession` the UI destructures.
@@ -364,6 +365,13 @@ export class Track {
   compactions = 0
   lastToolName: string | null = null
   openTools = new Set<string>()
+  /** The tool name of each id in `openTools`, for the approval line (`approvalToolName`). */
+  openToolNames = new Map<string, string>()
+  /** From the lane's session descriptor on the last tick (session-bus `waitingState`): a dialog is
+   *  open, so the lane must not be typed into. */
+  dialogOpen = false
+  /** While the last tick's phase was `approval`: the tool waiting, when known. */
+  approvalTool: string | undefined = undefined
   /** Open `AskUserQuestion` tool_use ids on the MAIN thread, each with the first line of its first
    *  question ('' when the input carried none). A subset of `openTools`, removed by the same
    *  tool_result (answered, declined or interrupted — any result closes the question). */
@@ -414,6 +422,15 @@ export class Track {
     return derivePhase(this.openTools.size > 0, this.lastStopReason, this.lastWasUserPrompt, this.compacting && !stuck, this.openQuestions.size > 0)
   }
 
+  /** The tool a permission prompt is most likely for: the name every open tool call shares, or
+   *  undefined when none is open or they differ. The descriptor does not name the tool, and the
+   *  transcript does not say which open call the prompt belongs to, so two different names are
+   *  "unknown" rather than a guess. */
+  approvalToolName(): string | undefined {
+    const names = new Set(this.openToolNames.values())
+    return names.size === 1 ? [...names][0] : undefined
+  }
+
   /** Drop everything DERIVED from the transcript, keeping the track's identity. Called when the
    *  file is re-read from the start, so the rebuilt state describes the file that exists now. */
   private resetForReread(): void {
@@ -435,6 +452,7 @@ export class Track {
     this.effort = null
     this.lastToolName = null
     this.openTools.clear()
+    this.openToolNames.clear()
     this.openQuestions.clear()
     // A re-read replays every `SendMessage` in the file. Clearing here keeps the map from
     // holding ids the replay is about to re-add, and the renderer consumes each pending delivery
@@ -710,6 +728,7 @@ export class Track {
           if (stopped) this.closeBackgroundTask(stopped)
         }
         this.openTools.delete(id)
+        this.openToolNames.delete(id)
         this.openQuestions.delete(id)
         if (this.openTools.size === 0) this.lastToolName = null
       }
@@ -933,7 +952,7 @@ export class Track {
       const name = typeof block.name === 'string' ? block.name : 'Tool'
       const input = block.input ?? null
       const id = typeof block.id === 'string' ? block.id : undefined
-      if (id) this.openTools.add(id)
+      if (id) { this.openTools.add(id); this.openToolNames.set(id, name) }
       // A subagent cannot put a question to the user, and a sidechain record is not the lane's own
       // turn, so only the main thread's calls count.
       if (id && name === 'AskUserQuestion' && v.isSidechain !== true) this.openQuestions.set(id, questionLine(input))
@@ -1038,6 +1057,8 @@ export class Track {
       // The newest open question's first line, for the macOS notification and the coordinator's
       // stall line (renderer lib/needs-you, lib/lane-alerts). Absent when none is open.
       question: [...this.openQuestions.values()].pop() || undefined,
+      approvalTool: this.approvalTool,
+      dialogOpen: this.dialogOpen || undefined,
       usageLimitAt: this.usageLimitAt || undefined,
     }
   }
@@ -1051,6 +1072,9 @@ export interface TickOptions {
   /** A Return was written into the pty a moment ago: a prompt may have been submitted whose
    *  record is not in the transcript yet. Absent reads as no. See `tick`. */
   submittedRecently?: (id: string) => boolean
+  /** Claude Code's session descriptors (session-bus `readBusSessions`), read once per tick. Absent,
+   *  or failing, reads as no descriptors: today's phases. */
+  busSessions?: () => Promise<Map<string, BusSession>>
 }
 
 /** Registry + tailer. `terminalSpawn` registers; the loop reads.
@@ -1095,6 +1119,9 @@ export class Transcript extends EventEmitter {
     // (measured 2026-12-05), sent about once a second while any lane worked. The window folds the
     // changes into its list (renderer lib/session-merge); `sessions()` still returns all of them.
     const changed: AgentSession[] = []
+    // ONCE PER TICK, for every lane: one directory read, not one per track.
+    let bus: Map<string, BusSession> | null = null
+    try { bus = (await opts.busSessions?.()) ?? null } catch { bus = null }
     for (const t of this.tracks.values()) {
       if (t.ended) continue
       const alive = opts.isAlive(t.terminalId)
@@ -1135,9 +1162,19 @@ export class Transcript extends EventEmitter {
       // AND `asking`. The question dialog is drawn in the pty and redraws as the user moves through
       // its options, so the pty is hot exactly while the user is reading the question. The
       // transcript is authoritative here: the tool_use is written and its result is not.
-      const phase = ptyActive && !betweenTurns && derived !== 'compacting' && derived !== 'asking' ? 'running' : derived
-      if (t.dirty || t.lastPhase !== phase) {
+      let phase = ptyActive && !betweenTurns && derived !== 'compacting' && derived !== 'asking' ? 'running' : derived
+      // CLAUDE CODE'S OWN WORD ON WHAT IT WAITS FOR, applied AFTER the pty override: a permission
+      // prompt redraws, so the pty is hot while it is open, and the transcript writes nothing until
+      // it is decided (dev/results/approval-hook-and-limit-check-2026-12-07.md). The descriptor
+      // leaves `waiting` within about 80 ms of an answer, so this clears on the next tick.
+      const w = t.ended ? null : waitingState(bus?.get(t.continuedIn ?? t.sessionId), t.spawnedAtMs)
+      if (w?.phase) phase = w.phase
+      const dialogOpen = !!w?.dialogOpen
+      const approvalTool = phase === 'approval' ? t.approvalToolName() : undefined
+      if (t.dirty || t.lastPhase !== phase || t.dialogOpen !== dialogOpen || t.approvalTool !== approvalTool) {
         t.lastPhase = phase
+        t.dialogOpen = dialogOpen
+        t.approvalTool = approvalTool
         t.dirty = false
         changed.push(t.toSession(phase))
       }
