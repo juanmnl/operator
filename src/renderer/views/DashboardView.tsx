@@ -4500,6 +4500,7 @@ export function DashboardView() {
       heldDeliveries: heldDeliveriesFor(project?.dispatches, tab.roleId, now),
       backgroundTasks: session?.backgroundTasks,
       activeSubagents: session?.activeSubagents,
+      usageLimitAt: session?.usageLimitAt,
       released: !!tab.releasedWorktree || isReleased(tab, pendingReleasesRef.current),
       resumable: !!claudeIdOf(tab.id),
       // Read below for the lanes that pass every earlier rule; once a turn is seen it stays seen.

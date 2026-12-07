@@ -120,6 +120,10 @@ export interface AgentSession {
    *  Ending the CLI ends them, so a lane with any is never suspended (lib/idle-suspend). Only those
    *  started by the current process count: a resumed transcript still holds the old process's. */
   backgroundTasks?: number
+  /** Timestamp of a main-thread usage-limit record (`isApiErrorMessage`, `error: "rate_limit"`) that
+   *  no answer or prompt has followed yet. Claude Code 2.1.234+ waits at a claude.ai usage limit and
+   *  continues by itself at the reset; ending the CLI cancels that wait (lib/idle-suspend). */
+  usageLimitAt?: string
   lastToolName: string | null
   startedAt: string
   lastActivityAt: string

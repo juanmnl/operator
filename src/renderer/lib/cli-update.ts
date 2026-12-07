@@ -8,6 +8,7 @@
 
 import type { AgentSession } from '../../shared/types'
 import { canAnnounceTo } from './comms'
+import { waitingForUsageLimit } from './idle-suspend'
 
 /** Compare `major.minor.patch` numerically; a release outranks its own prerelease. */
 export function compareVersions(a: string, b: string): number {
@@ -55,18 +56,20 @@ export interface RestartCandidate {
   terminalId: string
   claudeVersion?: string | null
   ended?: boolean
-  session?: Pick<AgentSession, 'status' | 'phase'>
+  session?: Pick<AgentSession, 'status' | 'phase' | 'usageLimitAt'>
   pendingSubmission: boolean
   /** Has a Claude session id to `--resume`. A lane without one would restart into a blank session. */
   resumable: boolean
 }
 
-/** Can this lane be restarted onto the installed version right now? */
-export function restartable(lane: RestartCandidate, installed: string | null | undefined): boolean {
+/** Can this lane be restarted onto the installed version right now? Not while it waits for a usage
+ *  limit to reset: the restart ends the process, which cancels the wait (lib/idle-suspend). */
+export function restartable(lane: RestartCandidate, installed: string | null | undefined, nowMs = Date.now()): boolean {
   return !lane.ended
     && lane.resumable
     && isOutOfDate(lane.claudeVersion, installed)
     && canRestartLane(lane.session, lane.pendingSubmission)
+    && !waitingForUsageLimit(lane.session?.usageLimitAt, nowMs)
 }
 
 /** The lane auto-restart takes next, or null.
