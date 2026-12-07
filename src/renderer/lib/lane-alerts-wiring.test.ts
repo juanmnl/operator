@@ -58,3 +58,15 @@ describe('a notification click opens the lane by its key (review L5)', () => {
     expect(handler).not.toMatch(/t\.id === /)
   })
 })
+
+describe('a failed kill does not leave the lane marked handled (review L6)', () => {
+  it('the close kills through killLane, which forgets the gone mark on a rejection', () => {
+    const close = src.slice(src.indexOf('const killLane = '), src.indexOf('const finish = () => (tab?.projectId'))
+    expect(close).toContain('.catch(')
+    expect(close).toContain('forgetGone(terminalId)')
+    expect(close).toContain('throw e')
+    const after = src.slice(src.indexOf('const finish = () => (tab?.projectId'), src.indexOf('delete doneReportsRef.current[terminalId]'))
+    expect(after).not.toContain('window.operator.terminalKill(')
+    expect(after.match(/await killLane\(\)/g)).toHaveLength(2)
+  })
+})

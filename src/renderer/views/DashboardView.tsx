@@ -3992,6 +3992,12 @@ export function DashboardView() {
     // The coordinator's line if this lane owes it a report (lib/lane-alerts), worked out before the
     // tasks are closed and queued once the lane is really ending.
     const gone = tab ? laneGoneRef.current.prepareGone(tab, suspend === 'went-quiet' ? 'abandoned' : 'done') : null
+    // A kill that fails leaves the lane running, so it is not handled yet: its later exit must still
+    // be able to tell the coordinator (review L6). The rejection goes on to the caller as before.
+    const killLane = () => window.operator.terminalKill(terminalId).catch((e: unknown) => {
+      laneGoneRef.current.forgetGone(terminalId)
+      throw e
+    })
     const finish = () => (tab?.projectId
       ? completeTerminalTasks(terminalId, tab.roleId, tab.projectId, laneOf(tab), suspend === 'went-quiet' ? 'abandoned' : 'done')
       : Promise.resolve())
@@ -4007,12 +4013,12 @@ export function DashboardView() {
       const still = await window.operator.pendingReleases()
         .then((rows) => (isReleased(tab!, liveReleases(rows)) ? 'released' : 'took-work'), () => 'unconfirmed' as const)
       if (still !== 'released') { laneGoneRef.current.forgetGone(terminalId); return still }
-      await window.operator.terminalKill(terminalId)
+      await killLane()
       laneGoneRef.current.commitGone(gone)
       finishTasks = Promise.resolve()
     } else {
       // Kill the pty first so any in-flight git operations on the worktree die.
-      await window.operator.terminalKill(terminalId)
+      await killLane()
       laneGoneRef.current.commitGone(gone)
       // Its running tasks → done: capture their diff summary and run the verification
       // gate while the dir still exists. NOT awaited here (a check can take minutes) —
