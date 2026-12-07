@@ -96,6 +96,7 @@ import { laneIsLive, restoreOnce, restoreCwdPlan, type RestoreOutcome } from '..
 import { describeOrigin, isPageMode, originKey, originLabel, pushOrigin, type LaneRef, type NavOrigin } from '../lib/nav-origin'
 import { PageBackProvider } from '../components/settings/PageShell'
 import { splitStale, describeSkipped } from '../lib/task-staleness'
+import { planTaskSend } from '../lib/task-send'
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
@@ -3612,8 +3613,8 @@ export function DashboardView() {
   // "orchestrator delegates on its own" remains the deferred structured-UI path.
   //
   // IT DOES NOT NAVIGATE. "Put this work into that lane" is not "take me to that lane": you stay
-  // where you are. Its one caller is the palette's "Start N queued tasks", which would otherwise
-  // yank you into whichever lane happened to be last in the loop.
+  // where you are. Its callers are the palette's "Start N queued tasks", which would otherwise
+  // yank you into whichever lane happened to be last in the loop, and `send` on a queued task.
   const dispatchToRole = useCallback((project: Project, role: Role, task: string) => {
     const t = task.trim()
     if (!t) return
@@ -3628,8 +3629,9 @@ export function DashboardView() {
     // engage and never release: one runaway chain and that lane is mute until the app restarts.
     //
     // `dispatchToRole` is the right home because it is the same act by the same authority: the
-    // human addressing a lane. Its one caller is the palette's "Start N queued tasks", which is
-    // human-initiated; agent→agent delivery goes through `deliverDispatchRef`, never here.
+    // human addressing a lane. Its callers, the palette's "Start N queued tasks" and `send` on a
+    // queued task, are both human-initiated; agent→agent delivery goes through
+    // `deliverDispatchRef`, never here.
     deliveryStateRef.current = resetChainFor(deliveryStateRef.current, laneKey(project.id, role.id))
     const liveTab = terminalsRef.current.find((tab) => tab.projectId === project.id && tab.roleId === role.id)
     if (liveTab) {
@@ -3692,11 +3694,67 @@ export function DashboardView() {
     }
   }, [dispatchToRole, handleLaunchRole, markTasksRunning, updateProject, assignProjectTask, pushToast])
 
-  // The toast action above re-enters this, and a `useCallback` cannot reference itself in its
-  // own initialiser. A ref is the smallest honest way to give "Send them too" the same code path
-  // as the press that was held — an override that took a second path could drift from it.
+  const wakingTasksRef = useRef(new Set<string>())
+  // Send ONE queued task, the `send` in a lane's queued list on Team: to a live lane's pty, or
+  // (if the lane isn't up) launch it, which picks up the whole queue for that lane, this task
+  // included. The order of the checks lives in lib/task-send; this only carries them out.
+  const sendProjectTask = useCallback((projectId: string, taskId: string, opts?: { force?: boolean }) => {
+    const project = projectsRef.current.find((p) => p.id === projectId)
+    if (!project || wakingTasksRef.current.has(taskId)) return
+    const tabFor = (roleId: string) => terminalsRef.current.find((t) => t.projectId === projectId && t.roleId === roleId)
+    const plan = planTaskSend(project, taskId, (roleId) => {
+      const tab = tabFor(roleId)
+      return !tab ? 'idle' : tab.idleSuspendedAt ? 'asleep' : 'live'
+    }, Date.now(), opts)
+    const task = project.tasks?.find((t) => t.id === taskId)
+    if (plan.kind === 'none' || !task) return
+    if (plan.kind === 'held') {
+      pushToast({
+        text: `Held — ${plan.days} days old`,
+        kind: 'info',
+        detail: task.text.slice(0, 60),
+        action: { label: 'Send anyway', run: () => sendProjectTaskRef.current(projectId, taskId, { force: true }) },
+      })
+      return
+    }
+    if (plan.kind === 'deliver') {
+      const liveTab = tabFor(plan.role.id)!
+      dispatchToRole(project, plan.role, task.text)
+      markTasksRunning(project.id, [task.id], liveTab.id, laneOf(liveTab))
+    } else if (plan.kind === 'wake') {
+      // Resumed with the task as its opening prompt (handleLaunchRole → wakeLane), marked running
+      // only once the lane is back: a wake that fails or times out leaves the task queued, where
+      // `send` can try again, instead of running on nothing.
+      // The task stays queued while the lane resumes, so a second press would join the same wake
+      // and deliver it twice; it is ignored until this one settles.
+      wakingTasksRef.current.add(task.id)
+      deliveryStateRef.current = resetChainFor(deliveryStateRef.current, laneKey(project.id, plan.role.id))
+      void handleLaunchRole(project, plan.role, task.text, false, { focus: false }).then((tab) => {
+        if (tab) {
+          markTasksRunning(project.id, [task.id], tab.id, laneOf(tab))
+          pushToast({ text: `Sent to ${plan.role.name}`, kind: 'info', detail: task.text.slice(0, 60) })
+        } else pushToast({ text: `${plan.role.name} did not resume`, kind: 'error', detail: 'The task is still queued.' })
+      }).finally(() => { wakingTasksRef.current.delete(task.id) })
+      return
+    } else {
+      // A human sending work to an IDLE lane is the same act as sending it to a live one, so it
+      // resets the lane's chain the way `dispatchToRole` does: a lane you have to launch is the
+      // one most likely to be sitting exhausted. `focus: false` because where you end up must
+      // depend on the verb, never on whether the lane happened to be running.
+      deliveryStateRef.current = resetChainFor(deliveryStateRef.current, laneKey(project.id, plan.role.id))
+      void handleLaunchRole(project, plan.role, undefined, false, { focus: false }) // picks up its queue
+    }
+    pushToast({ text: `Sent to ${plan.role.name}`, kind: 'info', detail: task.text.slice(0, 60) })
+  }, [dispatchToRole, handleLaunchRole, markTasksRunning, pushToast])
+
+  // The toast actions above re-enter these, and a `useCallback` cannot reference itself in its
+  // own initialiser. A ref is the smallest honest way to give "Send them too" and "Send anyway"
+  // the same code path as the press that was held — an override that took a second path could
+  // drift from it.
   const startProjectTasksRef = useRef(startProjectTasks)
   startProjectTasksRef.current = startProjectTasks
+  const sendProjectTaskRef = useRef(sendProjectTask)
+  sendProjectTaskRef.current = sendProjectTask
 
   // Re-open a previously saved session. `resume` continues the prior Claude
   // conversation (--resume); otherwise it starts the agent clean in the same
@@ -7057,6 +7115,8 @@ export function DashboardView() {
                 if (s) void handleCloseSession(s)
               }}
               onRemoveTask={(taskId) => removeProjectTasks(proj.id, [taskId])}
+              // `send` in a lane's queued list: the one per-task send left after the Board went.
+              onSendTask={(taskId) => sendProjectTask(proj.id, taskId)}
               // A dispatch from a non-coordinator lane is HELD (`pending-approval`) and can only
               // be delivered from here. Without these two wires the hold is a silent drop:
               // The Comms log would render the pending row with nothing able to act on it.

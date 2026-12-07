@@ -70,7 +70,7 @@ export function formatTokens(n: number): string {
  *  the raw token: there is no text there to fail a contrast floor. */
 const WARN_INK = 'color-mix(in srgb, var(--color-warning) 50%, var(--fg))'
 
-export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles, suspendedRoles, laneSessions, onFocusTerminal, onCloseTerminal, onRemoveTask, chatterPaused, onToggleChatter, addLaneRequest, onAddLaneRequestHandled }: {
+export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles, suspendedRoles, laneSessions, onFocusTerminal, onCloseTerminal, onRemoveTask, onSendTask, chatterPaused, onToggleChatter, addLaneRequest, onAddLaneRequestHandled }: {
   project?: Project
   onUpdateProject?: (id: string, patch: ProjectPatch) => void
   /** Launch a lane. `brief` is what the user typed into "What do you want done?" — it rides
@@ -101,6 +101,9 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
   onCloseTerminal?: (terminalId: string) => void
   /** Delete a queued task from a lane's queued list. Absent = the list is read-only. */
   onRemoveTask?: (taskId: string) => void
+  /** Send one queued task to its lane: pasted into a live lane, or an idle lane is launched and
+   *  picks up its queue. Absent = no `send` is drawn. */
+  onSendTask?: (taskId: string) => void
   /** The agent→agent delivery kill switch, rehomed here from the deleted channel header.
    *  Absent = no control is drawn (nothing pretends to be switchable). */
   chatterPaused?: boolean
@@ -226,7 +229,7 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
     if (queueOpen !== roleId || !taskCounts[roleId]) return undefined
     const tasks = (project.tasks ?? []).filter((t) => t.roleId === roleId && isQueued(t))
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    return <QueuedTasks roleId={roleId} tasks={tasks} onRemove={onRemoveTask} />
+    return <QueuedTasks roleId={roleId} tasks={tasks} onRemove={onRemoveTask} onSend={onSendTask} />
   }
   const toggleQueue = (roleId: string) => setQueueOpen((cur) => (cur === roleId ? null : roleId))
   // Queued tasks that name no lane of this roster: legacy rows filed unassigned, tasks whose lane
@@ -1451,13 +1454,15 @@ function QueuedChip({ roleId, queued, open, onToggle }: { roleId: string; queued
   )
 }
 
-/** A lane's queued tasks, listed under its card or row: read one in full, or delete it.
+/** A lane's queued tasks, listed under its card or row: read one in full, send it, or delete it.
  *
- *  This is where queued work is seen since the Board was removed (2026-12-07). The lane's
- *  `Launch N →` still sends them; this list only answers "what are they" and "drop that one".
+ *  This is where queued work is seen since the Board was removed (2026-12-07). `send` is the
+ *  Board's `Send →`: a live lane gets the task pasted in, an idle one is launched and picks up
+ *  its queue. A live lane has no `Launch`, so without it a task queued for a live lane (the
+ *  dispatch path does this when it cannot end a released lane) could not be sent from here.
  *  Delete is two presses, the same confirm the lane's own ✕ uses: a queued task is someone's
  *  written request and there is no undo. */
-function QueuedTasks({ roleId, tasks, onRemove }: { roleId: string; tasks: ProjectTask[]; onRemove?: (taskId: string) => void }) {
+function QueuedTasks({ roleId, tasks, onRemove, onSend }: { roleId: string; tasks: ProjectTask[]; onRemove?: (taskId: string) => void; onSend?: (taskId: string) => void }) {
   const [open, setOpen] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
   return (
@@ -1480,6 +1485,18 @@ function QueuedTasks({ roleId, tasks, onRemove }: { roleId: string; tasks: Proje
               }}
             >{t.text}</button>
             <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--fg-muted)' }}>{relativeTime(t.createdAt)}</span>
+            {onSend && (
+              <button
+                data-queued-send={t.id}
+                onClick={(e) => { e.stopPropagation(); onSend(t.id) }}
+                title="Send this task to the lane now"
+                style={{
+                  flexShrink: 0, padding: '0 4px', border: 'none', borderRadius: 'var(--radius-sm)',
+                  background: 'transparent', color: 'var(--fg-muted)', cursor: 'pointer', outline: 'none',
+                  fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.06em',
+                }}
+              >send</button>
+            )}
             {onRemove && (
               <button
                 data-queued-delete={t.id}

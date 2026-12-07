@@ -25,7 +25,7 @@ const LABELS: Record<ProjectTab, string> = { team: 'Team', memory: 'Memory' }
 export function ProjectView({
   project, tab, onSelectTab, onBack, onToggleSidebar, sidebarCollapsed,
   onUpdateProject, onLaunchRole, liveRoles, suspendedRoles, laneSessions, onFocusTerminal, onCloseTerminal,
-  onRemoveTask,
+  onRemoveTask, onSendTask,
   onApproveDispatch, onRejectDispatch, onAssignDispatch, onRetryDispatch,
   resumableCount, onResumeProject, onCloseProject, chatterPaused, onToggleChatter,
   addLaneRequest, onAddLaneRequestHandled, reports,
@@ -55,6 +55,8 @@ export function ProjectView({
   onCloseTerminal?: (terminalId: string) => void
   /** Delete a queued task from a lane's queued list on Team. */
   onRemoveTask: (taskId: string) => void
+  /** Send one queued task to its lane (live: pasted in; idle: launched with its queue). */
+  onSendTask?: (taskId: string) => void
   /** Approve / decline a dispatch a NON-coordinator lane asked for. Absent = read-only log. */
   onApproveDispatch?: (projectId: string, id: string) => void
   onRejectDispatch?: (projectId: string, id: string) => void
@@ -194,6 +196,7 @@ export function ProjectView({
               onFocusTerminal={onFocusTerminal}
               onCloseTerminal={onCloseTerminal}
               onRemoveTask={onRemoveTask}
+              onSendTask={onSendTask}
               chatterPaused={chatterPaused}
               onToggleChatter={onToggleChatter}
               addLaneRequest={addLaneRequest}

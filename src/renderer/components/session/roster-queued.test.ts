@@ -5,8 +5,8 @@ import { RosterPanel } from './RosterPanel'
 import type { Project, ProjectTask } from '../../../shared/types'
 
 // QUEUED TASKS ON THE LANE (scale-back batch 2, 2026-12-07). The Board's backlog was the only place
-// to read or delete a queued task. On Team the lane's `N queued` chip opens its list: each task can
-// be read in full and deleted (two presses).
+// to read, send or delete a queued task. On Team the lane's `N queued` chip opens its list: each
+// task can be read in full, sent to its lane, and deleted (two presses).
 
 let host: HTMLDivElement
 let root: Root
@@ -29,9 +29,14 @@ const project: Project = {
 }
 
 const removed: string[] = []
+const sent: string[] = []
 const render = async (liveRoles: Record<string, string> = {}) => {
   await act(async () => {
-    root.render(h(RosterPanel, { project, liveRoles, onRemoveTask: (id: string) => { removed.push(id) } }))
+    root.render(h(RosterPanel, {
+      project, liveRoles,
+      onRemoveTask: (id: string) => { removed.push(id) },
+      onSendTask: (id: string) => { sent.push(id) },
+    }))
   })
 }
 const q = (sel: string) => host.querySelector(sel) as HTMLElement | null
@@ -46,6 +51,7 @@ beforeEach(() => {
   document.body.appendChild(host)
   root = createRoot(host)
   removed.length = 0
+  sent.length = 0
 })
 
 afterEach(() => {
@@ -98,8 +104,25 @@ for (const state of ['idle', 'live'] as const) {
       await click('[data-queued-delete="t1"]')
       expect(removed).toEqual(['t1'])
     })
+
+    // Review M1: a live lane has no Launch, so this is the only per-task send on Team for it.
+    it('sends one task on one press, and only that task', async () => {
+      await render(live)
+      await click('[data-queued-toggle="code"]')
+      expect(q('[data-queued-send="t1"]')!.textContent).toBe('send')
+      await click('[data-queued-send="t2"]')
+      expect(sent).toEqual(['t2'])
+      expect(removed).toEqual([])
+    })
   })
 }
+
+it('draws no send when nothing can send', async () => {
+  await act(async () => { root.render(h(RosterPanel, { project, liveRoles: { code: 't-code' } })) })
+  await click('[data-queued-toggle="code"]')
+  expect(listed('code')).toEqual(['t1', 't2'])
+  expect(q('[data-queued-send]')).toBeNull()
+})
 
 it('a lane with nothing queued has no chip', async () => {
   const empty = { ...project, tasks: [task('t3', 'code', 'running', '2026-12-05T09:00:00Z')] }
@@ -121,7 +144,11 @@ describe('queued tasks for no lane', () => {
   }
   const renderOrphaned = async () => {
     await act(async () => {
-      root.render(h(RosterPanel, { project: orphaned, liveRoles: {}, onRemoveTask: (id: string) => { removed.push(id) } }))
+      root.render(h(RosterPanel, {
+        project: orphaned, liveRoles: {},
+        onRemoveTask: (id: string) => { removed.push(id) },
+        onSendTask: (id: string) => { sent.push(id) },
+      }))
     })
   }
 
@@ -130,6 +157,8 @@ describe('queued tasks for no lane', () => {
     expect(q('[data-queued-no-lane]')!.textContent).toContain('2 queued')
     await click('[data-queued-toggle="__no-lane__"]')
     expect(listed('__no-lane__')).toEqual(['o1', 'o2'])
+    // No lane to send to: these get a lane picker instead (Review M2).
+    expect(q('[data-queued-list="__no-lane__"] [data-queued-send]')).toBeNull()
   })
 
   it('can be deleted', async () => {
