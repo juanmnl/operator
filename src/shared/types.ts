@@ -136,6 +136,9 @@ export interface AgentSession {
    *  typing or a message (lib/idle-suspend). Its `status` is `ended`. */
   suspended?: boolean
   permissionMode?: string
+  /** While `phase` is `asking`: the first line of the open question, capped at 160 characters.
+   *  Absent when no question is open or its input had no text. */
+  question?: string
   /** Cumulative token usage parsed from the transcript (absent until the first turn). */
   usage?: TokenUsage
 }
@@ -202,6 +205,10 @@ export interface ProjectTask {
   /** `mcp-dispatch` = Operator created this task while routing an `mcp__operator__dispatch`
    *  call. Absent for backlog tasks, sentinel dispatches and everything stored before the field. */
   source?: 'mcp-dispatch'
+  /** The role of the lane that dispatched this task, when a lane did. A coordinator here is who
+   *  gets told when the task's lane sits on a question or ends without a report (lib/lane-alerts).
+   *  Absent for tasks the user started and for everything stored before the field. */
+  fromRoleId?: string
   /** The lane's terminal this task was dispatched to (for auto-complete + diff link).
    *  NOT a liveness key: it's a per-run counter (`t0`, `t1`, …) that COLLIDES across runs —
    *  three different sessions in the real store hold `t5` — so "is this terminal alive?" is

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-asking-test-'))
 process.env.HOME = SANDBOX
 process.env.OPERATOR_DIR = join(SANDBOX, 'operator-home')
-const { Transcript, derivePhase } = await import('./transcript')
+const { Transcript, derivePhase, questionLine } = await import('./transcript')
 const { isBusy } = await import('./quit')
 const { aggregateState } = await import('./tray-anim')
 
@@ -55,6 +55,14 @@ describe('asking — detection from real transcript records', () => {
     appendFileSync(file, answered.slice(fixture('asking-open').length))
     await tick()
     expect(phase()).not.toBe('asking')
+  })
+
+  it('carries the open question’s first line, and drops it once answered', async () => {
+    const { t, tick } = await tailer(fixture('asking-open'))
+    expect(t.sessions()[0].question).toBe('main has moved and my branch no longer fast-forwards. How should I proceed?')
+    appendFileSync(file, fixture('asking-answered').slice(fixture('asking-open').length))
+    await tick()
+    expect(t.sessions()[0].question).toBeUndefined()
   })
 
   it('an answered question read from the start is not asking', async () => {
@@ -103,5 +111,18 @@ describe('asking in the main process', () => {
     expect(aggregateState([{ phase: 'asking' }, { phase: 'running' }])).toBe('asking')
     expect(aggregateState([{ phase: 'running' }, { phase: 'waiting' }])).toBe('busy')
     expect(aggregateState([{ phase: 'waiting' }])).toBe('your-turn')
+  })
+})
+
+describe('questionLine', () => {
+  it('takes the first line of the first question, capped', () => {
+    expect(questionLine({ questions: [{ question: 'Which branch?\nmore detail' }, { question: 'second' }] })).toBe('Which branch?')
+    expect(questionLine({ questions: [{ question: 'x'.repeat(300) }] })).toHaveLength(160)
+  })
+
+  it('is empty for an input without question text', () => {
+    expect(questionLine(null)).toBe('')
+    expect(questionLine({ questions: [] })).toBe('')
+    expect(questionLine({ questions: [{ header: 'h' }] })).toBe('')
   })
 })

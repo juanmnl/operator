@@ -81,6 +81,9 @@ declare global {
       artifactStaleUndelivered: (role: string, before: string, projectId?: string) => Promise<ArtifactReport[]>
       /** One line for `~/.operator/logs/announce.log` — what an announce pass did, and why. */
       announceLog: (line: string) => void
+      /** Has a lane reported since `since`, under one of its terminal ids or naming the task? Asked by
+       *  lib/lane-alerts before it tells a coordinator a lane owes a report. */
+      artifactHasReportSince?: (q: { since: string; terminalIds: string[]; taskId?: string; projectId?: string }) => Promise<boolean>
       /** `operator__task_status` signals not yet applied to projects.json. */
       artifactPendingStatus: () => Promise<ArtifactStatusEvent[]>
       /** Ack AFTER the task is written through, so a crash replays rather than drops. */
@@ -123,6 +126,13 @@ declare global {
       revealPath: (path: string) => Promise<void>
       /** Swap the live macOS dock icon between the 'light' and 'dark' variants. */
       setDockIcon: (variant: 'light' | 'dark') => void
+      /** Show a macOS notification for a lane that needs the user (lib/needs-you). Main shows
+       *  nothing while the window has focus. Electron only. */
+      needsYouNotify?: (notice: { laneKey: string; title: string; body: string }) => Promise<boolean>
+      /** The Dock badge: lanes that need the user and were notified while unfocused. Electron only. */
+      needsYouBadge?: (count: number) => void
+      /** A needs-you notification was clicked: main has focused the window; open this lane. */
+      onNeedsYouOpen?: (callback: (laneKey: string) => void) => () => void
       /** Write a pasted image (base64) to a temp file; resolves to its path. */
       savePastedImage: (dataB64: string, ext: string) => Promise<string>
       onFileDrop: (callback: (paths: string[]) => void) => () => void

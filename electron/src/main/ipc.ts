@@ -39,6 +39,7 @@ import type { CheckoutWatcher } from './checkout-health'
 import type { MemoryPressureWatcher } from './memory-pressure'
 import { reapPlan, reap, removeWorktreeDurably, removeSelected, checkAutoRemoval, quickWorktreeList, rescueWorktree, stampSessionClaims } from './worktree-reap'
 import { createLaunchTracker } from './launch-kind'
+import type { NeedsYouNotifier } from './needs-you-notify'
 
 /** One per main process, i.e. per app run: see launch-kind.ts. Module scope, not per registration. */
 const launchTracker = createLaunchTracker()
@@ -79,6 +80,8 @@ export interface Deps {
   /** The kernel's memory-pressure level (memory-pressure.ts). */
   memory?: MemoryPressureWatcher
   getWindow: () => BrowserWindow | null
+  /** The needs-you notification and Dock badge (needs-you-notify.ts). */
+  needsYou?: NeedsYouNotifier
   /** last-run.json (last-run.ts): the previous run's lanes, handed to the renderer at boot. */
   lastRun?: LastRunRecorder
   /** The renderer's lane tabs are back after a launch or reload: release the held dispatches and
@@ -238,7 +241,19 @@ export function registerIpc(d: Deps): void {
       if (!projectId) { noteUnscopedAnnounce(String(role)); return [] }
       return d.artifacts.staleUndeliveredFor(String(role), String(before), String(projectId))
     },
+    artifactHasReportSince: async (q) => {
+      const o = (q ?? {}) as { since?: unknown; terminalIds?: unknown; taskId?: unknown; projectId?: unknown }
+      if (typeof o.since !== 'string' || !Array.isArray(o.terminalIds)) return false
+      return d.artifacts.hasReportSince({
+        since: o.since,
+        terminalIds: o.terminalIds.filter((x): x is string => typeof x === 'string'),
+        taskId: typeof o.taskId === 'string' ? o.taskId : null,
+        projectId: typeof o.projectId === 'string' ? o.projectId : null,
+      })
+    },
     artifactPendingStatus: async () => d.artifacts.pendingStatus(),
+    // Whether main showed it: the renderer's badge counts only those (review L3).
+    needsYouNotify: async (notice) => d.needsYou?.notify(notice) ?? false,
     artifactAckStatus: async (ids) => { d.artifacts.markApplied(ids) },
 
     // --- folder prefs / agents / mcp ---------------------------------------------------
@@ -560,6 +575,7 @@ export function registerIpc(d: Deps): void {
     // renderer's 1/s call is not an unhandled-channel warning every second.
     rendererHeartbeat: () => {},
     announceLog: (line) => { void logAnnounce(String(line)) },
+    needsYouBadge: (count) => { d.needsYou?.badge(Number(count)) },
   }
 
   for (const [method, handler] of Object.entries(invoke) as Array<[ApiMethod, (...a: unknown[]) => unknown]>) {

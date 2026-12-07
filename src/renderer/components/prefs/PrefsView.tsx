@@ -3,6 +3,7 @@ import { PageShell, sectionHeader, sectionDesc, SECTION_GAP } from '../settings/
 import { themes, themeKey, identities, type OperatorTheme } from '../../themes'
 import { LogoMark } from '../LogoMark'
 import { soundsEnabled, setSoundsEnabled, playYourTurnChime } from '../../lib/sounds'
+import { notificationsEnabled, setNotificationsEnabled } from '../../lib/needs-you'
 import {
   IDLE, installPressed, installProgressed, installFailed,
   installBusy, installLabel, installStatus, type InstallState,
@@ -168,6 +169,7 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designVi
     () => (localStorage.getItem('operator.dockIcon') === 'dark' ? 'dark' : 'light'),
   )
   const [sounds, setSounds] = useState(() => soundsEnabled())
+  const [notifications, setNotifications] = useState(() => notificationsEnabled())
   const [optionIsMeta, setOptionIsMeta] = useState(() => getMacOptionIsMeta())
   const [fullscreenTui, setFullscreenTui] = useState(() => getTuiMode() === 'fullscreen')
   const [resumeOnLaunch, setResumeOnLaunch] = useState(() => resumeOnLaunchEnabled())
@@ -180,6 +182,12 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designVi
     setSounds(next)
     setSoundsEnabled(next)
     if (next) playYourTurnChime() // preview the cue when turning it on
+  }
+
+  const toggleNotifications = () => {
+    const next = !notifications
+    setNotifications(next)
+    setNotificationsEnabled(next) // read on every pass of the notifier — applies at once
   }
 
   const toggleOptionIsMeta = () => {
@@ -598,6 +606,39 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designVi
               <span style={{
                 position: 'absolute', top: 2, left: sounds ? 16 : 2, width: 14, height: 14,
                 borderRadius: '50%', background: sounds ? 'var(--fg-on-accent)' : 'var(--fg-muted)',
+                transition: 'left 0.15s, background 0.15s',
+              }} />
+            </span>
+          </button>
+        </section>
+
+        <section style={{ marginBottom: SECTION_GAP }}>
+          <h3 data-section-header style={sectionHeader}>
+            Notifications
+          </h3>
+          <p data-section-desc style={sectionDesc}>
+            While Operator is in the background: a macOS notification and a Dock badge when a lane asks you a question or a coordinator finishes its turn. Clicking one opens that lane.
+          </p>
+          <button
+            onClick={toggleNotifications}
+            role="switch"
+            aria-checked={notifications}
+            style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
+              width: '100%', maxWidth: 320, padding: '10px 12px', cursor: 'pointer',
+              background: 'var(--bg-surface)', border: '1px solid var(--border)',
+              borderRadius: 8, fontFamily: 'inherit', textAlign: 'left',
+            }}
+          >
+            <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--fg)' }}>Notify when a lane needs you</span>
+            <span style={{
+              position: 'relative', width: 32, height: 18, borderRadius: 999, flexShrink: 0,
+              background: notifications ? 'var(--accent)' : 'var(--overlay-medium)',
+              transition: 'background 0.15s',
+            }}>
+              <span style={{
+                position: 'absolute', top: 2, left: notifications ? 16 : 2, width: 14, height: 14,
+                borderRadius: '50%', background: notifications ? 'var(--fg-on-accent)' : 'var(--fg-muted)',
                 transition: 'left 0.15s, background 0.15s',
               }} />
             </span>

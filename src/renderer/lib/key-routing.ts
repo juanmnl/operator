@@ -11,7 +11,8 @@ export interface KeyChordEvent {
 }
 
 /** True if the chord is an Operator app shortcut (Cmd/Ctrl + K/N/B/W/J/' or 1-9, plus the
- *  SHIFTED navigation pair ⌘⇧O = all projects and ⌘⇧P = project switcher).
+ *  SHIFTED navigation pair ⌘⇧O = all projects and ⌘⇧P = project switcher). ⌘J = the next lane
+ *  that needs you (lib/needs-you).
  *  ⌘' (layout grid) and ⌘⇧' (redlines, which arrives as `"`) are fired by View-menu accelerators,
  *  not by a keydown handler; claiming them here only makes the terminal let them through.
  *  Note: the terminal only DECLINES the Cmd (meta) variants — Ctrl+<letter> are
