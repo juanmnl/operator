@@ -990,8 +990,12 @@ export function DashboardView() {
 
   /** …and the same landing WITH the add-lane menu opened. The sidebar's `+` and its
    *  empty-state control are the callers; the rail's foot button is not — that one says
-   *  "open the roster", which is navigation, and it already has a visible result. */
-  const handleAddLane = useCallback(() => {
+   *  "open the roster", which is navigation, and it already has a visible result.
+   *  The rail's `+` is on every project's header, so it names its project: that project becomes the
+   *  open one. Set directly, not through `handleOpenProject`, whose landing rule would put the
+   *  view on the board or a lane instead of the roster. */
+  const handleAddLane = useCallback((projectId?: string) => {
+    if (projectId) setActiveProjectId(projectId)
     handleOpenProjectTeam()
     setAddLaneRequest(true)
   }, [handleOpenProjectTeam])
@@ -6793,7 +6797,7 @@ export function DashboardView() {
       })),
       // The other verb, named, under a hairline — never sharing a glyph or a word with the four
       // above it.
-      { label: 'Add an agent on the roster…', onClick: handleAddLane, separator: idle.length > 0 },
+      { label: 'Add an agent on the roster…', onClick: () => handleAddLane(project.id), separator: idle.length > 0 },
     ]
   }, [laneMenuProject, allSidebarSessions, handleLaunchRole, handleAddLane])
 

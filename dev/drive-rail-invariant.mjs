@@ -40,8 +40,8 @@
 //   TL. THE TRAFFIC-LIGHT CLUSTER'S CLEARANCES, which are the reason `RAIL_W` and the frame are
 //      the numbers they are. Both halves, because both were tuned to a cluster that no longer
 //      ships — see the check itself.
-//   L. ONE LEFT EDGE, expanded: the header's text, the open group's path, the orb and the `+`
-//      all start at the same x.
+//   L. ONE LEFT EDGE, expanded: the header's text and the orb start at the same x. (The `+` moved
+//      to the right end of the title row on 2026-12-07.)
 //   Y. the four foot ROWS land on identical y at both widths (Arrangement A's whole claim — the
 //      bottom of the strip is as fixed as the member column).
 //   B. ⌘B removes NONE of the eight foot controls. That is the live defect D1 fixes: collapsing
@@ -346,10 +346,11 @@ async function measure(p, label) {
       key: `header ${name}${g.truncated ? ' ✂' : ''}`, state: g.truncated ? 'name ink (cut)' : 'name ink',
       sel: `[data-rail-project-header="${g.id}"]`,
       accent: g.accent,
-      // Collapsed the name is centred in the field; expanded it is left-aligned at the margin,
-      // which is deliberate and is why it is only held to the axis at 60. A truncated name is
-      // exempt at both widths — see `truncated` above.
-      offAxis: !collapsed || g.truncated,
+      // Not held to the axis at either width since 2026-12-07: the add-agent `+` sits at the
+      // right end of the title row, so at 70 the name is centred in what is left of the row
+      // (7px left of the axis); expanded it is left-aligned at the margin. Its size and colour
+      // are still measured.
+      offAxis: true,
     })
   }
   // MEMBER-COLUMN ITEMS ARE HELD TO THE AXIS WHEN COLLAPSED ONLY. Expanded they start at the
@@ -375,9 +376,8 @@ async function measure(p, label) {
     key: `identity row${versionCut ? ' ✂' : ''}`, state: versionCut ? 'version (cut)' : 'version',
     sel: '[data-rail-identity-row]', offAxis: versionCut,
   })
-  // The `+` of "Start an agent" — expanded only, so the collapsed pass measures nothing and that
-  // is correct. Off the axis by design: it is left-aligned in its column so that shrinking it
-  // could not move the left ink edge FIX-5 put there.
+  // The `+` at the right end of each project's title row, at both widths. Off the axis by design:
+  // it is in the row with the name, not in the member column.
   targets.push({ key: '  └ + add lane', state: 'glyph', sel: '[data-rail-add-lane] svg', plus: true, offAxis: true })
   for (const [name, sel] of FOOT) {
     targets.push({ key: `foot ${name}`, state: 'glyph', sel: `${sel} svg`, glyph: true, foot: true, offAxis: true })
@@ -669,7 +669,7 @@ for (const [theme, short] of THEMES) {
   // agreed with the edge for the wrong reason — its own padding was a bare 8 literal. Moving the
   // inset to 12 stranded it 4px out, and this assertion passed anyway. An item is on the edge or
   // it is measured; there is no third state.
-  console.log('\nL · ONE LEFT EDGE — expanded: header text, orb, and the + of "Start an agent"')
+  console.log('\nL · ONE LEFT EDGE — expanded: header text and orb')
   {
     const rr = await railRect(p)
     const clip = { x: rr.left, y: rr.top, width: rr.width, height: rr.height }
@@ -677,7 +677,6 @@ for (const [theme, short] of THEMES) {
     for (const [name, sel] of [
       ['header text', '[data-rail-project-header]'],
       ['orb', '[data-rail-orb]'],
-      ['+ Start an agent', '[data-rail-add-lane] svg'],
     ]) {
       const box = await ink(p, clip, sel)
       if (!box) { fails.push(`L: ${name} paints nothing at 264`); continue }
