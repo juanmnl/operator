@@ -42,11 +42,12 @@ export function isOutOfDate(spawned: string | null | undefined, installed: strin
 /** May this lane be restarted now?
  *
  *  BETWEEN TURNS ONLY, by the same predicate that gates a typed announcement (`canAnnounceTo`).
- *  That excludes a lane mid-turn or compacting, and a lane blocked on a permission prompt: an
- *  unanswered `tool_use` derives as `running`, not `waiting`. It also excludes a lane with a prompt
- *  still in the submit queue, which the restart would drop. */
+ *  That excludes a lane mid-turn or compacting, a lane blocked on a permission prompt (`approval`
+ *  when Claude Code reports it, `running` otherwise: an unanswered `tool_use`), and a lane with a
+ *  dialog open (`dialogOpen`). It also excludes a lane with a prompt still in the submit queue,
+ *  which the restart would drop. */
 export function canRestartLane(
-  session: Pick<AgentSession, 'status' | 'phase'> | undefined,
+  session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'> | undefined,
   pendingSubmission: boolean,
 ): boolean {
   return canAnnounceTo(session) && !pendingSubmission
@@ -56,7 +57,7 @@ export interface RestartCandidate {
   terminalId: string
   claudeVersion?: string | null
   ended?: boolean
-  session?: Pick<AgentSession, 'status' | 'phase' | 'usageLimitAt'>
+  session?: Pick<AgentSession, 'status' | 'phase' | 'usageLimitAt' | 'dialogOpen'>
   pendingSubmission: boolean
   /** Has a Claude session id to `--resume`. A lane without one would restart into a blank session. */
   resumable: boolean

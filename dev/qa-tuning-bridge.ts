@@ -135,6 +135,7 @@ export function installTuningBridge() {
     pickFolder: async () => chosen.project.path,
 
     terminalWrite: (id: string, data: string) => { calls.push({ fn: 'terminalWrite', id, data, at: Date.now() }) },
+    terminalSubmitWrite: async (id: string, data: string) => { calls.push({ fn: 'terminalWrite', id, data, at: Date.now(), gated: true }); return 'written' as const },
     terminalSpawn: async (cwd: string, opts?: unknown) => { calls.push({ fn: 'terminalSpawn', cwd, opts }); return { terminalId: `tm${Math.random()}`, cwd } },
     saveSessions: noop, saveProjects: noop, setActiveSession: noop, rendererHeartbeat: noop,
     showMainWindow: noop, startWindowDrag: noop, toggleWindowMaximize: noop, quitApp: noop,

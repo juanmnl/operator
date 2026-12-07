@@ -242,9 +242,46 @@ export function isBetweenTurns(phase: string | null | undefined): boolean {
   return phase === 'idle' || phase === 'waiting'
 }
 
-export function canAnnounceTo(session: Pick<AgentSession, 'status' | 'phase'> | undefined): boolean {
-  if (!session || session.status === 'ended') return false
+// A DIALOG OPEN IN THE LANE (`dialogOpen`) is not between turns either, whatever the phase says: the
+// dialog takes the keys.
+export function canAnnounceTo(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'> | undefined): boolean {
+  if (!session || session.status === 'ended' || session.dialogOpen) return false
   return isBetweenTurns(session.phase)
+}
+
+/** The phases in which a lane's pty takes a typed message as a message: between turns it starts a
+ *  turn, mid-turn Claude Code queues it. Every other phase (`approval`, `asking`, and any phase
+ *  added later that is not listed here) holds Operator's writes. Fail-closed on purpose: a phase
+ *  this list does not know may be a prompt, and a Return typed into a prompt answers it.
+ *
+ *  `asking` is held (review M4): probed on 2.1.339, a paste plus Return into an AskUserQuestion
+ *  dialog was submitted as the person's answer, and into an MCP form it pressed Decline or filled
+ *  the field (dev/results/typing-hold-probes-2026-12-07.md, section 2). The coordinator still gets
+ *  the stall line, so a held message costs only the wait. */
+const TYPEABLE_PHASES: ReadonlySet<string> = new Set(['idle', 'waiting', 'running', 'compacting'])
+
+/** Must every write Operator makes to this lane wait (lib/submit-queue `blocked`)? True while it
+ *  shows a permission prompt (`approval`), a dialog (`dialogOpen`), or a phase not in
+ *  `TYPEABLE_PHASES`. An ended lane is never held: there is nothing to type into. */
+export function holdsTyping(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'>): boolean {
+  if (session.status === 'ended') return false
+  return !!session.dialogOpen || !TYPEABLE_PHASES.has(session.phase)
+}
+
+/** Why a lane holds Operator's writes, as a phrase after its name ("Code is waiting for the user to
+ *  approve a permission prompt"). For the dispatcher's note and the pane's held notice (review M3). */
+export function heldWhy(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'> | undefined): string {
+  if (!session) return 'has not reported its state yet'
+  if (session.phase === 'approval') return 'is waiting for the user to approve a permission prompt'
+  if (session.phase === 'asking') return 'is waiting on a question only the user can answer'
+  if (session.dialogOpen) return 'has a dialog open'
+  return holdsTyping(session) ? `is in a state Operator does not know (${session.phase})` : 'has just closed a prompt'
+}
+
+/** Is the lane mid-turn, for the submit queue's verdict (`busy`)? Anything not between turns,
+ *  so a phase this app does not know reads busy, never idle. */
+export function isMidTurnForDelivery(session: Pick<AgentSession, 'status' | 'phase'>): boolean {
+  return session.status !== 'ended' && !isBetweenTurns(session.phase)
 }
 
 /** The tab fields the announce pass reads. */
@@ -257,14 +294,14 @@ export interface AnnounceTab { id: string; roleId?: string; projectId?: string }
  *  for four hours while idle). */
 export function announceSkip(
   tab: AnnounceTab,
-  sessions: readonly Pick<AgentSession, 'terminalId' | 'status' | 'phase'>[],
+  sessions: readonly Pick<AgentSession, 'terminalId' | 'status' | 'phase' | 'dialogOpen'>[],
   inFlight: ReadonlySet<string>,
   hasDraft: (terminalId: string) => boolean = () => false,
 ): string | null {
   if (!COORDINATOR_ROLE_IDS.includes((tab.roleId ?? '').toLowerCase())) return 'not a coordinator'
   // BETWEEN TURNS ONLY — see `canAnnounceTo`.
   const session = sessions.find((s) => s.terminalId === tab.id)
-  if (!canAnnounceTo(session)) return session ? `phase ${session.status === 'ended' ? 'ended' : session.phase}` : 'no session'
+  if (!canAnnounceTo(session)) return session ? (session.status !== 'ended' && session.dialogOpen ? 'dialog open' : `phase ${session.status === 'ended' ? 'ended' : session.phase}`) : 'no session'
   if (inFlight.has(tab.id)) return 'in flight'
   // NOT INTO A DRAFT (review F5, 2026-10-24). The line would wait in the submit queue on the
   // person's text, holding this coordinator's in-flight entry with no sign outside its pane, and go
@@ -283,7 +320,7 @@ export function announceSkip(
  *  so one coordinator's slow `submit` (up to 30 s a line) holds only that coordinator. */
 export function coordinatorsToAnnounce<T extends AnnounceTab>(
   terminals: readonly T[],
-  sessions: readonly Pick<AgentSession, 'terminalId' | 'status' | 'phase'>[],
+  sessions: readonly Pick<AgentSession, 'terminalId' | 'status' | 'phase' | 'dialogOpen'>[],
   inFlight: ReadonlySet<string>,
   hasDraft?: (terminalId: string) => boolean,
 ): T[] {

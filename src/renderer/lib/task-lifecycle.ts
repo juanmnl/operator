@@ -126,9 +126,9 @@ export function reconcileStaleRunning(
   return changed ? next : tasks
 }
 
-/** Phases in which a lane is DOING something. The app's one motion rule uses the same pair:
- *  only running and compacting animate. */
-const BUSY = new Set(['running', 'compacting'])
+/** Phases in which a lane is DOING something. `approval` is in the turn too: a permission prompt
+ *  opens mid-turn, and `running → approval → running` must not close the task at the prompt. */
+const BUSY = new Set(['running', 'compacting', 'approval'])
 
 /** Did this lane just finish a turn?
  *

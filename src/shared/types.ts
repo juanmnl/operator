@@ -15,8 +15,13 @@ export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export type SettingsEffortLevel = Exclude<EffortLevel, 'max'>
 
 /** `asking`: the lane's latest turn has an `AskUserQuestion` call with no result yet, so it is
- *  blocked on the user answering a question. Cleared by the result, whatever the answer. */
-export type SessionPhase = 'idle' | 'running' | 'compacting' | 'waiting' | 'asking'
+ *  blocked on the user answering a question. Cleared by the result, whatever the answer.
+ *
+ *  `approval`: Claude Code reports a permission, sandbox or worker prompt open in the lane
+ *  (`waitingFor` in its session descriptor, electron/src/main/session-bus). Mid-turn, and NOTHING
+ *  may be typed into it: the prompt takes the keys, and a Return selects its highlighted option,
+ *  which is "Yes". Every typing gate treats it as busy (lib/submit-queue `blocked`). */
+export type SessionPhase = 'idle' | 'running' | 'compacting' | 'waiting' | 'asking' | 'approval'
 export type SessionStatus = 'active' | 'ended'
 
 export interface RequestOption {
@@ -139,6 +144,12 @@ export interface AgentSession {
   /** While `phase` is `asking`: the first line of the open question, capped at 160 characters.
    *  Absent when no question is open or its input had no text. */
   question?: string
+  /** While `phase` is `approval`: the name of the tool waiting to be approved, when every open
+   *  tool call has that one name. Absent when unknown. */
+  approvalTool?: string
+  /** Claude Code reports a dialog open in the lane (`waitingFor: "dialog open"`): the phase is kept,
+   *  but nothing may be typed into the lane, since the dialog takes the keys. Absent when none. */
+  dialogOpen?: boolean
   /** Cumulative token usage parsed from the transcript (absent until the first turn). */
   usage?: TokenUsage
 }
@@ -1322,6 +1333,11 @@ export interface OwedSubmission {
   /** The person's draft held it, so its dispatch record reads `held` (review S5). */
   held?: boolean
 }
+
+/** What main did with one of Operator's writes to a lane (`terminalSubmitWrite`,
+ *  electron/src/main/write-gate.ts): `written` to the pty; `held`, nothing written, because the lane
+ *  shows a prompt, question or dialog or its state could not be read; `gone`, the pty has ended. */
+export type SubmitWriteResult = 'written' | 'held' | 'gone'
 
 /** What the renderer tells main about a lane's composer and its owed messages. */
 export type LaneHoldOp =

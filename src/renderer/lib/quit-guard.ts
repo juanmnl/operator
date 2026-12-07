@@ -48,7 +48,7 @@ export interface QuitRow {
   /** Right-aligned state text. */
   state: string
   /** Drives StatusWave; motion means busy, which is exactly what these rows are. */
-  phase: 'asking' | 'running' | 'compacting' | 'waiting'
+  phase: 'asking' | 'approval' | 'running' | 'compacting' | 'waiting'
   accent?: string
 }
 
@@ -57,8 +57,9 @@ export interface QuitRow {
 export const ROW_CAP = 6
 
 /** Most consequential first, so the cap can never hide the worst one. */
-// `asking` FIRST: a lane with a question open is blocked on the person about to quit.
-const PHASE_ORDER = ['asking', 'running', 'compacting', 'waiting']
+// `asking` FIRST: a lane with a question open is blocked on the person about to quit. `approval`
+// (a permission prompt open) next, for the same reason.
+const PHASE_ORDER = ['asking', 'approval', 'running', 'compacting', 'waiting']
 
 /** Used only when the frontend cannot resolve the session behind a terminal id. */
 const PHASE_WORD: Record<string, string> = {
@@ -66,6 +67,7 @@ const PHASE_WORD: Record<string, string> = {
   compacting: 'Compacting context',
   waiting: 'Your turn',
   asking: 'Asking you',
+  approval: 'Waiting for approval',
 }
 
 /** Where a phase sorts in a guard's row list, most consequential first. Unknown phases sort last.
@@ -132,7 +134,7 @@ export function quitGuardCopy(req: QuitRequest): QuitCopy {
   const n = req.lanes.length
   const one = n === 1
   // "waiting on you" only when NOTHING is mid-turn — otherwise the working ones are the story.
-  const onlyWaiting = n > 0 && req.lanes.every((l) => l.phase === 'waiting' || l.phase === 'asking')
+  const onlyWaiting = n > 0 && req.lanes.every((l) => l.phase === 'waiting' || l.phase === 'asking' || l.phase === 'approval')
   const more = Math.max(0, n - ROW_CAP)
   return {
     title: onlyWaiting

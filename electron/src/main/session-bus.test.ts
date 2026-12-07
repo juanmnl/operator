@@ -1,11 +1,11 @@
-import { describe, it, expect, afterAll } from 'vitest'
+import { describe, it, expect, afterAll, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-bus-'))
 process.env.HOME = SANDBOX
-const { parseBusSession, readBusSessions, addressOf, preferSession, pidAlive } = await import('./session-bus')
+const { parseBusSession, readBusSessions, addressOf, preferSession, pidAlive, waitingState, DESCRIPTOR_START_SLACK_MS } = await import('./session-bus')
 afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
 
 const DIR = join(SANDBOX, '.claude', 'sessions')
@@ -178,5 +178,88 @@ describe('pidAlive', () => {
     expect(pidAlive(process.pid)).toBe(true)
     expect(pidAlive(0)).toBe(false)
     expect(pidAlive(-1)).toBe(false)
+  })
+})
+
+describe('waitingFor — what a waiting session waits on', () => {
+  it('parses `waitingFor` next to `status`', () => {
+    const s = parseBusSession(descriptor({ status: 'waiting', waitingFor: 'permission prompt' }))!
+    expect(s.status).toBe('waiting')
+    expect(s.waitingFor).toBe('permission prompt')
+  })
+
+  it('leaves it undefined when the descriptor has none, or a non-string', () => {
+    expect(parseBusSession(descriptor({ status: 'busy' }))!.waitingFor).toBeUndefined()
+    expect(parseBusSession(descriptor({ status: 'waiting', waitingFor: 3 }))!.waitingFor).toBeUndefined()
+  })
+
+  it('is read through `readBusSessions` too', async () => {
+    writeFileSync(join(DIR, 'w1.json'), descriptor({ sessionId: 'w1-session', status: 'waiting', waitingFor: 'dialog open' }))
+    const got = (await readBusSessions()).get('w1-session')
+    expect(got?.waitingFor).toBe('dialog open')
+    rmSync(join(DIR, 'w1.json'))
+  })
+})
+
+describe('waitingState — the descriptor as the tailer applies it', () => {
+  const bus = (o: Record<string, unknown>) => parseBusSession(descriptor(o))!
+  const STARTED = 1_788_636_700_300
+
+  it('maps the three approval values to `approval`', () => {
+    for (const w of ['permission prompt', 'sandbox request', 'worker request']) {
+      expect(waitingState(bus({ status: 'waiting', waitingFor: w }))).toEqual({ phase: 'approval' })
+    }
+  })
+
+  it('maps `input needed` to `asking`', () => {
+    expect(waitingState(bus({ status: 'waiting', waitingFor: 'input needed' }))).toEqual({ phase: 'asking' })
+  })
+
+  it('maps `dialog open` to a mark, with no phase', () => {
+    expect(waitingState(bus({ status: 'waiting', waitingFor: 'dialog open' }))).toEqual({ dialogOpen: true })
+  })
+
+  it('returns null for no descriptor', () => {
+    expect(waitingState(undefined)).toBeNull()
+  })
+
+  it('reads `waiting` with no `waitingFor`, or a value it does not know, as a dialog: held (review M2)', () => {
+    expect(waitingState(bus({ status: 'waiting' }))).toEqual({ dialogOpen: true })
+    expect(waitingState(bus({ status: 'waiting', waitingFor: 'something new' }))).toEqual({ dialogOpen: true })
+    expect(waitingState(bus({ status: 'waiting', waitingFor: 'permission_prompt' }))).toEqual({ dialogOpen: true })
+  })
+
+  it('ignores `waitingFor` next to any status but `waiting`: it is left over', () => {
+    for (const status of ['busy', 'idle', 'shell', 'unknown']) {
+      expect(waitingState(bus({ status, waitingFor: 'permission prompt' }))).toBeNull()
+    }
+  })
+
+  it('ignores a descriptor whose process started well before the lane’s pty: an earlier process', () => {
+    const b = bus({ status: 'waiting', waitingFor: 'permission prompt', startedAt: STARTED })
+    expect(waitingState(b, STARTED + DESCRIPTOR_START_SLACK_MS + 1)).toBeNull()
+    expect(waitingState(b, STARTED + 1_000)).toEqual({ phase: 'approval' })
+    expect(waitingState(b, STARTED - 5_000)).toEqual({ phase: 'approval' })
+  })
+})
+
+describe('readBusSessions — two live descriptors for one session (review L4)', () => {
+  it('logs the pair once, however often it is read', async () => {
+    const home = join(SANDBOX, 'dup')
+    const dir = join(home, '.claude', 'sessions')
+    mkdirSync(dir, { recursive: true })
+    // Two processes that are alive: this one and its parent.
+    writeFileSync(join(dir, 'a.json'), descriptor({ sessionId: 'uuid-dup', pid: process.pid, startedAt: 1 }))
+    writeFileSync(join(dir, 'b.json'), descriptor({ sessionId: 'uuid-dup', pid: process.ppid, startedAt: 2 }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const prev = process.env.HOME
+    process.env.HOME = home
+    try {
+      for (let i = 0; i < 5; i++) expect((await readBusSessions()).get('uuid-dup')?.pid).toBe(process.ppid)
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('two descriptors for session uuid-dup'))).toHaveLength(1)
+    } finally {
+      process.env.HOME = prev
+      warn.mockRestore()
+    }
   })
 })

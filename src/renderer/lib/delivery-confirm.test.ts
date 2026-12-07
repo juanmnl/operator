@@ -124,3 +124,36 @@ describe('promptsSince', () => {
     expect(promptsSince(undefined, 0)).toEqual([])
   })
 })
+
+describe('a long paste recorded in a <pasted_content> wrapper (2026-12-07 probes)', () => {
+  // The shapes the probe recorded on 2.1.339: the multi-line one, and the single line that came back
+  // with a newline on each side of the text.
+  const long = Array.from({ length: 40 }, (_, i) => `Line ${i} of a long dispatch with enough text to pass 2,900 characters in total.`).join('\n')
+  const line = 'x'.repeat(900)
+
+  it('strips the opening and closing tags', () => {
+    expect(normalizeTurn('<pasted_content id="f3d0">hello world</pasted_content id="f3d0">')).toBe('hello world')
+  })
+
+  it('confirms a multi-line paste recorded wrapped', () => {
+    const turn = `<pasted_content id="f3d0">${long}</pasted_content id="f3d0">`
+    expect(matchSubmission(long, [turn])).toBe('delivered')
+  })
+
+  it('confirms a single long line recorded with a newline on each side', () => {
+    const turn = `<pasted_content id="a91c">\n${line}\n</pasted_content id="a91c">`
+    expect(matchSubmission(line, [turn])).toBe('delivered')
+  })
+
+  it('confirms one the tailer truncated, which keeps only the opening tag', () => {
+    const longer = `${long}\n${long}`
+    expect(longer.length).toBeGreaterThan(TURN_TEXT_CAP)
+    const turn = `<pasted_content id="f3d0">${longer}`.slice(0, TURN_TEXT_CAP - 1) + '…'
+    expect(matchSubmission(longer, [turn])).toBe('delivered')
+  })
+
+  it('still reads a wrapped front half as a split', () => {
+    const turn = `<pasted_content id="f3d0">${long.slice(0, 200)}</pasted_content id="f3d0">`
+    expect(matchSubmission(long, [turn])).toBe('split')
+  })
+})

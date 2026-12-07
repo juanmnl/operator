@@ -46,6 +46,7 @@ const launchTracker = createLaunchTracker()
 import { snapshotPs, sweepTagged, descendantsOf, reapTree, isPidAlive } from './reap'
 import { devServerInventory, ageSnapshot } from './dev-servers'
 import { readBusSessions } from './session-bus'
+import { createSubmitWriter } from './write-gate'
 import { readProjectConfig, laneProjectsDir, type ProjectLayers } from './project-config'
 import type { LastRunRecorder } from './last-run'
 import { laneInstructions } from './lane-instructions'
@@ -116,8 +117,17 @@ export function registerIpc(d: Deps): void {
   // Drafts and owed messages per lane, for the next renderer (lane-holds.ts). Lives as long as
   // main does, which is as long as the ptys do.
   const laneHolds = new LaneHolds()
+  // Operator's own writes into a lane, checked against the lane's session descriptor at the moment
+  // of writing (write-gate.ts). The person's keys take `terminalWrite` below, unchecked.
+  const submitWrite = createSubmitWriter({
+    isAlive: (id) => d.terminals.isAlive(id),
+    write: (id, data) => d.terminals.write(id, data),
+    gateLane: (id) => d.transcript.gateLane(id),
+    noteGateRead: (id, bus) => d.transcript.noteGateRead(id, bus),
+  })
   const invoke: InvokeHandlers = {
     laneHoldsTake: async () => laneHolds.take(),
+    terminalSubmitWrite: async (id, data) => submitWrite(String(id), String(data)),
     // --- terminals ---------------------------------------------------------------------
     // The folder picker, the session uuid and `buildArgs` all run HERE. The renderer-only
     // inputs — the tui pref (localStorage) and the terminal's resolved theme colours (CSS

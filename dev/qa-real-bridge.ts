@@ -115,6 +115,7 @@ export function installRealBridge() {
     pickFolder: async () => PROJECT_PATH,
 
     terminalWrite: (id: string, data: string) => { calls.push({ fn: 'terminalWrite', id, data, at: Date.now() }) },
+    terminalSubmitWrite: async (id: string, data: string) => { calls.push({ fn: 'terminalWrite', id, data, at: Date.now(), gated: true }); return 'written' as const },
     terminalSpawn: async (cwd: string, opts?: unknown) => {
       calls.push({ fn: 'terminalSpawn', cwd, opts })
       return { terminalId: `tm${Math.random()}`, cwd }

@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react'
+import type { AgentSession } from '../../../shared/types'
 import { submitQueue } from '../../lib/submit-queue'
 import { draftUnknown, onDraftChange } from '../../lib/lane-keystrokes'
+import { heldWhy } from '../../lib/comms'
 
 // One subscription for both stores: a hold change, or a draft change (an unknown draft becomes a
 // known one at the first key typed into it, with the hold unchanged).
@@ -22,12 +24,19 @@ const subscribe = (fn: () => void) => {
  *
  *  After a reload the draft is UNKNOWN (lib/lane-keystrokes `restoreDrafts`): main kept the flag,
  *  but the person may have sent or cleared the text since. The line says so; Enter, Ctrl+C, a
- *  double Esc or Deliver now settles it. */
-export function DraftHoldNotice({ terminalId }: { terminalId: string }) {
+ *  double Esc or Deliver now settles it.
+ *
+ *  HELD ON A PROMPT (review M3). The same line says when messages wait because the lane shows a
+ *  permission prompt, a question or a dialog, or its state is not known yet. No button: nothing may
+ *  force a message into a prompt. The way out of a prompt that never closes (a stuck descriptor) is
+ *  the lane menu's Restart. */
+export function DraftHoldNotice({ terminalId, session }: { terminalId: string; session?: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'> }) {
   const held = useSyncExternalStore(subscribe, () => submitQueue.heldForDraft(terminalId))
+  const onPrompt = useSyncExternalStore(subscribe, () => submitQueue.heldForDialog(terminalId))
   const unknown = useSyncExternalStore(subscribe, () => draftUnknown(terminalId))
-  if (!held) return null
-  const count = held === 1 ? '1 message waits' : `${held} messages wait`
+  if (!held && !onPrompt) return null
+  const n = held || onPrompt
+  const count = n === 1 ? '1 message waits' : `${n} messages wait`
   return (
     <div
       style={{
@@ -51,11 +60,13 @@ export function DraftHoldNotice({ terminalId }: { terminalId: string }) {
         }}
       >
         <span>
-          {unknown
-            ? `${count}: after the reload, Operator can’t tell if you left text here`
-            : `${count} until you send or clear what you typed`}
+          {!held
+            ? `${count}: this lane ${heldWhy(session)}. They\u00a0are typed in once it closes. If\u00a0no prompt shows here, restart the lane from its ⋯\u00a0menu.`
+            : unknown
+              ? `${count}: after the reload, Operator can’t tell if you left text here`
+              : `${count} until you send or clear what you typed`}
         </span>
-        <button
+        {!!held && <button
           onClick={() => submitQueue.deliverNow(terminalId)}
           title="Deliver now: the next message is added to what you typed and sent with it"
           style={{
@@ -65,7 +76,7 @@ export function DraftHoldNotice({ terminalId }: { terminalId: string }) {
           }}
         >
           Deliver now
-        </button>
+        </button>}
       </div>
     </div>
   )

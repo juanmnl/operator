@@ -27,8 +27,12 @@ export interface BusSession {
   sessionId: string
   /** `/tmp/cc-socks/<pid>.sock`, taken from the descriptor rather than assembled. */
   socketPath: string
-  /** Live: `idle` / `busy` / `shell`, updated in real time by the session itself. */
+  /** Live: `idle` / `busy` / `waiting` / `shell`, updated in real time by the session itself. */
   status: string
+  /** What a `waiting` session waits for: `permission prompt`, `input needed`, `sandbox request`,
+   *  `worker request` or `dialog open` (documented for `claude agents --json`, the same field the
+   *  descriptor carries; probed on 2.1.337). Absent when the descriptor has none. */
+  waitingFor?: string
   /** The name the Claude phone app and `ListAgents` show. */
   name?: string
   cwd?: string
@@ -57,6 +61,7 @@ export function parseBusSession(raw: string): BusSession | null {
     sessionId,
     socketPath,
     status: typeof d.status === 'string' ? d.status : 'unknown',
+    waitingFor: typeof d.waitingFor === 'string' ? d.waitingFor : undefined,
     startedAt: typeof d.startedAt === 'number' ? d.startedAt : undefined,
     name: typeof d.name === 'string' ? d.name : undefined,
     cwd: typeof d.cwd === 'string' ? d.cwd : undefined,
@@ -96,6 +101,9 @@ export function preferSession(a: BusSession, b: BusSession): BusSession {
   return b.pid > a.pid ? b : a
 }
 
+/** Duplicate descriptor pairs already logged by `readBusSessions`, as `sessionId:pidA:pidB`. */
+const duplicatesLogged = new Set<string>()
+
 /** Every live session, by `sessionId`.
  *
  *  The directory is world-readable and holds one file per session; the owner-only `.key` siblings
@@ -122,8 +130,13 @@ export async function readBusSessions(): Promise<Map<string, BusSession>> {
       if (prior) {
         const winner = preferSession(prior, s)
         // Logged rather than silent: two descriptors for one session means a process died in a
-        // way that left its file, and that is worth being able to see afterwards.
-        console.warn(`[bus] two descriptors for session ${s.sessionId} (pid ${prior.pid} and ${s.pid}); using ${winner.pid}`)
+        // way that left its file, and that is worth being able to see afterwards. Once per pair:
+        // the tailer reads this every second (review L4).
+        const pair = `${s.sessionId}:${Math.min(prior.pid, s.pid)}:${Math.max(prior.pid, s.pid)}`
+        if (!duplicatesLogged.has(pair)) {
+          duplicatesLogged.add(pair)
+          console.warn(`[bus] two descriptors for session ${s.sessionId} (pid ${prior.pid} and ${s.pid}); using ${winner.pid}`)
+        }
         out.set(s.sessionId, winner)
         return
       }
@@ -143,4 +156,43 @@ export function addressOf(sessions: Map<string, BusSession>, claudeSessionId: st
   if (!claudeSessionId) return null
   const hit = sessions.get(claudeSessionId)
   return hit ? `uds:${hit.socketPath}` : null
+}
+
+/** What a lane's descriptor says it is waiting on, as the tailer applies it. `phase`, when set,
+ *  replaces the derived phase; `dialogOpen` keeps the phase and marks the lane not safe to type into.
+ *  Research check: `dev/results/approval-hook-and-limit-check-2026-12-07.md` ("Check 1"). */
+export interface WaitingState { phase?: 'approval' | 'asking'; dialogOpen?: true }
+
+/** How much earlier than the pty a descriptor's process may have started and still be the lane's.
+ *  The CLI starts after Operator spawns its pty, so this only absorbs clock rounding. */
+export const DESCRIPTOR_START_SLACK_MS = 60_000
+
+/** The `waitingFor` values `waitingState` knows. */
+export const KNOWN_WAITING_FOR: ReadonlySet<string> = new Set(['permission prompt', 'sandbox request', 'worker request', 'input needed', 'dialog open'])
+
+/** Map a lane's descriptor to a `WaitingState`, or null for "today's behaviour".
+ *
+ *  `waitingFor` counts only while `status` is `waiting`: a value left next to any other status is
+ *  out of date. A descriptor whose process started well before this lane's pty belongs to an
+ *  earlier process on the same session (a resume whose own descriptor is not written yet), so it is
+ *  not this lane's. `readBusSessions` has already dropped descriptors whose process is gone.
+ *
+ *  FAIL CLOSED ON `waiting` (review M2). A `waiting` with no `waitingFor`, or with a value this
+ *  module does not know (a CLI update renaming `permission prompt`, say), is still something that
+ *  takes the keys: it reads as a dialog, which holds Operator's writes and clears when the status
+ *  leaves `waiting`. */
+export function waitingState(bus: BusSession | undefined, spawnedAtMs?: number): WaitingState | null {
+  if (!bus || bus.status !== 'waiting') return null
+  if (spawnedAtMs !== undefined && bus.startedAt !== undefined && bus.startedAt < spawnedAtMs - DESCRIPTOR_START_SLACK_MS) return null
+  switch (bus.waitingFor) {
+    case 'permission prompt':
+    case 'sandbox request':
+    case 'worker request':
+      return { phase: 'approval' }
+    case 'input needed':
+      return { phase: 'asking' }
+    case 'dialog open':
+    default:
+      return { dialogOpen: true }
+  }
 }

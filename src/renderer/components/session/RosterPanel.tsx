@@ -920,7 +920,7 @@ function RoleCard({ role, coordinator, live, suspended, phase, runningTask, queu
               <span style={{ width: 5, height: 5, borderRadius: '50%', background: accent }} />
               {/* The phase, not a generic "live" — running/compacting/waiting is the
                   actual answer to "who's doing what right now". */}
-              {phase && phase !== 'idle' ? phase : 'live'}
+              {phase === 'approval' ? 'waiting for approval' : phase && phase !== 'idle' ? phase : 'live'}
             </span>
           )}
           {queued > 0 && <QueuedChip roleId={role.id} queued={queued} open={queueOpen} onToggle={onToggleQueue} />}

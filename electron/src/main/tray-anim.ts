@@ -5,7 +5,7 @@
 // rasterized here to a macOS TEMPLATE image (black + alpha; the system tints it) and cycled from
 // the aggregate lane signal:
 //
-//   asking    (any live lane "asking")   → unison flash, rest gap    ("a question is open")
+//   asking    (any live lane "asking" or "approval") → unison flash, rest gap ("blocked on you")
 //   busy      (else any live "running")  → lively desynced twinkle   ("working")
 //   your-turn (else any live "waiting")  → slow unison pulse         ("your turn")
 //   idle      (neither)                  → the static mark, no timer
@@ -22,11 +22,12 @@ export type TrayPhase = 'idle' | 'busy' | 'your-turn' | 'asking'
  *  twinkle means "Operator is doing something", and one running lane makes that true. */
 export function aggregateState(lanes: Array<{ phase: string }>): TrayPhase {
   // EXCEPT A QUESTION, which outranks working. One lane asking is blocked until the user answers,
-  // and while any other lane is busy the twinkle would hide that completely.
+  // and while any other lane is busy the twinkle would hide that completely. A permission prompt
+  // (`approval`) blocks the same way and flashes the same way.
   let waiting = false
   let busy = false
   for (const l of lanes) {
-    if (l.phase === 'asking') return 'asking'
+    if (l.phase === 'asking' || l.phase === 'approval') return 'asking'
     if (l.phase === 'running') busy = true
     if (l.phase === 'waiting') waiting = true
   }

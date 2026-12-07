@@ -107,7 +107,7 @@ describe('held on a draft, on the record (review F1/F5, 2026-10-24)', () => {
     ({ id, at: '2026-10-24T10:00:00Z', fromRoleId: 'operator', toRoleId, task, outcome })
 
   it('reads as held, not delivered', () => {
-    expect(chipForOutcome('held')).toEqual({ label: 'held · waiting on unsent text in the lane', tone: 'warn' })
+    expect(chipForOutcome('held')).toEqual({ label: 'held · not typed into the lane yet', tone: 'warn' })
   })
 
   it('flips the newest matching record to the lane, and back once written', () => {

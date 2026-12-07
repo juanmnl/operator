@@ -23,7 +23,8 @@ export interface ProjectActivity {
 // orb alone can no longer say it — the label has to.
 // `asking` outranks everything: the project orb is the only place a collapsed switcher can show that a
 // lane is blocked on a question, and a busy sibling must not hide it.
-const RANK: Record<string, number> = { asking: 5, running: 4, compacting: 3, waiting: 2, error: 1 }
+// `approval` ranks with it: a permission prompt blocks the lane on the user the same way.
+const RANK: Record<string, number> = { asking: 5, approval: 5, running: 4, compacting: 3, waiting: 2, error: 1 }
 
 export function projectActivity(
   sessions: Array<{ status: string; phase: string; suspended?: boolean }>,
@@ -35,7 +36,7 @@ export function projectActivity(
   let waiting = 0
   for (const s of open) {
     const w = sessionWaveStatus(s)
-    if (w === 'waiting' || w === 'asking') waiting++
+    if (w === 'waiting' || w === 'asking' || w === 'approval') waiting++
     if ((RANK[w] ?? 0) > (RANK[status] ?? 0)) status = w
   }
   return { live: open.length, suspended, waiting, lanes, status }

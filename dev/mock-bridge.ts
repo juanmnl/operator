@@ -736,6 +736,12 @@ export function installMockBridge() {
     // `at` timestamps let a driver measure the SUBMIT TIMELINE (paste → watchdog CR),
     // which is what the long-message split in dev/briefs/ is diagnosed from.
     terminalWrite: (id: string, data: string) => { calls.push({ fn: 'terminalWrite', id, data, at: Date.now() }) },
+    // Operator's own writes. Recorded under the same name, with `gated`, so the drivers that read the
+    // submit timeline keep working; the mock has no prompts, so every write goes through.
+    terminalSubmitWrite: async (id: string, data: string) => {
+      calls.push({ fn: 'terminalWrite', id, data, at: Date.now(), gated: true })
+      return 'written' as const
+    },
     // Spawns return a real-ish tab so launch flows (auto-launch dispatch, project
     // resume) actually add a session row the driver can assert on.
     terminalSpawn: async (cwd: string, opts?: unknown) => {

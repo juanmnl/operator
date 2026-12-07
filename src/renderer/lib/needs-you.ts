@@ -4,21 +4,17 @@ import { COORDINATOR_ROLE_IDS } from './dispatch'
 // WHICH LANES NEED THE USER, and when to say so outside the window. Pure: the macOS notification,
 // the Dock badge and the ⌘J jump read these functions, and DashboardView only applies them.
 //
-// Two kinds today, in the order the jump visits them:
+// Three kinds, in the order the jump visits them:
 //   asking       any lane with an open AskUserQuestion. Nothing moves until the user answers.
+//   approval     any lane with a permission prompt open (Claude Code's descriptor says so; see
+//                electron/src/main/session-bus `waitingState`). Nothing moves until it is decided.
 //   coordinator  a coordinator lane between turns. Workers finishing a turn are not here: their
 //                result goes to the coordinator, so the user is not what they wait on.
-//
-// EXTENSION POINT: PERMISSION PROMPTS. A lane stopped at a permission prompt reads `running` today
-// (the transcript writes nothing until the prompt is decided; transcript-asking.test.ts). When a
-// phase for it exists, add `'approval'` to `NeedsYouKind`, return it from `needsYouKind`, and put
-// it between `asking` and `coordinator` in `NEEDS_YOU_ORDER`. It should notify at once, like
-// `asking` (`dueAt`). The coordinator's stall line has its own hook (lib/lane-alerts).
 
-export type NeedsYouKind = 'asking' | 'coordinator'
+export type NeedsYouKind = 'asking' | 'approval' | 'coordinator'
 
 /** The jump's order. */
-export const NEEDS_YOU_ORDER: readonly NeedsYouKind[] = ['asking', 'coordinator']
+export const NEEDS_YOU_ORDER: readonly NeedsYouKind[] = ['asking', 'approval', 'coordinator']
 
 /** How long a coordinator must stay between turns before it is announced. A turn that ends and
  *  starts again at once (a queued prompt, an announce line from Operator) is not a stall. */
@@ -37,6 +33,8 @@ export interface NeedsYouLane {
   status: AgentSession['status']
   phase: string
   question?: string
+  /** While `phase` is `approval`: the tool waiting, when known. */
+  approvalTool?: string
 }
 
 /** The tab fields `needsYouLanes` reads. */
@@ -66,6 +64,7 @@ export function needsYouLanes(
       status: tab.ended ? 'ended' : s.status,
       phase: s.phase,
       question: s.question,
+      approvalTool: s.approvalTool,
     })
   }
   return out
@@ -78,6 +77,7 @@ export const isCoordinatorRole = (roleId: string | undefined): boolean =>
 export function needsYouKind(lane: Pick<NeedsYouLane, 'status' | 'phase' | 'roleId'>): NeedsYouKind | null {
   if (lane.status === 'ended') return null
   if (lane.phase === 'asking') return 'asking'
+  if (lane.phase === 'approval') return 'approval'
   if (lane.phase === 'waiting' && isCoordinatorRole(lane.roleId)) return 'coordinator'
   return null
 }
@@ -136,23 +136,34 @@ const BUSY = new Set(['running', 'compacting'])
 
 /** Is this a stall the user has not seen begin? Only a transition counts: a lane already asking or
  *  waiting the first time Operator sees it (a launch, a reload) is not news. A coordinator counts
- *  only when a turn ends; a question answered with Esc that drops it straight to waiting was the
- *  user's own doing. */
+ *  only when a turn ends; a question answered with Esc, or a prompt denied, that drops it straight
+ *  to waiting was the user's own doing. */
 function fresh(kind: NeedsYouKind, prev: string | undefined): boolean {
   if (prev === undefined) return false
-  return kind === 'asking' ? prev !== 'asking' : BUSY.has(prev)
+  return kind === 'coordinator' ? BUSY.has(prev) : prev !== kind
 }
 
-/** When a stall is announced: a question at once, a coordinator after it has settled. */
+/** When a stall is announced: a question or a prompt at once, a coordinator after it has settled. */
 export const dueAt = (s: Pick<Stall, 'kind' | 'since'>): number =>
   s.kind === 'coordinator' ? s.since + COORDINATOR_SETTLE_MS : s.since
+
+/** What a permission prompt asks the person to approve, as the coordinator line and the
+ *  notification name it. ExitPlanMode's prompt is the lane's plan, and "approve ExitPlanMode" says
+ *  nothing to a person (dev/results/typing-hold-probes-2026-12-07.md, section 4). Undefined when the
+ *  tool is not known. */
+export function approvalObject(tool: string | undefined): string | undefined {
+  if (!tool) return undefined
+  return tool === 'ExitPlanMode' ? 'its plan' : tool
+}
 
 /** What a notification says: project and lane in the title, and only the question's first line in
  *  the body. No file contents, no transcript text. */
 export function noticeFor(lane: NeedsYouLane, kind: NeedsYouKind): Notice {
   const title = `${lane.projectName} · ${lane.laneName}`
   const q = (lane.question ?? '').split('\n')[0].trim()
-  const body = kind === 'asking' ? (q ? clip(q, 160) : 'Has a question for you') : 'Finished its turn and is waiting on you'
+  const body = kind === 'asking' ? (q ? clip(q, 160) : 'Has a question for you')
+    : kind === 'approval' ? (lane.approvalTool ? clip(`Waiting for you to approve ${approvalObject(lane.approvalTool)}`, 160) : 'Waiting for your approval')
+    : 'Finished its turn and is waiting on you'
   return { terminalId: lane.terminalId, laneKey: lane.laneKey, title: clip(title, 120), body }
 }
 

@@ -41,6 +41,7 @@ const STATE_WORD: Record<string, string> = {
   running: 'working',
   compacting: 'compacting',
   asking: 'asking you',
+  approval: 'waiting for approval',
   waiting: 'waiting on you',
   idle: 'idle',
 }

@@ -5,7 +5,7 @@
 // width. Colour moved into it, since the right-click used to open the colour picker directly.
 // DashboardView builds the input and maps each `action` to its handler.
 
-export type LaneAction = 'close' | 'restart' | 'suspend' | 'colour' | 'instructions'
+export type LaneAction = 'close' | 'restart' | 'restartHeld' | 'suspend' | 'colour' | 'instructions'
 
 export interface LaneActionItem {
   id: string
@@ -28,6 +28,9 @@ export interface LaneActionsInput {
   restart?: { version: string; canRestart: boolean }
   /** The suspend rules allow it now (DashboardView `canSuspendByHand`). */
   canSuspend: boolean
+  /** It shows a prompt, question or dialog that holds Operator's messages (review M3). Restart is
+   *  then offered whatever the version, for a prompt that never closes; it arms first. */
+  restartHeld?: boolean
 }
 
 /** The items, in the audit's order: Close, Restart, Suspend, then Colour and Instructions under a
@@ -48,6 +51,9 @@ export function laneActionItems(l: LaneActionsInput): LaneActionItem[] {
   }]
   if (l.restart) {
     items.push({ id: 'lane-restart', action: 'restart', label: `Restart on Claude Code ${l.restart.version}`, disabled: !l.restart.canRestart })
+  }
+  if (l.restartHeld && !l.restart?.canRestart) {
+    items.push({ id: 'lane-restart-held', action: 'restartHeld', label: 'Restart — resume this conversation', confirm: true })
   }
   if (l.canSuspend) items.push({ id: 'lane-suspend', action: 'suspend', label: 'Suspend — keep the conversation' })
   items.push({ id: 'lane-colour', action: 'colour', label: 'Lane colour…', separator: true })

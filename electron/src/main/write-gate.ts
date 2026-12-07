@@ -1,0 +1,157 @@
+// THE LAST CHECK BEFORE OPERATOR'S OWN BYTES REACH A LANE (review M1, 2026-12-07).
+//
+// The renderer holds every write while a lane shows a permission prompt, a question or a dialog
+// (src/renderer/lib/submit-queue `blocked`), but it learns of a prompt from the tailer, up to a tick
+// and an IPC hop late. A paste plus Return written in that window answers the prompt, and its
+// highlighted option is "Yes". This check runs where the byte goes out: Operator's writes arrive on
+// their own IPC method (`terminalSubmitWrite`), and main reads the lane's session descriptor
+// synchronously right before writing. The person's own keys keep plain `terminalWrite`.
+//
+// THE RULE: no byte Operator writes may reach a lane's pty while a prompt, question or dialog is
+// open, and when Operator cannot tell, it holds. A refused write is not lost: the renderer keeps it
+// queued and asks again.
+
+import { readFileSync, readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import type { SubmitWriteResult } from '../../../src/shared/types'
+import { parseBusSession, pidAlive, preferSession, DESCRIPTOR_START_SLACK_MS, type BusSession } from './session-bus'
+
+/** What main knows about a lane when one of Operator's writes arrives (Transcript `gateLane`). */
+export interface GateLane {
+  /** The session ids its descriptor may carry, preferred first: the one the tailer follows
+   *  (`continuedIn`), then the one it was launched with. */
+  sessionIds: string[]
+  /** When its pty was spawned: a descriptor from a process that started well before it is an
+   *  earlier process on the same session, not this lane. */
+  spawnedAtMs: number
+  /** The pid of the descriptor matched last, so the common case reads one file. */
+  pidHint?: number
+  /** A descriptor has matched this lane before. A lane that had one and has none now cannot be
+   *  read, so it is held; a lane that never had one (an older CLI, a missing sessions folder) is
+   *  not, and the tailer logs it (session-bus M2). */
+  descriptorSeen: boolean
+  /** When the tailer or this gate last read the descriptor as `waiting`, ms since the epoch. */
+  lastWaitingAt?: number
+}
+
+/** Why a write was refused, for the log and the tests. */
+export type GateRefusal = 'waiting' | 'settling' | 'unknown-status' | 'no-descriptor' | 'read-failed'
+
+export type GateVerdict =
+  | { ok: true; bus?: BusSession }
+  | { ok: false; reason: GateRefusal; bus?: BusSession }
+
+/** The statuses a descriptor may carry that leave the composer free. `shell` is what a lane running
+ *  a `!` command reports (seen on live coordinators, 2026-12-07); `waiting` is the only one that
+ *  means a prompt, question or dialog. A status not listed here is held: it may be a new kind of
+ *  wait. */
+export const TYPEABLE_STATUSES: ReadonlySet<string> = new Set(['idle', 'busy', 'shell'])
+
+/** How long after the lane last read `waiting` a write is still refused (review H2). Claude Code's
+ *  descriptor reads `busy` for about 80 ms between two permission prompts of one turn, so a single
+ *  "not waiting" read can fall between them. The renderer's queue waits as long before it writes
+ *  (src/renderer/lib/submit-queue `DIALOG_SETTLE_MS`); this covers a prompt the renderer never saw. */
+export const WAITING_SETTLE_MS = 1500
+
+const sessionsDir = () => join(homedir(), '.claude', 'sessions')
+
+/** The lane's descriptor, read now and synchronously: the hinted pid's file first, then the whole
+ *  folder. `error` when the folder could not be read for a reason other than its absence. */
+export function readLaneDescriptorSync(
+  lane: Pick<GateLane, 'sessionIds' | 'pidHint' | 'spawnedAtMs'>,
+  dir: string = sessionsDir(),
+  alive: (pid: number) => boolean = pidAlive,
+): { bus?: BusSession; error?: true } {
+  const ids = lane.sessionIds.filter(Boolean)
+  // A descriptor from a process that started well before this lane's pty is an earlier process on
+  // the same session id (session-bus `waitingState`).
+  const ours = (s: BusSession | null): s is BusSession => !!s
+    && ids.includes(s.sessionId)
+    && alive(s.pid)
+    && !(s.startedAt !== undefined && s.startedAt < lane.spawnedAtMs - DESCRIPTOR_START_SLACK_MS)
+  const read = (f: string): BusSession | null => {
+    try { return parseBusSession(readFileSync(join(dir, f), 'utf8')) } catch { return null }
+  }
+  if (lane.pidHint) {
+    const s = read(`${lane.pidHint}.json`)
+    // The first id is the one the tailer follows now; a hit on it is final.
+    if (ours(s) && s.sessionId === ids[0]) return { bus: s }
+  }
+  let files: string[]
+  try { files = readdirSync(dir) } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? {} : { error: true }
+  }
+  let best: BusSession | undefined
+  for (const f of files) {
+    if (!f.endsWith('.json')) continue
+    const s = read(f)
+    if (!ours(s)) continue
+    if (!best) { best = s; continue }
+    // The id the tailer follows wins over the launch id; within one id, the newest process.
+    const rank = (x: BusSession) => ids.indexOf(x.sessionId)
+    if (rank(s) !== rank(best)) best = rank(s) < rank(best) ? s : best
+    else best = preferSession(best, s)
+  }
+  return best ? { bus: best } : {}
+}
+
+/** May one of Operator's writes go into this lane now? `lane` is null for a terminal the tailer does
+ *  not track (a plain shell): there is no descriptor to read, and no prompt of Claude Code's in it. */
+export function gateVerdict(
+  lane: GateLane | null,
+  read: { bus?: BusSession; error?: true },
+  nowMs: number = Date.now(),
+): GateVerdict {
+  if (!lane) return { ok: true }
+  if (read.error) return { ok: false, reason: 'read-failed' }
+  const bus = read.bus
+  if (!bus) return lane.descriptorSeen ? { ok: false, reason: 'no-descriptor' } : { ok: true }
+  if (bus.status === 'waiting') return { ok: false, reason: 'waiting', bus }
+  if (!TYPEABLE_STATUSES.has(bus.status)) return { ok: false, reason: 'unknown-status', bus }
+  if (lane.lastWaitingAt !== undefined && nowMs - lane.lastWaitingAt < WAITING_SETTLE_MS) return { ok: false, reason: 'settling', bus }
+  return { ok: true, bus }
+}
+
+
+export interface SubmitWriterDeps {
+  isAlive(id: string): boolean
+  write(id: string, data: string): void
+  gateLane(id: string): GateLane | null
+  noteGateRead(id: string, bus: BusSession | undefined): void
+  /** Injected for tests; the real one reads `~/.claude/sessions`. */
+  read?: (lane: GateLane) => { bus?: BusSession; error?: true }
+  log?: (line: string) => void
+  now?: () => number
+}
+
+/** Operator's write path into a lane: `written` once the bytes went to the pty, `held` when the gate
+ *  refused them (nothing was written; the renderer keeps the message and asks again), `gone` when the
+ *  pty has ended (nothing to write into; the renderer's verdict reports the message).
+ *
+ *  A refusal is logged once per lane and reason, then again only after a write went through, so a
+ *  message held for an hour on a prompt is one line, not one every quarter second. */
+export function createSubmitWriter(d: SubmitWriterDeps): (id: string, data: string) => SubmitWriteResult {
+  const read = d.read ?? ((lane: GateLane) => readLaneDescriptorSync(lane))
+  const log = d.log ?? ((line: string) => console.warn(line))
+  const logged = new Map<string, GateRefusal>()
+  return (id, data) => {
+    if (!d.isAlive(id)) return 'gone'
+    const lane = d.gateLane(id)
+    const r = lane ? read(lane) : {}
+    const nowMs = (d.now ?? Date.now)()
+    // Noted before the verdict: a `waiting` read now starts the settle period for the next write.
+    if (r.bus) d.noteGateRead(id, r.bus)
+    const v = gateVerdict(lane, r, nowMs)
+    if (!v.ok) {
+      if (logged.get(id) !== v.reason) {
+        logged.set(id, v.reason)
+        log(`[write-gate] held a write to ${id}: ${v.reason}${v.bus ? ` (status ${v.bus.status}${v.bus.waitingFor ? `, ${v.bus.waitingFor}` : ''})` : ''}`)
+      }
+      return 'held'
+    }
+    logged.delete(id)
+    d.write(id, data)
+    return 'written'
+  }
+}

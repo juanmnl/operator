@@ -55,7 +55,7 @@ import { TerminalSurface } from '../components/terminal/TerminalSurface'
 import { getTerminal } from '../lib/terminal-registry'
 import { ShellSheet } from '../components/terminal/ShellSheet'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
-import { announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
+import { announcement, announceSkip, canAnnounceTo, holdsTyping, heldWhy, isMidTurnForDelivery, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
 import { SessionToolbar } from '../components/session/SessionToolbar'
 import { FooterReading } from '../components/session/FooterReading'
 import { usePlanLimits } from '../lib/plan-limits'
@@ -84,7 +84,7 @@ import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
 import { badgeOf, emptyNotifyBook, markShown, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, notificationsEnabled, type NotifyBook } from '../lib/needs-you'
-import { alertLine, alertStillTrue, askingDue, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, reportQueryFor, stillOwed, taskStateWords, type AlertLane, type AskingBook, type LaneAlert, type ReportQuery } from '../lib/lane-alerts'
+import { alertLine, alertStillTrue, askingDue, stallKindOf, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, reportQueryFor, stillOwed, taskStateWords, type AlertLane, type AskingBook, type LaneAlert, type ReportQuery } from '../lib/lane-alerts'
 import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
 import { isAppChord } from '../lib/key-routing'
@@ -668,9 +668,37 @@ export function DashboardView() {
   }, [])
 
   useEffect(() => {
+    /** What the submit queue is told about a lane from its session: whether a turn can be watched
+     *  for, whether it is mid-turn, and whether Operator's writes must wait. */
+    const tellQueue = (s: AgentSession & { terminalId: string }) => {
+      // A tracked session means a transcript is being tailed, which is what makes waiting for a
+      // turn worth doing at all. Told to the queue so it can wait patiently here and NOT on a
+      // pty nobody is reading — see `rescueDelayFor`.
+      if (!s.id.startsWith('local-')) submitQueue.observable(s.terminalId)
+      // …and whether it is mid-turn, which is what tells the queue that silence is not yet a
+      // verdict. A lane whose pty is gone is never "busy": that submission has nothing left to
+      // wait for and must be reported.
+      // `asking` and `approval` are mid-turn too (both read `running` before they had a name), so the
+      // queue keeps waiting. Anything not between turns counts: an unknown phase is busy, not idle.
+      submitQueue.busy(s.terminalId, isMidTurnForDelivery(s))
+      // A PROMPT OR DIALOG IN THE LANE: nothing Operator sends may reach it until it closes, since
+      // a Return would answer it (lib/comms `holdsTyping`). This is the gate every delivery path
+      // passes through: dispatches, replies, announcements, alerts, queued tasks, held keys.
+      submitQueue.blocked(s.terminalId, holdsTyping(s))
+    }
+    // Lanes an update has described already: the snapshot below is older than that update.
+    const updated = new Set<string>()
     // Updates carry only what changed (lib/session-merge), so the full list goes under any that
     // arrived first.
-    window.operator.getSessions().then((snapshot) => setSessions((received) => mergeSnapshot(snapshot, received)))
+    //
+    // THE SNAPSHOT ALSO TELLS THE QUEUE (review H1). A lane already at a permission prompt when this
+    // renderer loaded sends no update while the prompt waits, so without this the queue would never
+    // hear of it and would type into the prompt. Until a lane's state arrives by either route, the
+    // queue holds it (`holdUntilKnown`).
+    window.operator.getSessions().then((snapshot) => {
+      setSessions((received) => mergeSnapshot(snapshot, received))
+      for (const s of snapshot) if (s.terminalId && !updated.has(s.terminalId)) tellQueue({ ...s, terminalId: s.terminalId })
+    })
 
     // Push-only: the transcript tailer (transcript.rs) emits `session:update`
     // whenever anything actually changes — transcript lines AND pty-activity phase
@@ -689,20 +717,13 @@ export function DashboardView() {
       setSessions((prev) => mergeSessionUpdate(prev, next))
       for (const s of next) {
         if (!s.terminalId) continue
-        // A tracked session means a transcript is being tailed, which is what makes waiting for a
-        // turn worth doing at all. Told to the queue so it can wait patiently here and NOT on a
-        // pty nobody is reading — see `rescueDelayFor`.
-        if (!s.id.startsWith('local-')) submitQueue.observable(s.terminalId)
+        updated.add(s.terminalId)
+        tellQueue({ ...s, terminalId: s.terminalId })
         // A resumed lane whose transcript moved came back (lib/idle-suspend `failedResume`).
         const resumed = resumeWatchRef.current.get(s.terminalId)
         // `lastRecordAt`, not `lastActivityAt`: that one reads "now" before any record is read, so a
         // `--resume` that found nothing read as having come back (QA D2).
         if (resumed && tookTurnSince(s.lastRecordAt, resumed.spawnedAt)) resumeWatchRef.current.delete(s.terminalId)
-        // …and whether it is mid-turn, which is what tells the queue that silence is not yet a
-        // verdict. A lane whose pty is gone is never "busy": that submission has nothing left to
-        // wait for and must be reported.
-        // `asking` is mid-turn too (it read `running` before it had a name), so the queue keeps waiting.
-        submitQueue.busy(s.terminalId, s.status !== 'ended' && (s.phase === 'running' || s.phase === 'asking'))
         const waiting = submitQueue.pending(s.terminalId)
         if (!waiting) continue
         // Turns AND queued prompts: a message typed into a working lane is accepted into its
@@ -721,6 +742,9 @@ export function DashboardView() {
       // swapped for the resumed one (see handleRestartLane).
       // Its composer went with the process, so a draft flagged on it can no longer hold messages.
       clearUnsentInput(id)
+      // An ended pty shows no prompt, and a lane that ends before its first session update would
+      // otherwise stay held (`holdUntilKnown`): what waits goes to main, which answers `gone`.
+      submitQueue.blocked(id, false)
       if (restartedFromRef.current.has(id)) { submitQueue.busy(id, false); return }
       // Don't drop the tab — unmounting the pane blanks the final output. xterm
       // keeps its buffer after the pty dies, so mark the tab ended and leave it
@@ -1327,7 +1351,9 @@ export function DashboardView() {
         suspended: !!t.idleSuspendedAt,
         lastActivityAt: session?.lastActivityAt,
         phase: session && session.status !== 'ended' ? session.phase : undefined,
+        // A dialog open in it: ending the lane would close the dialog under the person.
         settling: typedWithin(t.id, RETIRE_TYPING_QUIET_MS, now)
+          || !!session?.dialogOpen
           || owesSubmission(submitQueue, t.id)
           || (!Number.isNaN(activeAt) && now - activeAt < RETIRE_ACTIVITY_QUIET_MS),
       }
@@ -1868,6 +1894,30 @@ export function DashboardView() {
     })
   }, [])
 
+  // A DISPATCH HELD ON A PROMPT, TOLD TO WHOEVER SENT IT (review M3). The dispatcher was told
+  // "Dispatched" and its record read `sent` while the message waited, invisible, behind a permission
+  // prompt, a question or a dialog. One `[Operator]` line per hold of the target lane: a dispatcher
+  // that dispatches again into the same hold is not told twice, so the note cannot start a loop.
+  // Only for a lane that shows something that takes the keys; a lane whose state is not known yet
+  // (the first second after a launch) is held without a note.
+  const heldToldRef = useRef(new Set<string>())
+  const tellDispatcherHeld = useCallback((terminalId: string, text: string) => {
+    if (heldToldRef.current.has(terminalId)) return
+    const session = sessionsRef.current.find((s) => s.terminalId === terminalId)
+    if (!session || !holdsTyping(session)) return
+    const tab = terminalsRef.current.find((t) => t.id === terminalId)
+    const project = projectsRef.current.find((p) => p.id === tab?.projectId)
+    if (!tab?.roleId || !project) return
+    const rec = [...(project.dispatches ?? [])].reverse()
+      .find((d) => d.toRoleId === tab.roleId && !!d.fromRoleId && text.endsWith(d.task))
+    const src = rec && terminalsRef.current.find((t) => !t.ended && t.id !== terminalId && t.projectId === project.id && t.roleId === rec.fromRoleId)
+    if (!src) return
+    heldToldRef.current.add(terminalId)
+    const name = (project.roster ?? []).find((r) => r.id === tab.roleId)?.name ?? tab.roleId
+    void submitQueue.submit(src.id, `[Operator] Your dispatch to ${name} is held, not typed yet: ${name} ${heldWhy(session)}. `
+      + 'Operator types it in once that closes. Do not send it again.')
+  }, [])
+
   // WHAT A LANE IS OWED, KEPT IN MAIN (review F1). The queue and the draft flags are renderer memory;
   // the ptys and the text in their composers survive a crash or reload. Main keeps a copy of both
   // (electron/src/main/lane-holds.ts) and the next renderer takes them back after the re-attach.
@@ -1885,13 +1935,16 @@ export function DashboardView() {
         } })
       },
       settle: (_id, key) => window.operator.laneHoldNote?.({ kind: 'settle', key }),
-      held: (id, key, text, on) => {
+      held: (id, key, text, on, why) => {
         window.operator.laneHoldNote?.({ kind: 'held', key, on })
         markHeldRecord(id, text, on)
+        if (on && why === 'prompt') tellDispatcherHeld(id, text)
+        // Written: the hold it was told about is over, so the next one is news.
+        if (!on) heldToldRef.current.delete(id)
       },
     })
     return onDraftChange((terminalId, on) => window.operator.laneHoldNote?.({ kind: 'draft', terminalId, on }))
-  }, [markHeldRecord])
+  }, [markHeldRecord, tellDispatcherHeld])
   // For the mount-time reply subscriptions, which are declared above it.
   const reportUndeliveredRef = useRef(reportUndelivered)
   reportUndeliveredRef.current = reportUndelivered
@@ -4250,12 +4303,18 @@ export function DashboardView() {
   // RESTART A LANE ONTO THE INSTALLED CLAUDE CODE: end its process and resume the same session in
   // place (`spawnInPlace`).
   const restartingRef = useRef(new Set<string>())
-  const handleRestartLane = useCallback(async (terminalId: string) => {
+  //
+  // `held` (review M3): the person restarts a lane that holds Operator's writes, from the lane menu,
+  // because its prompt never closes (a descriptor stuck at `waiting`). The between-turns rule is
+  // waived for it, and what is queued for the old pty is moved to the resumed one instead of being
+  // dropped; it is held there too until that lane's state is known and typeable.
+  const handleRestartLane = useCallback(async (terminalId: string, opts?: { held?: boolean }) => {
     const tab = terminalsRef.current.find((t) => t.id === terminalId)
     if (!tab || tab.ended || restartingRef.current.has(terminalId)) return
     const session = sessionsRef.current.find((s) => s.terminalId === terminalId)
     // Re-checked at the moment of acting: a turn can start between drawing the button and the click.
-    if (!canRestartLane(session, owesSubmission(submitQueue, terminalId))) return
+    const held = !!opts?.held && (!session || holdsTyping(session) || submitQueue.heldForDialog(terminalId) > 0)
+    if (!held && !canRestartLane(session, owesSubmission(submitQueue, terminalId))) return
     const claudeSessionId = claudeIdOf(terminalId) ?? savedSessionsRef.current.find((s) => s.key === tab.key)?.claudeSessionId
     if (!claudeSessionId) return // nothing to resume; a restart would open a blank session
     // The live effort first, as the toolbar reads it: a mid-session `/effort` is what the lane runs.
@@ -4263,12 +4322,22 @@ export function DashboardView() {
 
     restartingRef.current.add(terminalId)
     restartedFromRef.current.add(terminalId)
+    // Messages owed to the old pty, taken out of its held chain before the kill.
+    const moved: string[] = []
+    if (held) submitQueue.divert(terminalId, (text) => { moved.push(text) })
     try {
       await window.operator.terminalKill(terminalId)
       // The resumed CLI starts with an empty composer. Also cleared on the exit event; done here
       // too in case that event is lost.
       clearUnsentInput(terminalId)
       const next = await spawnInPlace(tab, claudeSessionId, { effort })
+      if (held) {
+        submitQueue.divert(terminalId, undefined)
+        for (const text of moved.splice(0)) {
+          if (next) void submitQueue.submit(next.id, text)
+          else reportUndeliveredRef.current(terminalId, text, 'ended', tab)
+        }
+      }
       if (!next) {
         // The old process is gone and nothing replaced it. Leave the tab in the state any exited
         // lane is in; its saved row is untouched, so it can still be resumed.
@@ -4280,6 +4349,10 @@ export function DashboardView() {
     } catch (e) {
       console.warn('Lane restart failed:', e)
       pushToast({ kind: 'error', text: 'Restart failed', detail: String(e) })
+      if (held) {
+        submitQueue.divert(terminalId, undefined)
+        for (const text of moved.splice(0)) reportUndeliveredRef.current(terminalId, text, 'ended', tab)
+      }
     } finally {
       restartingRef.current.delete(terminalId)
     }
@@ -4547,6 +4620,7 @@ export function DashboardView() {
       backgroundTasks: session?.backgroundTasks,
       activeSubagents: session?.activeSubagents,
       usageLimitAt: session?.usageLimitAt,
+      dialogOpen: session?.dialogOpen,
       released: !!tab.releasedWorktree || isReleased(tab, pendingReleasesRef.current),
       resumable: !!claudeIdOf(tab.id),
       // Read below for the lanes that pass every earlier rule; once a turn is seen it stays seen.
@@ -4836,6 +4910,7 @@ export function DashboardView() {
           roleId: tab.roleId,
           projectId: tab.projectId,
           phase: session?.status === 'ended' ? undefined : session?.phase,
+          dialogOpen: session?.status === 'ended' ? undefined : session?.dialogOpen,
           ended: tab.ended || session?.status === 'ended',
           lastActivityAt: session?.lastActivityAt,
           reportedDoneAt: doneReportsRef.current[tab.id],
@@ -5479,6 +5554,7 @@ export function DashboardView() {
       laneName: session ? sessionLabel({ session, role, customName: customNamesRef.current[session.id] }) : (role?.name ?? tab.roleId ?? 'A lane'),
       claudeSessionId: session && !session.id.startsWith('local-') ? session.id : undefined,
       phase: session?.phase, status: tab.ended ? 'ended' : session?.status, question: session?.question,
+      approvalTool: session?.approvalTool,
     }
   }, [])
   /** The line for a lane that is ending, worked out BEFORE its tasks are closed, or null when it can
@@ -5506,8 +5582,8 @@ export function DashboardView() {
   const forgetGone = (terminalId: string) => { goneHandledRef.current.delete(terminalId) }
   const laneGoneRef = useRef({ prepareGone, commitGone, forgetGone })
   laneGoneRef.current = { prepareGone, commitGone, forgetGone }
-  // The asking half, on a timer: the stall is measured, nothing else changes when it is due. Also
-  // drops the queue of a coordinator whose tab is gone (closed, not suspended).
+  // The asking and approval half, on a timer: the stall is measured, nothing else changes when it is
+  // due. Also drops the queue of a coordinator whose tab is gone (closed, not suspended).
   useEffect(() => {
     const t = window.setInterval(() => {
       const tabs = terminalsRef.current
@@ -5518,7 +5594,9 @@ export function DashboardView() {
         const task = owedTask(lane, projectsRef.current.find((p) => p.id === lane.projectId)?.tasks ?? [])
         const coord = task && coordinatorTabFor(lane, task, tabs)
         if (!task || !coord) continue
-        const alert: LaneAlert = { kind: 'asking', laneTerminalId: lane.terminalId, line: alertLine('asking', lane) }
+        const kind = stallKindOf(lane)
+        if (!kind) continue
+        const alert: LaneAlert = { kind, laneTerminalId: lane.terminalId, line: alertLine(kind, lane) }
         void stillOwed(reportQueryFor(lane, task), reportsRef.current, window.operator.artifactHasReportSince).then((owed) => {
           if (owed) enqueueAlert(laneAlertsRef.current, coord.key, alert)
         })
@@ -5721,8 +5799,8 @@ export function DashboardView() {
     for (const s of sessions) {
       const prev = lastSoundPhaseRef.current[s.id]
       lastSoundPhaseRef.current[s.id] = s.phase
-      // `asking` chimes too: a question is the turn handed back, with a blocker on it.
-      if ((prev === 'running' || prev === 'compacting') && (s.phase === 'waiting' || s.phase === 'asking')) {
+      // `asking` and `approval` chime too: the turn handed back, with a blocker on it.
+      if ((prev === 'running' || prev === 'compacting') && (s.phase === 'waiting' || s.phase === 'asking' || s.phase === 'approval')) {
         playYourTurnChime()
       }
     }
@@ -6916,6 +6994,7 @@ export function DashboardView() {
     const run: Record<LaneAction, () => void> = {
       close: () => { void handleCloseSession(s) },
       restart: () => { if (live) void handleRestartLane(live.id) },
+      restartHeld: () => { if (live) void handleRestartLane(live.id, { held: true }) },
       suspend: () => { if (live) void suspendByHandRef.current(live.id, laneActionsName) },
       colour: () => setAccentPicker({ sessionId: s.id, top: laneActions.top, left: laneActions.left }),
       instructions: () => setLaneInstructionsFor({ name: laneActionsName, claudeSessionId: (tab ? claudeIdOf(tab.id) ?? savedSessionsRef.current.find((x) => x.key === tab.key)?.claudeSessionId : undefined) ?? tab?.resumeSessionId, cwd: tab?.cwd ?? s.workingDirectory }),
@@ -6928,6 +7007,8 @@ export function DashboardView() {
         ? { version: installedClaudeVersion, canRestart: restartable(restartCandidateOf(live), installedClaudeVersion) }
         : undefined,
       canSuspend: !!live && canSuspendByHandRef.current(live),
+      // A lane that holds Operator's writes: restartable by hand when its prompt never closes.
+      restartHeld: !!live && (holdsTyping(s) || submitQueue.heldForDialog(live.id) > 0),
     }).map(({ action, ...item }) => ({ ...item, onClick: run[action] }))
     // `sessions`: the suspend rules read the tracked phase through a ref, so a phase change must rebuild.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -7367,6 +7448,7 @@ export function DashboardView() {
               effortLevel={(activeSession.effort as EffortLevel | undefined) ?? tab?.effortLevel}
               model={tab?.model ?? activeSession.model}
               phase={activeSession.phase}
+              dialogOpen={activeSession.dialogOpen}
               onModelChange={(m) => patchActiveTerminal({ model: m })}
               onEffortChange={(e) => patchActiveTerminal({ effortLevel: e })}
               permissionMode={tab?.permissionMode || activeSession.permissionMode}
@@ -7491,7 +7573,7 @@ export function DashboardView() {
                   />
                 )}
                 {/* Messages waiting on what the person typed (lib/submit-queue). */}
-                {!t.ended && !isPlaceholderId(t.id) && <DraftHoldNotice terminalId={t.id} />}
+                {!t.ended && !isPlaceholderId(t.id) && <DraftHoldNotice terminalId={t.id} session={sessions.find((x) => x.terminalId === t.id)} />}
                 {/* Reports waiting for this coordinator, and why. `reports` is polled every 4 s, which re-renders this. */}
                 {!t.ended && !isPlaceholderId(t.id) && (
                   <ReportsWaitingNotice

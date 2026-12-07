@@ -68,6 +68,8 @@ export interface SuspendCandidate {
   inFlight?: boolean
   /** The tracked session's `usageLimitAt`: it stopped at a usage limit and nothing has followed. */
   usageLimitAt?: string
+  /** Claude Code reports a dialog open in it (`AgentSession.dialogOpen`). */
+  dialogOpen?: boolean
 }
 
 export type SuspendDecision =
@@ -132,9 +134,11 @@ export function suspendDecision(c: SuspendCandidate, nowMs: number, idleMs: Idle
   if (c.inFlight) return { suspend: false, why: 'a restart or resume is in flight' }
   if (c.released) return { suspend: false, why: 'it released its worktree' }
   if (!c.phase) return { suspend: false, why: 'no tracked session yet' }
-  // `running` covers a lane blocked on a permission prompt: an unanswered tool_use derives as
-  // running (lib/cli-update). `asking` is an open AskUserQuestion.
+  // `approval` is a permission prompt open (Claude Code's own descriptor says so); `running` still
+  // covers one the descriptor did not report. `asking` is an open AskUserQuestion. Under `'now'`
+  // too: ending the CLI closes the prompt with the turn.
   if (!BETWEEN_TURNS.has(c.phase)) return { suspend: false, why: `it is ${c.phase}` }
+  if (c.dialogOpen) return { suspend: false, why: 'a dialog is open in it' }
   if (c.pendingSubmission) return { suspend: false, why: 'a message to it has not become a turn yet' }
   if ((c.awaitingDelivery ?? 0) > 0) return { suspend: false, why: 'a message to it is waiting for it to be ready' }
   if (c.unsentInput) return { suspend: false, why: 'it has unsent text in its input' }
