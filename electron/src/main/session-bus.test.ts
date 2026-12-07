@@ -219,10 +219,14 @@ describe('waitingState — the descriptor as the tailer applies it', () => {
     expect(waitingState(bus({ status: 'waiting', waitingFor: 'dialog open' }))).toEqual({ dialogOpen: true })
   })
 
-  it('returns null for no descriptor, no `waitingFor`, or a value it does not know', () => {
+  it('returns null for no descriptor', () => {
     expect(waitingState(undefined)).toBeNull()
-    expect(waitingState(bus({ status: 'waiting' }))).toBeNull()
-    expect(waitingState(bus({ status: 'waiting', waitingFor: 'something new' }))).toBeNull()
+  })
+
+  it('reads `waiting` with no `waitingFor`, or a value it does not know, as a dialog: held (review M2)', () => {
+    expect(waitingState(bus({ status: 'waiting' }))).toEqual({ dialogOpen: true })
+    expect(waitingState(bus({ status: 'waiting', waitingFor: 'something new' }))).toEqual({ dialogOpen: true })
+    expect(waitingState(bus({ status: 'waiting', waitingFor: 'permission_prompt' }))).toEqual({ dialogOpen: true })
   })
 
   it('ignores `waitingFor` next to any status but `waiting`: it is left over', () => {

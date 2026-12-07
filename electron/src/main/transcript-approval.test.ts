@@ -4,7 +4,7 @@
 // nothing else until the tool's result (dev/results/approval-hook-and-limit-check-2026-12-07.md,
 // "Transcript"). The descriptor's `status: "waiting"` + `waitingFor` can. These drive the tailer
 // with a fake descriptor map in place of `readBusSessions`.
-import { describe, it, expect, afterAll } from 'vitest'
+import { describe, it, expect, vi, afterAll } from 'vitest'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -130,16 +130,54 @@ describe('approval — from the descriptor', () => {
     expect(session().approvalTool).toBeUndefined()
   })
 
-  it('follows a moved session: matches on `continuedIn` when the transcript continued in a new id', async () => {
+  it('follows a moved session: matches on `continuedIn` first, the launch id when only it has a descriptor (review M2)', async () => {
     const { t, tick, setBus, session } = await tailer(OPEN_BASH)
     const track = (t as unknown as { tracks: Map<string, { continuedIn: string | null }> }).tracks.get('t0')!
     track.continuedIn = NEXT
+    // Only the launch id is on the bus: still this lane's process, so its prompt is read.
     setBus(descriptor({ sessionId: SESSION, status: 'waiting', waitingFor: 'permission prompt' }))
+    await tick()
+    expect(session().phase).toBe('approval')
+    // Both: the id the tailer follows wins.
+    setBus(descriptor({ sessionId: SESSION, status: 'waiting', waitingFor: 'permission prompt' }), descriptor({ sessionId: NEXT, status: 'busy' }))
     await tick()
     expect(session().phase).not.toBe('approval')
     setBus(descriptor({ sessionId: NEXT, status: 'waiting', waitingFor: 'permission prompt' }))
     await tick()
     expect(session().phase).toBe('approval')
+  })
+
+  it('holds a `waiting` with no `waitingFor`, or one it does not know, as a dialog (review M2)', async () => {
+    const { tick, setBus, session } = await tailer(ENDED_TURN)
+    setBus(descriptor({ status: 'waiting', waitingFor: 'permission_prompt' }))
+    await tick()
+    expect(session().dialogOpen).toBe(true)
+    setBus(descriptor({ status: 'waiting' }))
+    await tick()
+    expect(session().dialogOpen).toBe(true)
+    setBus(descriptor({ status: 'idle' }))
+    await tick()
+    expect(session().dialogOpen).toBeFalsy()
+  })
+
+  it('logs once per lane: an unknown `waitingFor`, and a live lane with no descriptor past the grace period (review M2)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { t, tick, setBus } = await tailer(ENDED_TURN)
+      setBus(descriptor({ status: 'waiting', waitingFor: 'something new' }))
+      await tick(); await tick(); await tick()
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('"something new"'))).toHaveLength(1)
+      // No descriptor: nothing during the grace period, then one line however many ticks follow.
+      setBus()
+      await tick()
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('has no session descriptor'))).toHaveLength(0)
+      const track = (t as unknown as { tracks: Map<string, { spawnedAtMs: number }> }).tracks.get('t0')!
+      ;(track as { spawnedAtMs: number }).spawnedAtMs = Date.now() - 60_000
+      await tick(); await tick(); await tick()
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('has no session descriptor'))).toHaveLength(1)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 

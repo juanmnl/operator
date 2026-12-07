@@ -21,7 +21,10 @@ import { operatorDir } from './store'
 import { summarize, firstLine } from './tool-summary'
 import { parseDispatches, parseReplies, directiveId } from './directives'
 import { isApiRequestLine } from './usage'
-import { waitingState, type BusSession } from './session-bus'
+import { waitingState, KNOWN_WAITING_FOR, type BusSession } from './session-bus'
+
+/** How long after a lane's pty is spawned its missing descriptor is worth a log line. */
+const DESCRIPTOR_GRACE_MS = 30_000
 import type { GateLane } from './write-gate'
 // The RENDERER'S types, not a parallel set. The whole premise of this port is that the seam is
 // derived rather than restated, and that has to include the payload shapes: a session this
@@ -1109,6 +1112,28 @@ export class Transcript extends EventEmitter {
     return [...this.tracks.values()].map((t) => t.toSession(t.lastPhase || t.phase()))
   }
 
+  /** Logged once per lane: a live lane with no descriptor, or a `waitingFor` this app does not know
+   *  (review M2). Either means the typing hold reads less than it should; Operator holds an unknown
+   *  `waiting`, but a missing descriptor shows nothing at all. */
+  private readonly descriptorLogged = new Set<string>()
+  private noteDescriptor(t: Track, desc: BusSession | undefined): void {
+    const log = (key: string, line: string) => {
+      if (this.descriptorLogged.has(key)) return
+      this.descriptorLogged.add(key)
+      console.warn(line)
+    }
+    if (!desc) {
+      // Not before the CLI has had time to start and write one.
+      if (Date.now() - t.spawnedAtMs >= DESCRIPTOR_GRACE_MS) {
+        log(`none:${t.terminalId}`, `[bus] lane ${t.terminalId} (session ${t.continuedIn ?? t.sessionId}) has no session descriptor; Operator cannot see its prompts`)
+      }
+      return
+    }
+    if (desc.status === 'waiting' && (!desc.waitingFor || !KNOWN_WAITING_FOR.has(desc.waitingFor))) {
+      log(`unknown:${t.terminalId}:${desc.waitingFor ?? ''}`, `[bus] lane ${t.terminalId} is waiting for ${desc.waitingFor ? `"${desc.waitingFor}"` : 'nothing named'}; held as a dialog`)
+    }
+  }
+
   /** What the write gate needs to read this lane's descriptor (write-gate `GateLane`), or null for a
    *  terminal the tailer does not track. */
   gateLane(terminalId: string): GateLane | null {
@@ -1198,7 +1223,10 @@ export class Transcript extends EventEmitter {
       // prompt redraws, so the pty is hot while it is open, and the transcript writes nothing until
       // it is decided (dev/results/approval-hook-and-limit-check-2026-12-07.md). The descriptor
       // leaves `waiting` within about 80 ms of an answer, so this clears on the next tick.
-      const desc = bus?.get(t.continuedIn ?? t.sessionId)
+      // Either id (review M2): the one the tailer follows, else the one the lane was launched with,
+      // which is what the descriptor carries until the tailer has followed a `continued-in`.
+      const desc = bus?.get(t.continuedIn ?? t.sessionId) ?? (t.continuedIn ? bus?.get(t.sessionId) : undefined)
+      if (bus && !t.ended) this.noteDescriptor(t, desc)
       if (desc && !t.ended) {
         t.busPid = desc.pid
         t.descriptorSeen = true

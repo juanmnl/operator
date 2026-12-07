@@ -159,15 +159,22 @@ export interface WaitingState { phase?: 'approval' | 'asking'; dialogOpen?: true
  *  The CLI starts after Operator spawns its pty, so this only absorbs clock rounding. */
 export const DESCRIPTOR_START_SLACK_MS = 60_000
 
+/** The `waitingFor` values `waitingState` knows. */
+export const KNOWN_WAITING_FOR: ReadonlySet<string> = new Set(['permission prompt', 'sandbox request', 'worker request', 'input needed', 'dialog open'])
+
 /** Map a lane's descriptor to a `WaitingState`, or null for "today's behaviour".
  *
  *  `waitingFor` counts only while `status` is `waiting`: a value left next to any other status is
  *  out of date. A descriptor whose process started well before this lane's pty belongs to an
  *  earlier process on the same session (a resume whose own descriptor is not written yet), so it is
- *  not this lane's. `readBusSessions` has already dropped descriptors whose process is gone. An
- *  unknown `waitingFor` is ignored, not guessed at. */
+ *  not this lane's. `readBusSessions` has already dropped descriptors whose process is gone.
+ *
+ *  FAIL CLOSED ON `waiting` (review M2). A `waiting` with no `waitingFor`, or with a value this
+ *  module does not know (a CLI update renaming `permission prompt`, say), is still something that
+ *  takes the keys: it reads as a dialog, which holds Operator's writes and clears when the status
+ *  leaves `waiting`. */
 export function waitingState(bus: BusSession | undefined, spawnedAtMs?: number): WaitingState | null {
-  if (!bus || bus.status !== 'waiting' || !bus.waitingFor) return null
+  if (!bus || bus.status !== 'waiting') return null
   if (spawnedAtMs !== undefined && bus.startedAt !== undefined && bus.startedAt < spawnedAtMs - DESCRIPTOR_START_SLACK_MS) return null
   switch (bus.waitingFor) {
     case 'permission prompt':
@@ -177,8 +184,7 @@ export function waitingState(bus: BusSession | undefined, spawnedAtMs?: number):
     case 'input needed':
       return { phase: 'asking' }
     case 'dialog open':
-      return { dialogOpen: true }
     default:
-      return null
+      return { dialogOpen: true }
   }
 }
