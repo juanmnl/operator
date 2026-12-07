@@ -22,6 +22,7 @@ import { summarize, firstLine } from './tool-summary'
 import { parseDispatches, parseReplies, directiveId } from './directives'
 import { isApiRequestLine } from './usage'
 import { waitingState, type BusSession } from './session-bus'
+import type { GateLane } from './write-gate'
 // The RENDERER'S types, not a parallel set. The whole premise of this port is that the seam is
 // derived rather than restated, and that has to include the payload shapes: a session this
 // module builds must satisfy the same `AgentSession` the UI destructures.
@@ -372,6 +373,10 @@ export class Track {
   dialogOpen = false
   /** While the last tick's phase was `approval`: the tool waiting, when known. */
   approvalTool: string | undefined = undefined
+  /** The pid of the descriptor that matched this lane last, so the write gate reads one file. */
+  busPid: number | undefined = undefined
+  /** A descriptor has matched this lane at least once (main write-gate `GateLane.descriptorSeen`). */
+  descriptorSeen = false
   /** Open `AskUserQuestion` tool_use ids on the MAIN thread, each with the first line of its first
    *  question ('' when the input carried none). A subset of `openTools`, removed by the same
    *  tool_result (answered, declined or interrupted — any result closes the question). */
@@ -1101,6 +1106,27 @@ export class Transcript extends EventEmitter {
     return [...this.tracks.values()].map((t) => t.toSession(t.lastPhase || t.phase()))
   }
 
+  /** What the write gate needs to read this lane's descriptor (write-gate `GateLane`), or null for a
+   *  terminal the tailer does not track. */
+  gateLane(terminalId: string): GateLane | null {
+    const t = this.tracks.get(terminalId)
+    if (!t) return null
+    return {
+      sessionIds: t.continuedIn && t.continuedIn !== t.sessionId ? [t.continuedIn, t.sessionId] : [t.sessionId],
+      spawnedAtMs: t.spawnedAtMs,
+      pidHint: t.busPid,
+      descriptorSeen: t.descriptorSeen,
+    }
+  }
+
+  /** The write gate read this lane's descriptor: remember where it was. */
+  noteGateRead(terminalId: string, bus: BusSession | undefined): void {
+    const t = this.tracks.get(terminalId)
+    if (!t || !bus) return
+    t.busPid = bus.pid
+    t.descriptorSeen = true
+  }
+
   /** `isAlive` and `isActive` are injected rather than imported: the pty manager owns those
    *  facts, and passing them in keeps this module free of a dependency it would otherwise only
    *  need for two booleans (and untestable without one). */
@@ -1167,7 +1193,9 @@ export class Transcript extends EventEmitter {
       // prompt redraws, so the pty is hot while it is open, and the transcript writes nothing until
       // it is decided (dev/results/approval-hook-and-limit-check-2026-12-07.md). The descriptor
       // leaves `waiting` within about 80 ms of an answer, so this clears on the next tick.
-      const w = t.ended ? null : waitingState(bus?.get(t.continuedIn ?? t.sessionId), t.spawnedAtMs)
+      const desc = bus?.get(t.continuedIn ?? t.sessionId)
+      if (desc && !t.ended) { t.busPid = desc.pid; t.descriptorSeen = true }
+      const w = t.ended ? null : waitingState(desc, t.spawnedAtMs)
       if (w?.phase) phase = w.phase
       const dialogOpen = !!w?.dialogOpen
       const approvalTool = phase === 'approval' ? t.approvalToolName() : undefined

@@ -79,6 +79,14 @@ export function installSpikeBridge(): void {
       q.write(String(data))
     },
 
+    // OPERATOR'S OWN WRITES, gated in main (write-gate.ts). After whatever the person's keys queued
+    // for this terminal, so the two stay in the order they were made.
+    terminalSubmitWrite: async (id: unknown, data: unknown) => {
+      const key = String(id)
+      await writeQueues.get(key)?.flush()
+      return (native.terminalSubmitWrite as AnyFn)(key, String(data))
+    },
+
     onTerminalData: (cb: unknown) => {
       return (native.onTerminalData as AnyFn)((id: unknown, b64: unknown) => {
         const key = String(id)

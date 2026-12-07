@@ -1349,7 +1349,8 @@ describe('held on a draft: review fixes (2026-10-24)', () => {
     drafts.add('t1')
     clock.at(1500, () => drafts.delete('t1'))
     await q.submit('t1', 'fix the header', { images: ['/tmp/a.png', '/tmp/b.png'] })
-    expect(writes.slice(0, 2).map((w) => w.data)).toEqual(['\x1b[200~/tmp/a.png /tmp/b.png\x1b[201~', submitSequence('fix the header')])
+    // One write, so main's gate (write-gate.ts) passes or holds the images and the text together.
+    expect(writes[0].data).toBe('\x1b[200~/tmp/a.png /tmp/b.png\x1b[201~' + submitSequence('fix the header'))
     expect(writes[0].at).toBeGreaterThanOrEqual(1500)
   })
 

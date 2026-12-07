@@ -4,7 +4,7 @@ declare module '*.png' {
 }
 
 import type { QuitRequest } from './lib/quit-guard'
-import { AgentSession, ManagedTerminal, FolderPreferences, ClaudeSettings, McpServersResult, RepoInfo, WorktreeCreateResult, WorktreeStatus, WorktreeDiff, ProjectIdentity, AgentDefinition, UsageStats, UsageInsights, NarrationEntry, OperatorReply, ProjectReply, ArtifactReport, ArtifactStatusEvent, SkillsCatalog, ReapPlan, ReapRunResult, SessionPort, DevServerProc, TuningData, WorktreeQuickEntry, PreviewShot, PreviewShotRequest, GoneCheckout, MemoryPressure, LaneHoldOp, OwedSubmission } from '../shared/types'
+import { AgentSession, ManagedTerminal, FolderPreferences, ClaudeSettings, McpServersResult, RepoInfo, WorktreeCreateResult, WorktreeStatus, WorktreeDiff, ProjectIdentity, AgentDefinition, UsageStats, UsageInsights, NarrationEntry, OperatorReply, ProjectReply, ArtifactReport, ArtifactStatusEvent, SkillsCatalog, ReapPlan, ReapRunResult, SessionPort, DevServerProc, TuningData, WorktreeQuickEntry, PreviewShot, PreviewShotRequest, GoneCheckout, MemoryPressure, LaneHoldOp, OwedSubmission, SubmitWriteResult } from '../shared/types'
 
 interface PlanLimits {
   sessionPct?: number | null
@@ -57,7 +57,12 @@ declare global {
       terminalStart: (id: string, cols: number, rows: number) => void
       /** Spawn a plain interactive shell in `cwd` (toolbar scratch terminal); returns its id. */
       shellSpawn: (cwd: string) => Promise<string>
+      /** The person's own input: keys, paste, xterm's replies. Never checked against the lane's state. */
       terminalWrite: (id: string, data: string) => void
+      /** OPERATOR'S OWN WRITES (lib/submit-queue): main reads the lane's session descriptor right
+       *  before writing and refuses while it shows a prompt, question or dialog, or cannot be read
+       *  (electron/src/main/write-gate.ts). `held` means nothing was written. */
+      terminalSubmitWrite: (id: string, data: string) => Promise<SubmitWriteResult>
       terminalResize: (id: string, cols: number, rows: number) => void
       terminalKill: (id: string) => Promise<void>
       /** Reports lanes handed to Operator via `operator__report` — newest first. */

@@ -1334,6 +1334,11 @@ export interface OwedSubmission {
   held?: boolean
 }
 
+/** What main did with one of Operator's writes to a lane (`terminalSubmitWrite`,
+ *  electron/src/main/write-gate.ts): `written` to the pty; `held`, nothing written, because the lane
+ *  shows a prompt, question or dialog or its state could not be read; `gone`, the pty has ended. */
+export type SubmitWriteResult = 'written' | 'held' | 'gone'
+
 /** What the renderer tells main about a lane's composer and its owed messages. */
 export type LaneHoldOp =
   | { kind: 'draft'; terminalId: string; on: boolean }

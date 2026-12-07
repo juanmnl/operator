@@ -44,6 +44,7 @@ export const SPEC: Record<ApiMethod, MethodSpec> = {
   terminalSpawn:        { delivery: 'invoke', impl: 'native', rust: 'lib.rs' },
   terminalStart:        { delivery: 'send',   impl: 'native', rust: 'lib.rs' },
   terminalWrite:        { delivery: 'send',   impl: 'native', rust: 'lib.rs' },
+  terminalSubmitWrite:  { delivery: 'invoke', impl: 'native' },
   terminalResize:       { delivery: 'send',   impl: 'native', rust: 'lib.rs' },
   terminalKill:         { delivery: 'invoke', impl: 'native', rust: 'lib.rs' },
   terminalList:         { delivery: 'invoke', impl: 'native', rust: 'lib.rs' },

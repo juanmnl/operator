@@ -16,6 +16,7 @@
 // Queues are PER TERMINAL: a dispatch to lane B never waits on lane A.
 
 import { stripControlChars } from '../../shared/control-chars'
+import type { SubmitWriteResult } from '../../shared/types'
 import { hasUnsentInput, clearUnsentInput } from './lane-keystrokes'
 
 /** Wrap text as a bracketed paste + CR — the "submit this message" byte sequence.
@@ -192,7 +193,12 @@ export function nudgeDelayFor(text: string, floorMs: number = SUBMIT_NUDGE_MS): 
 }
 
 export interface SubmitQueueDeps {
-  write: (id: string, data: string) => void
+  /** Write Operator's bytes into the lane. The app's queue goes through main's gate
+   *  (`terminalSubmitWrite`, electron/src/main/write-gate.ts), which answers `held` when the lane
+   *  shows a prompt, question or dialog: nothing was written, and the queue keeps the write and asks
+   *  again. Anything else, including no answer (a test's fake pty), counts as written: typed
+   *  `unknown` so a fake can return whatever its push returns. */
+  write: (id: string, data: string) => SubmitWriteResult | Promise<SubmitWriteResult> | unknown
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   /** The loop's last step: this submission was never seen to become a turn, even after the
@@ -429,6 +435,22 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
     // The person's answer is the last thing that touched the pane, so the gap runs from it.
     lastAt.set(id, now())
   }
+  // Terminals whose last write main refused, until one goes through — see `heldInMain`.
+  const mainHeld = new Set<string>()
+  /** One write through main's gate. False when main refused it (`held`): nothing reached the pty. */
+  const put = async (id: string, data: string): Promise<boolean> => {
+    if ((await deps.write(id, data)) === 'held') return false
+    mainHeld.delete(id)
+    return true
+  }
+  /** Main refused a write: the lane shows a prompt the session updates have not reported yet, or its
+   *  state cannot be read. Wait one poll, counted as held on a dialog (`heldForDialog`) until a write
+   *  goes through, then the caller asks again. */
+  const heldInMain = async (id: string) => {
+    mainHeld.add(id)
+    await sleep(DIALOG_POLL_MS)
+    lastAt.set(id, now())
+  }
   // Detached confirmation windows still in flight — see `idle`.
   const watches = new Set<Promise<void>>()
   // Terminals whose submissions go elsewhere — see `divert`.
@@ -469,9 +491,13 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
     attachImages(id, paths) {
       const prev = chains.get(id) ?? Promise.resolve()
       const next = prev.then(async () => {
-        await untilTypeable(id)
-        // Stripped for the same reason as `submitSequence`: a path is text from outside the app.
-        if (paths.length) deps.write(id, `\x1b[200~${stripControlChars(paths.join(' '))}\x1b[201~`)
+        if (!paths.length) return
+        for (;;) {
+          await untilTypeable(id)
+          // Stripped for the same reason as `submitSequence`: a path is text from outside the app.
+          if (await put(id, `\x1b[200~${stripControlChars(paths.join(' '))}\x1b[201~`)) return
+          await heldInMain(id)
+        }
       })
       chains.set(id, next.catch(() => {}))
       return next
@@ -486,9 +512,12 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       // person's text in it, it deletes up to `lines` lines of theirs (2026-10-24 report, retry
       // variant). Checked when its turn in the chain comes, which is when the composer is read.
       const next = prev.then(async () => {
-        await untilTypeable(id)
-        if (hasDraft(id)) return
-        deps.write(id, clearComposerSequence(lines))
+        for (;;) {
+          await untilTypeable(id)
+          if (hasDraft(id)) return
+          if (await put(id, clearComposerSequence(lines))) return
+          await heldInMain(id)
+        }
       })
       chains.set(id, next.catch(() => {}))
       return next
@@ -497,8 +526,11 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       const prev = chains.get(id) ?? Promise.resolve()
       const next = prev.then(async () => {
         if (!text) return
-        await untilTypeable(id)
-        deps.write(id, `\x1b[200~${stripControlChars(text)}\x1b[201~`)
+        for (;;) {
+          await untilTypeable(id)
+          if (await put(id, `\x1b[200~${stripControlChars(text)}\x1b[201~`)) break
+          await heldInMain(id)
+        }
         onWrite?.()
       })
       chains.set(id, next.catch(() => {}))
@@ -518,7 +550,8 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
         }
         // A slash command typed into a prompt is an answer to it: refused, like over a draft.
         if (hasDraft(id) || dialogs.has(id)) return false
-        deps.write(id, typedSequence(text))
+        // Refused by main too: the lane shows a prompt the session updates have not reported yet.
+        if (!(await put(id, typedSequence(text)))) return false
         lastAt.set(id, now())
         return true
       })
@@ -568,47 +601,56 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
         .then(async () => {
           headSeq.set(id, seq)
           let wasHeld = false
-          // The whole chain waits here, so what is queued behind this message keeps its order, and
-          // the gap still separates each write. Asked again after the gap: a person can start
-          // typing during it.
+          let gen = 0
+          let seen = 0
+          let intoDraft = false
+          // MAIN HAS THE LAST WORD (write-gate.ts): a write it refuses comes back here and waits
+          // again, with every check above it asked afresh.
           for (;;) {
-            if (draftHolds()) {
-              wasHeld = true
-              setHolding(id, true)
-              while (draftHolds()) await sleep(DRAFT_POLL_MS)
-              setHolding(id, false)
-              // Their Enter is the last thing that touched the composer, so the gap runs from it.
-              lastAt.set(id, now())
+            // The whole chain waits here, so what is queued behind this message keeps its order, and
+            // the gap still separates each write. Asked again after the gap: a person can start
+            // typing during it.
+            for (;;) {
+              if (draftHolds()) {
+                wasHeld = true
+                setHolding(id, true)
+                while (draftHolds()) await sleep(DRAFT_POLL_MS)
+                setHolding(id, false)
+                // Their Enter is the last thing that touched the composer, so the gap runs from it.
+                lastAt.set(id, now())
+              }
+              if (dialogHolds()) await untilTypeable(id)
+              const last = lastAt.get(id)
+              if (last !== undefined) {
+                const since = now() - last
+                if (since < gapMs) await sleep(gapMs - since)
+              }
+              // Asked again after the gap: a prompt can open during it.
+              if (!draftHolds() && !dialogHolds()) break
             }
-            if (dialogHolds()) await untilTypeable(id)
-            const last = lastAt.get(id)
-            if (last !== undefined) {
-              const since = now() - last
-              if (since < gapMs) await sleep(gapMs - since)
+            // Everything below is timed from the write, never from the enqueue: a message that
+            // waited ten minutes on a draft gets the same confirmation window as one sent at once.
+            gen = nudgeGen.get(id) ?? 0
+            // Captured BEFORE the write: a turn that started earlier (the lane was already busy
+            // when we arrived) must not be read as confirmation of a message we hadn't sent yet.
+            seen = confirmGen.get(id) ?? 0
+
+            const away = diverted.get(id)
+            if (away) {
+              written()
+              try { away(text) } catch { /* the new owner reports its own failures */ }
+              return true
             }
-            // Asked again after the gap: a prompt can open during it.
-            if (!draftHolds() && !dialogHolds()) break
+            if (opts?.onlyIf && !opts.onlyIf(wasHeld)) { written(); return false }
+            // Still a draft here only when `deliverNow` released this message over it.
+            intoDraft = hasDraft(id)
+            // ONE WRITE for the images and the text, so main's gate passes or holds them together.
+            const images = opts?.images?.length ? `\x1b[200~${stripControlChars(opts.images.join(' '))}\x1b[201~` : ''
+            if (await put(id, images + submitSequence(text))) break
+            await heldInMain(id)
           }
-          // Everything below is timed from the write, never from the enqueue: a message that
-          // waited ten minutes on a draft gets the same confirmation window as one sent at once.
-          const gen = nudgeGen.get(id) ?? 0
-          // Captured BEFORE the write: a turn that started earlier (the lane was already busy
-          // when we arrived) must not be read as confirmation of a message we hadn't sent yet.
-          const seen = confirmGen.get(id) ?? 0
           const cancelled = () => (nudgeGen.get(id) ?? 0) !== gen
           const confirmed = () => (confirmGen.get(id) ?? 0) !== seen
-
-          const away = diverted.get(id)
-          if (away) {
-            written()
-            try { away(text) } catch { /* the new owner reports its own failures */ }
-            return true
-          }
-          if (opts?.onlyIf && !opts.onlyIf(wasHeld)) { written(); return false }
-          // Still a draft here only when `deliverNow` released this message over it.
-          const intoDraft = hasDraft(id)
-          if (opts?.images?.length) deps.write(id, `\x1b[200~${stripControlChars(opts.images.join(' '))}\x1b[201~`)
-          deps.write(id, submitSequence(text))
           written()
           if (intoDraft) deps.clearUnsentInput?.(id)
           const writtenAt = now()
@@ -631,12 +673,19 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
             await sleep(Math.min(CONFIRM_POLL_MS, deadline - now()))
           }
           // NO RESCUE CR INTO A PROMPT. A permission prompt can open after the paste went in; a bare
-          // Return then approves it. Wait for it to close, then decide as below.
-          while (dialogs.has(id) && !confirmed() && !cancelled()) {
-            dialogHeld.add(id)
-            await sleep(DIALOG_POLL_MS)
+          // Return then approves it. Wait for it to close, then decide as below. The CR itself goes
+          // through main's gate, and a refusal waits here again.
+          let rescued = false
+          for (;;) {
+            while (dialogs.has(id) && !confirmed() && !cancelled()) {
+              dialogHeld.add(id)
+              await sleep(DIALOG_POLL_MS)
+            }
+            dialogHeld.delete(id)
+            if (confirmed() || cancelled()) break
+            if (await put(id, '\r')) { rescued = true; break }
+            await heldInMain(id)
           }
-          dialogHeld.delete(id)
           // DETACHED, deliberately. Waiting for the verdict inside the chain would make every
           // submission hold its terminal for the whole confirmation window, so a burst of
           // dispatches to one lane — the exact thing the coordinator's charter encourages —
@@ -695,7 +744,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
             watchDelivery(true)
             return true
           }
-          deps.write(id, '\r')
+          if (!rescued) return true
           lastAt.set(id, now())
           // Still open-loop past this point unless someone is watching, so give the rescue its
           // own window and then say so. No second CR: if a bare CR did not commit it, another
@@ -736,7 +785,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       else dialogs.delete(id)
     },
     heldForDialog(id) {
-      return dialogHeld.has(id) ? unwrittenCount.get(id) ?? 0 : 0
+      return dialogHeld.has(id) || mainHeld.has(id) ? unwrittenCount.get(id) ?? 0 : 0
     },
     pending(id) {
       return awaiting.get(id)
@@ -795,7 +844,8 @@ export function onSubmissionLedger(l: SubmissionLedger) {
 /** The app-wide queue. Terminal writes already go through an ordered per-terminal write
  *  queue in the bridge (byte ordering); this adds the SUBMISSION spacing on top. */
 export const submitQueue = createSubmitQueue({
-  write: (id, data) => window.operator.terminalWrite(id, data),
+  // Through main's gate, never `terminalWrite`: that one is the person's keys and is not checked.
+  write: (id, data) => window.operator.terminalSubmitWrite(id, data),
   onUndelivered: (id, text) => undeliveredHandler?.(id, text),
   onSubmit: (id, text) => submitHandler?.(id, text),
   hasUnsentInput,

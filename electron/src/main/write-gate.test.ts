@@ -1,0 +1,168 @@
+// THE CHECK IN MAIN AT WRITE TIME (review M1, 2026-12-07): Operator's writes are refused while the
+// lane's session descriptor says `waiting`, or cannot be read; the person's keys are not checked.
+import { describe, it, expect, afterAll, beforeEach } from 'vitest'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readLaneDescriptorSync, gateVerdict, createSubmitWriter, type GateLane } from './write-gate'
+import { Transcript } from './transcript'
+import type { BusSession } from './session-bus'
+
+const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-gate-'))
+const DIR = join(SANDBOX, 'sessions')
+mkdirSync(DIR, { recursive: true })
+afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
+beforeEach(() => { for (const f of readdirSync(DIR)) unlinkSync(join(DIR, f)) })
+
+const SID = '479123b8-bbb4-4813-968f-a88c30876d67'
+const NEXT = '5e0c1d2a-0000-4000-8000-000000000001'
+const SPAWNED = 1_800_000_000_000
+const alive = (pid: number) => pid !== 4
+
+/** Write a descriptor file the way Claude Code does: `<pid>.json`. */
+function put(pid: number, o: Record<string, unknown> = {}) {
+  writeFileSync(join(DIR, `${pid}.json`), JSON.stringify({
+    pid, sessionId: SID, messagingSocketPath: `/tmp/cc-socks/${pid}.sock`, startedAt: SPAWNED + 2000, status: 'idle', ...o,
+  }))
+}
+const lane = (o: Partial<GateLane> = {}): GateLane => ({ sessionIds: [SID], spawnedAtMs: SPAWNED, descriptorSeen: true, ...o })
+const read = (l: GateLane) => readLaneDescriptorSync(l, DIR, alive)
+
+describe('readLaneDescriptorSync', () => {
+  it('finds the lane by session id, with or without the pid hint', () => {
+    put(11, { status: 'waiting', waitingFor: 'permission prompt' })
+    expect(read(lane()).bus?.status).toBe('waiting')
+    expect(read(lane({ pidHint: 11 })).bus?.pid).toBe(11)
+  })
+
+  it('a stale pid hint falls back to the folder', () => {
+    put(12)
+    expect(read(lane({ pidHint: 99 })).bus?.pid).toBe(12)
+  })
+
+  it('ignores a dead process and one that started well before the pty', () => {
+    put(4, { status: 'waiting' }) // `alive` says pid 4 is gone
+    put(13, { status: 'waiting', startedAt: SPAWNED - 10 * 60_000 })
+    expect(read(lane()).bus).toBeUndefined()
+  })
+
+  it('prefers the id the tailer follows (continuedIn) over the launch id', () => {
+    put(14, { status: 'idle' })
+    put(15, { sessionId: NEXT, status: 'waiting', waitingFor: 'permission prompt' })
+    expect(read(lane({ sessionIds: [NEXT, SID] })).bus?.pid).toBe(15)
+  })
+
+  it('a missing folder is "no descriptor", an unreadable one an error', () => {
+    expect(readLaneDescriptorSync(lane(), join(SANDBOX, 'nope'), alive)).toEqual({})
+    const file = join(SANDBOX, 'a-file')
+    writeFileSync(file, '')
+    expect(readLaneDescriptorSync(lane(), file, alive).error).toBe(true)
+  })
+})
+
+describe('gateVerdict', () => {
+  const bus = (status: string, waitingFor?: string): BusSession => ({ pid: 1, sessionId: SID, socketPath: '/s', status, waitingFor })
+
+  it('refuses every kind of `waiting`, known value or not', () => {
+    for (const w of ['permission prompt', 'input needed', 'dialog open', 'sandbox request', 'worker request', 'permission_prompt', undefined]) {
+      expect(gateVerdict(lane(), { bus: bus('waiting', w) })).toMatchObject({ ok: false, reason: 'waiting' })
+    }
+  })
+
+  it('lets idle, busy and shell through', () => {
+    for (const s of ['idle', 'busy', 'shell']) expect(gateVerdict(lane(), { bus: bus(s) }).ok).toBe(true)
+  })
+
+  it('holds a status it does not know', () => {
+    expect(gateVerdict(lane(), { bus: bus('reviewing') })).toMatchObject({ ok: false, reason: 'unknown-status' })
+  })
+
+  it('holds a lane whose descriptor it saw before and cannot find now', () => {
+    expect(gateVerdict(lane({ descriptorSeen: true }), {})).toMatchObject({ ok: false, reason: 'no-descriptor' })
+  })
+
+  it('lets through a lane that never had a descriptor (the tailer logs it), and an untracked terminal', () => {
+    expect(gateVerdict(lane({ descriptorSeen: false }), {}).ok).toBe(true)
+    expect(gateVerdict(null, {}).ok).toBe(true)
+  })
+
+  it('holds when the folder cannot be read', () => {
+    expect(gateVerdict(lane(), { error: true })).toMatchObject({ ok: false, reason: 'read-failed' })
+  })
+})
+
+describe('createSubmitWriter', () => {
+  function writer(state: { bus?: BusSession; error?: true }, gl: GateLane | null = lane(), live = true) {
+    const writes: string[] = []
+    const logs: string[] = []
+    const noted: Array<BusSession | undefined> = []
+    const w = createSubmitWriter({
+      isAlive: () => live,
+      write: (_id, data) => { writes.push(data) },
+      gateLane: () => gl,
+      noteGateRead: (_id, b) => { noted.push(b) },
+      read: () => state,
+      log: (l) => logs.push(l),
+    })
+    return { w, writes, logs, noted, state }
+  }
+  const bus = (status: string, waitingFor?: string): BusSession => ({ pid: 7, sessionId: SID, socketPath: '/s', status, waitingFor })
+
+  it('writes when the lane is free, and remembers where the descriptor was', () => {
+    const { w, writes, noted } = writer({ bus: bus('idle') })
+    expect(w('t1', 'hello\r')).toBe('written')
+    expect(writes).toEqual(['hello\r'])
+    expect(noted[0]?.pid).toBe(7)
+  })
+
+  it('refuses at a permission prompt and writes nothing', () => {
+    const { w, writes } = writer({ bus: bus('waiting', 'permission prompt') })
+    expect(w('t1', 'hello\r')).toBe('held')
+    expect(w('t1', '\r')).toBe('held')
+    expect(writes).toEqual([])
+  })
+
+  it('a dead pty is `gone`, not held: nothing to wait for', () => {
+    const { w, writes } = writer({ bus: bus('waiting', 'permission prompt') }, lane(), false)
+    expect(w('t1', 'x')).toBe('gone')
+    expect(writes).toEqual([])
+  })
+
+  it('logs a refusal once per lane and reason, again after a write went through', () => {
+    const s: { bus?: BusSession } = { bus: bus('waiting', 'permission prompt') }
+    const { w, logs } = writer(s)
+    w('t1', 'a'); w('t1', 'a'); w('t1', 'a')
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toContain('waiting')
+    s.bus = bus('idle')
+    w('t1', 'a')
+    s.bus = bus('waiting', 'dialog open')
+    w('t1', 'a')
+    expect(logs).toHaveLength(2)
+  })
+})
+
+describe('Transcript.gateLane', () => {
+  it('is null for an untracked terminal and names the launch id for a tracked one', () => {
+    const tr = new Transcript()
+    expect(tr.gateLane('t9')).toBeNull()
+    tr.register('t1', { claudeSessionId: SID, cwd: '/tmp/x', permissionMode: null, projectId: 'p' })
+    const gl = tr.gateLane('t1')!
+    expect(gl.sessionIds).toEqual([SID])
+    expect(gl.descriptorSeen).toBe(false)
+    tr.noteGateRead('t1', { pid: 31, sessionId: SID, socketPath: '/s', status: 'idle' })
+    expect(tr.gateLane('t1')).toMatchObject({ pidHint: 31, descriptorSeen: true })
+  })
+})
+
+describe('the IPC seam', () => {
+  it('Operator\'s writes and the person\'s keys are separate methods, and only the gated one is checked', async () => {
+    const { SPEC } = await import('../shared/operator-api')
+    expect(SPEC.terminalSubmitWrite).toMatchObject({ delivery: 'invoke', impl: 'native' })
+    expect(SPEC.terminalWrite).toMatchObject({ delivery: 'send', impl: 'native' })
+    const { readFileSync } = await import('node:fs')
+    const ipc = readFileSync(join(__dirname, 'ipc.ts'), 'utf8')
+    expect(ipc).toMatch(/terminalSubmitWrite: async \(id, data\) => submitWrite\(/)
+    expect(ipc).toMatch(/terminalWrite: \(id, data\) => d\.terminals\.write\(id, data\)/)
+  })
+})

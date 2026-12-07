@@ -303,7 +303,6 @@ describe('no write path bypasses the submit queue', () => {
     'components/terminal/TerminalPane.tsx': 3,
     'views/DashboardView.tsx': 1,
     'lib/interrupt.ts': 1,
-    'lib/submit-queue.ts': 1,
   }
   // Every renderer source, as text (the pattern lib/chrome.test.ts uses). Keys are `../<path>`, or
   // `./<file>` for this directory.
@@ -319,5 +318,16 @@ describe('no write path bypasses the submit queue', () => {
     // env.d.ts declares the method; it calls nothing.
     delete found['env.d.ts']
     expect(found).toEqual(ALLOWED)
+  })
+
+  it('Operator\'s own writes take the gated method, and only the queue calls it', () => {
+    const found: Record<string, number> = {}
+    for (const [path, text] of Object.entries(SOURCES)) {
+      if (/\.test\.tsx?$/.test(path)) continue
+      const n = (text.match(/\bterminalSubmitWrite\(/g) ?? []).length
+      if (n) found[path.startsWith('./') ? `lib/${path.slice(2)}` : path.replace(/^\.\.\//, '')] = n
+    }
+    delete found['env.d.ts']
+    expect(found).toEqual({ 'lib/submit-queue.ts': 1 })
   })
 })
