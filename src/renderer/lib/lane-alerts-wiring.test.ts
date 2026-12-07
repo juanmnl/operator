@@ -1,0 +1,50 @@
+import { describe, it, expect } from 'vitest'
+
+// Lane-alert wiring in DashboardView (needs-you review, 2026-12-07). DashboardView has no unit tests
+// of its own, so these rules are pinned against its source, as lifecycle-wiring.test.ts does.
+
+const SOURCES = import.meta.glob('../views/DashboardView.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>
+const raw = Object.values(SOURCES)[0]
+
+/** Comments stripped, so the checks read code and not the prose about it. */
+const src = raw
+  .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+  .replace(/(^|[^:])\/\/[^\n]*/g, (m, p1) => p1 + ' '.repeat(Math.max(0, m.length - p1.length)))
+
+/** The text of `const <name> = …` up to the next top-level `const` of the component. */
+function bodyOf(name: string): string {
+  const at = src.search(new RegExp(`const ${name}(: [^=]+)? = `))
+  expect(at, `${name} is declared`).toBeGreaterThan(-1)
+  const next = src.indexOf('\n  const ', at + 1)
+  return src.slice(at, next === -1 ? undefined : next)
+}
+
+describe('queued dispatches keep who dispatched them (review M3)', () => {
+  it('addProjectTask takes fromRoleId and stamps it on the task', () => {
+    const add = bodyOf('addProjectTask')
+    expect(add).toMatch(/source\?: ProjectTask\['source'\], fromRoleId\?: string\)/)
+    expect(add).toContain('...(fromRoleId ? { fromRoleId } : {})')
+  })
+
+  it('every queue path in the dispatch delivery passes it', () => {
+    const calls = src.match(/\baddTask\([^)]*\)/g) ?? []
+    expect(calls.length).toBeGreaterThanOrEqual(2) // the plain queue/failed launch, and the retire's queued task
+    for (const c of calls) expect(c).toMatch(/, taskFrom\)$/)
+    // And the running ones take the same value, not the live tab's role.
+    for (const c of src.match(/\baddRunning\([^\n]*/g) ?? []) expect(c).toMatch(/, taskFrom\)/)
+  })
+
+  it('the dispatcher comes from the record first, then the sending tab', () => {
+    expect(src).toContain('const taskFrom = fromRoleId ?? srcTab?.roleId')
+  })
+
+  it('an approval, a retry and an assign pass the record’s fromRoleId, not only a live tab', () => {
+    for (const name of ['approveDispatch', 'retryDispatch', 'assignDispatch']) {
+      expect(bodyOf(name), name).toContain('fromRoleId: rec.fromRoleId')
+    }
+  })
+
+  it('starting a queued task keeps its fields (markTasksRunning spreads the task)', () => {
+    expect(bodyOf('markTasksRunning')).toMatch(/\{ \.\.\.t, status: 'running' as const/)
+  })
+})

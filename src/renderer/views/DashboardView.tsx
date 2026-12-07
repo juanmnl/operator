@@ -1648,10 +1648,12 @@ export function DashboardView() {
   }, [openFolderAsProject])
 
   // --- Project task backlog (race-safe functional updates) ------------------------------
-  const addProjectTask = useCallback((projectId: string, text: string, roleId?: string, source?: ProjectTask['source']) => {
+  // `fromRoleId`: the role of the lane that dispatched it, as `addRunningTask` takes it. A queued task
+  // keeps it when it later starts (`markTasksRunning` spreads the task).
+  const addProjectTask = useCallback((projectId: string, text: string, roleId?: string, source?: ProjectTask['source'], fromRoleId?: string) => {
     const t = text.trim()
     if (!t) return
-    const task: ProjectTask = { id: crypto.randomUUID(), text: t, roleId, createdAt: new Date().toISOString(), ...(source ? { source } : {}) }
+    const task: ProjectTask = { id: crypto.randomUUID(), text: t, roleId, createdAt: new Date().toISOString(), ...(source ? { source } : {}), ...(fromRoleId ? { fromRoleId } : {}) }
     setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, tasks: [...(p.tasks ?? []), task] } : p)))
     // Returned for the retire path, which queues the task before it ends the old lane and marks
     // that same task running once the fresh lane is up. Every other caller ignores it.
@@ -2347,12 +2349,16 @@ export function DashboardView() {
   // pending dispatch that delivered through a second, near-identical code path would be a
   // guarantee nobody could check; this way "approved" is literally "what would have happened".
   // Held in a ref (the file's idiom for a mount-once subscription reaching fresh state).
-  const deliverDispatchRef = useRef<(a: { id: string; roleToken: string; task: string; terminalId?: string; projectId: string; approving?: boolean }) => void>(() => {})
-  deliverDispatchRef.current = ({ id, roleToken, task, terminalId, projectId, approving }) => {
+  // `fromRoleId`: who dispatched it, from the dispatch record, for an approval, retry or assign. The
+  // sender's tab may be suspended or closed by then, and the task still names who to tell.
+  const deliverDispatchRef = useRef<(a: { id: string; roleToken: string; task: string; terminalId?: string; projectId: string; approving?: boolean; fromRoleId?: string }) => void>(() => {})
+  deliverDispatchRef.current = ({ id, roleToken, task, terminalId, projectId, approving, fromRoleId }) => {
       const { terminals: tabs, projects: projs, addProjectTask: addTask, addRunningTask: addRunning, pushToast: toast, logDispatch: log } = dispatchRef.current
       // The sending tab, unless it is stamped with ANOTHER project: terminal ids restart every run, so
       // an id alone can name a different lane than the one that asked (X5).
       const srcTab = tabs.find((t) => t.id === terminalId && (!t.projectId || t.projectId === projectId))
+      // Stamped on the task (lib/lane-alerts).
+      const taskFrom = fromRoleId ?? srcTab?.roleId
       const project = projs.find((p) => p.id === projectId)
       // NEVER A SILENT RETURN. This line used to be `if (!project) return` with nothing before
       // it: no log row, no toast, no trace anywhere. It is the "2/9 dispatches vanished
@@ -2422,7 +2428,7 @@ export function DashboardView() {
         // readiness: the lane may have been resumed or launched a moment ago and still be starting.
         void submitWhenReady(tab.id, d.task)
         // track it as running on the lane (with its dir, so the diff link resolves)
-        addRunning(project.id, d.task, role.id, tab.id, { cwd: tab.cwd, sourceCwd: tab.sourceCwd, worktreeBranch: tab.worktreeBranch, worktreeBase: tab.worktreeBase }, source, srcTab?.roleId)
+        addRunning(project.id, d.task, role.id, tab.id, { cwd: tab.cwd, sourceCwd: tab.sourceCwd, worktreeBranch: tab.worktreeBranch, worktreeBase: tab.worktreeBase }, source, taskFrom)
         record('sent')
         toast({ text: `Dispatched to ${role.name}`, kind: 'info', detail: preview })
       } else if (route.kind === 'finishing') {
@@ -2461,8 +2467,8 @@ export function DashboardView() {
         // the fresh lane.
         const retiring = route.kind === 'retire' && !inflight ? route.tab : undefined
         const trackOrQueue = (tab: TerminalTab | undefined) => {
-          if (tab) addRunning(project.id, d.task, role.id, tab.id, { cwd: tab.cwd, sourceCwd: tab.sourceCwd, worktreeBranch: tab.worktreeBranch, worktreeBase: tab.worktreeBase }, source, srcTab?.roleId)
-          else addTask(project.id, d.task, role.id, source)
+          if (tab) addRunning(project.id, d.task, role.id, tab.id, { cwd: tab.cwd, sourceCwd: tab.sourceCwd, worktreeBranch: tab.worktreeBranch, worktreeBase: tab.worktreeBase }, source, taskFrom)
+          else addTask(project.id, d.task, role.id, source, taskFrom)
         }
         // RECORDED BEFORE THE LAUNCH STARTS: the retire corrects this record from inside the launch,
         // and one of its branches does so before its first await.
@@ -2502,7 +2508,7 @@ export function DashboardView() {
           const launch = (async (): Promise<LaunchResult> => {
             try {
               if (retiring) {
-                queuedId = addTask(project.id, d.task, role.id, source)
+                queuedId = addTask(project.id, d.task, role.id, source, taskFrom)
                 const session = sessionsRef.current.find((s) => s.terminalId === retiring.id)
                 // Never launch a second lane beside one that is still running: without its session
                 // there is nothing to close, and the task stays queued.
@@ -2679,7 +2685,7 @@ export function DashboardView() {
     const srcTab = terminalsRef.current.find((t) => t.roleId === rec.fromRoleId && t.projectId === projectId && !t.ended)
     deliverDispatchRef.current({
       id, roleToken: rec.toRoleId ?? '', task: rec.task,
-      terminalId: srcTab?.id, projectId, approving: true,
+      terminalId: srcTab?.id, projectId, approving: true, fromRoleId: rec.fromRoleId,
     })
   }, [])
 
@@ -2741,7 +2747,7 @@ export function DashboardView() {
     if (targetTab) void submitQueue.clearComposer(targetTab.id, composerLines(rec.task))
     deliverDispatchRef.current({
       id, roleToken: rec.toRoleId ?? '', task: rec.task,
-      terminalId: srcTab?.id, projectId, approving: true,
+      terminalId: srcTab?.id, projectId, approving: true, fromRoleId: rec.fromRoleId,
     })
   }, [])
 
@@ -2759,7 +2765,7 @@ export function DashboardView() {
     const srcTab = terminalsRef.current.find((t) => t.roleId === rec.fromRoleId && t.projectId === projectId && !t.ended)
     deliverDispatchRef.current({
       id, roleToken: roleId, task: rec.task,
-      terminalId: srcTab?.id, projectId, approving: true,
+      terminalId: srcTab?.id, projectId, approving: true, fromRoleId: rec.fromRoleId,
     })
   }, [])
 
