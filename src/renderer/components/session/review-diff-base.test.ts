@@ -29,6 +29,7 @@ beforeEach(() => {
   ;(window as unknown as { operator: unknown }).operator = {
     worktreeDiff: async (path: string, base?: string) => {
       calls.push({ path, base })
+      if (base === 'renamed-away') return { branch: committed.branch, files: [], diff: '', baseMissing: true }
       return base ? committed : { branch: committed.branch, files: [], diff: '' }
     },
     // Everything is committed: nothing left in `git status`.
@@ -72,5 +73,21 @@ describe('Review on a worktree whose changes are all committed', () => {
     const merge = buttons.find((b) => b.textContent?.startsWith('Merge'))!
     expect(commit.disabled).toBe(true)
     expect(merge.disabled).toBe(false)
+  })
+})
+
+describe('Review when the lane\'s base branch cannot be found (Review M4)', () => {
+  // merge-base failed (base renamed or deleted, unrelated history) and main fell back to HEAD. A
+  // fully committed lane then shows "0 files" with Merge enabled, which is the symptom the base
+  // diff fixed. The panel names the missing base instead.
+  it('says the base was not found and that only uncommitted changes show', async () => {
+    await render('renamed-away')
+    const note = host.querySelector('[data-base-missing]')
+    expect(note?.textContent).toBe('Base renamed-away not found: showing uncommitted changes only')
+  })
+
+  it('says nothing when the base resolves', async () => {
+    await render('main')
+    expect(host.querySelector('[data-base-missing]')).toBeNull()
   })
 })

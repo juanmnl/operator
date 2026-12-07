@@ -1078,6 +1078,9 @@ export interface WorktreeDiff {
   branch?: string
   files: FileChange[]
   diff: string
+  /** `worktreeDiff` was given a base git could not resolve, so the diff is against HEAD: only the
+   *  uncommitted changes. */
+  baseMissing?: boolean
 }
 
 // Usage & cost (parsed from ~/.claude transcripts)

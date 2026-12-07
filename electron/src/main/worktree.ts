@@ -349,12 +349,16 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
 }
 
 interface FileChange { path: string; status: string; added: number; removed: number }
-export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string }
+export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string; baseMissing?: boolean }
 
 export async function worktreeDiff(path: string, base?: string): Promise<WorktreeDiff> {
   // Against HEAD by default. With a `base`, diff from the MERGE-BASE instead, which spans the
   // lane's committed work too — an agent that commits would otherwise read as "no changes".
-  const against = (base ? await gitOk(path, ['merge-base', base, 'HEAD']) : null) ?? 'HEAD'
+  // A base that git cannot resolve (renamed, deleted, unrelated history) falls back to HEAD and
+  // says so in `baseMissing`: silently, a fully committed lane read as "0 files" (Review M4).
+  const mergeBase = base ? await gitOk(path, ['merge-base', base, 'HEAD']) : null
+  const baseMissing = !!base && mergeBase == null
+  const against = mergeBase ?? 'HEAD'
   const branch = await gitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
   const porcelain = (await gitOk(path, ['status', '--porcelain'])) ?? ''
 
@@ -393,7 +397,7 @@ export async function worktreeDiff(path: string, base?: string): Promise<Worktre
     if (entry) entry.added = lines
   }
 
-  return { branch: branch || undefined, files, diff }
+  return { branch: branch || undefined, files, diff, ...(baseMissing ? { baseMissing: true } : {}) }
 }
 
 /** The DURABLE diff for a done task, from the source repo, after the worktree directory is gone

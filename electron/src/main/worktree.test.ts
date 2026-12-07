@@ -448,6 +448,23 @@ describe('merge, discard, and the guards around them', () => {
     expect(d.diff).toContain('+changed')
   })
 
+  it('worktreeDiff flags a base it cannot resolve instead of falling back to HEAD silently (Review M4)', async () => {
+    const repo = scratchRepo()
+    const lane = await wt.createWorktree(repo)
+    writeFileSync(join(lane.path, 'committed.txt'), 'already in\n')
+    await wt.commitAll(lane.path, 'lane work')
+    writeFileSync(join(lane.path, 'uncommitted.txt'), 'not yet\n')
+
+    // A base that was renamed or deleted in the source repo: merge-base fails.
+    const gone = await wt.worktreeDiff(lane.path, 'renamed-away')
+    expect(gone.baseMissing).toBe(true)
+    expect(gone.files.map((f) => f.path)).toEqual(['uncommitted.txt'])
+
+    // A base that resolves, and no base at all, carry no flag.
+    expect((await wt.worktreeDiff(lane.path, 'main')).baseMissing).toBeUndefined()
+    expect((await wt.worktreeDiff(lane.path)).baseMissing).toBeUndefined()
+  })
+
   it('counts added/removed lines per file', async () => {
     const repo = scratchRepo()
     const lane = await wt.createWorktree(repo)

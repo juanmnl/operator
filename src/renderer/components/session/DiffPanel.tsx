@@ -49,8 +49,9 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
   const [confirmDiscard, setConfirmDiscard] = useState(false)
 
   // Against the lane's BASE branch, from their merge-base: lanes commit before they release a
-  // worktree, and against HEAD that committed work read as "0 files". Without a base (a lane in
-  // the main checkout) it is the uncommitted diff, as before.
+  // worktree, and against HEAD that committed work read as "0 files". Without a base it is the
+  // uncommitted diff, as before. A base git cannot find also gives the uncommitted diff, and the
+  // panel says so (`baseMissing`).
   const reload = useCallback(async () => {
     const [diff, status] = await Promise.all([
       window.operator.worktreeDiff(worktreePath, baseBranch),
@@ -148,6 +149,15 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
           ×
         </button>
       </div>
+
+      {data?.baseMissing && baseBranch && (
+        <div data-base-missing style={{
+          padding: '6px 14px', flexShrink: 0, fontSize: 11,
+          color: 'var(--color-warning)', borderBottom: '1px solid var(--border)',
+        }}>
+          {`Base ${baseBranch} not found: showing uncommitted changes only`}
+        </div>
+      )}
 
       {/* Body — the one diff renderer. */}
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
