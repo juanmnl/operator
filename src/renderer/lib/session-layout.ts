@@ -77,6 +77,29 @@ export function withoutDesign(l: SessionLayout): SessionLayout {
   return { ...l, mainView, panelTab: 'preview', panelOpen }
 }
 
+/** The layout on screen for a stored one: the defaults filled in, and through `withoutDesign`
+ *  while the Design view is off. Anything that reads the stored map to decide what a control does
+ *  reads it through here. Read raw, a panel stored open on Design counted as open while the screen
+ *  showed it closed, so the first press of the panel toggle closed nothing (Review M2, 2026-12-07). */
+export function shownLayout(stored: SessionLayout | undefined, design: boolean): SessionLayout {
+  const l = { ...DEFAULT_LAYOUT, ...stored }
+  return design ? l : withoutDesign(l)
+}
+
+/** The side panel's tabs: Preview, and Design while that view is on. */
+export function panelTabsFor(design: boolean): PanelTab[] {
+  return design ? ['design', 'preview'] : ['preview']
+}
+
+/** The panel toggle has nothing to open: every tab the panel offers is the surface the main view
+ *  already shows. Opening it would move that surface into the panel, sending the main view to the
+ *  Console and reloading the page, so the toggle is disabled instead. With the Design view off that
+ *  is any time the main view shows Preview (Review M1, 2026-12-07). An open panel can always be
+ *  closed. `l` is the layout on screen (`shownLayout`). */
+export function panelToggleBlocked(l: SessionLayout, design: boolean): boolean {
+  return !l.panelOpen && panelTabsFor(design).every((t) => t === l.mainView)
+}
+
 /** Persisted layouts, COERCED to values this build still has.
  *
  *  `mainView` used to include `'chat'` and `'files'`, and every install that ever opened one has

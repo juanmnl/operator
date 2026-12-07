@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  applyLayout, coerceLayouts, withoutDesign, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
+  applyLayout, coerceLayouts, withoutDesign, shownLayout, panelToggleBlocked, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
   DEFAULT_LAYOUT, PREVIEW_PANEL_MIN_W, MIN_CONSOLE_W,
   type SessionLayout, type MainView, type PanelTab,
 } from './session-layout'
@@ -174,6 +174,44 @@ describe('the Design view turned off (lib/design-view)', () => {
   it('returns a layout without Design unchanged', () => {
     const l = layout({ mainView: 'preview', panelTab: 'preview' })
     expect(withoutDesign(l)).toBe(l)
+  })
+})
+
+describe('the panel toggle with nothing to open (Review M1, 2026-12-07)', () => {
+  // With the Design view off the panel's only tab is Preview. On main-view Preview, opening it
+  // moved Preview into the panel and sent the main view to the Console; a second press closed the
+  // panel and left the Console. The toggle is disabled there instead.
+  it('is blocked on main-view Preview with Design off', () => {
+    expect(panelToggleBlocked(layout({ mainView: 'preview', panelOpen: false, panelTab: 'preview' }), false)).toBe(true)
+  })
+
+  it('is blocked whatever tab is stored, because the screen shows the panel on Preview', () => {
+    const shown = shownLayout(layout({ mainView: 'preview', panelOpen: false, panelTab: 'design' }), false)
+    expect(panelToggleBlocked(shown, false)).toBe(true)
+  })
+
+  it('is not blocked on the Console or on Design', () => {
+    expect(panelToggleBlocked(layout({ mainView: 'terminal' }), false)).toBe(false)
+    expect(panelToggleBlocked(layout({ mainView: 'design', panelTab: 'preview' }), true)).toBe(false)
+  })
+
+  it('is not blocked with Design on: the panel can show Design beside Preview', () => {
+    expect(panelToggleBlocked(layout({ mainView: 'preview', panelOpen: false, panelTab: 'design' }), true)).toBe(false)
+  })
+
+  it('never stops an open panel from closing', () => {
+    expect(panelToggleBlocked(layout({ mainView: 'terminal', panelOpen: true, panelTab: 'preview' }), false)).toBe(false)
+  })
+
+  it('every unblocked toggle with Design off keeps Preview where it was', () => {
+    for (const prev of ALL_STATES) {
+      const shown = shownLayout(prev, false)
+      if (panelToggleBlocked(shown, false)) continue
+      const next = applyLayout(shown, { panelOpen: !shown.panelOpen })
+      const previewWas = shown.mainView === 'preview' ? 'main' : shown.panelOpen ? 'panel' : 'none'
+      const previewIs = next.mainView === 'preview' ? 'main' : next.panelOpen ? 'panel' : 'none'
+      if (previewWas === 'main') expect(previewIs, JSON.stringify(prev)).toBe('main')
+    }
   })
 })
 

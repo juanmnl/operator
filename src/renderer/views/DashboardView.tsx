@@ -100,7 +100,7 @@ import { isStaleTask, taskAgeDays, splitStale, describeSkipped } from '../lib/ta
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
-  applyLayout, coerceLayouts, withoutDesign, panelDragBounds, clampPanelW, halfPanelW, DEFAULT_LAYOUT, PANEL_MIN_W,
+  applyLayout, coerceLayouts, withoutDesign, shownLayout, panelTabsFor, panelToggleBlocked, panelDragBounds, clampPanelW, halfPanelW, DEFAULT_LAYOUT, PANEL_MIN_W,
   PREVIEW_PANEL_MIN_W, consoleMinWidth, placePanel,
   type MainView, type PanelTab, type SessionLayout, type LayoutPatch,
 } from '../lib/session-layout'
@@ -368,16 +368,16 @@ export function DashboardView() {
   sessionLayoutsRef.current = sessionLayouts
   const activeSessionIdRef = useRef<string | null>(null)
   useEffect(() => { activeSessionIdRef.current = activeSessionId }, [activeSessionId])
-  const storedLayout = activeSessionId ? sessionLayouts[activeSessionId] : undefined
-  const activeLayout = storedLayout && !designView ? withoutDesign(storedLayout) : storedLayout
-  const mainView: MainView = activeLayout?.mainView ?? DEFAULT_LAYOUT.mainView
-  const panelOpen = activeLayout?.panelOpen ?? DEFAULT_LAYOUT.panelOpen
+  const activeLayout = shownLayout(activeSessionId ? sessionLayouts[activeSessionId] : undefined, designView)
+  const mainView: MainView = activeLayout.mainView
+  const panelOpen = activeLayout.panelOpen
   const panelOpenRef = useRef(panelOpen)
   panelOpenRef.current = panelOpen
-  const panelTab: PanelTab = activeLayout?.panelTab ?? DEFAULT_LAYOUT.panelTab
+  const panelTab: PanelTab = activeLayout.panelTab
+  const panelToggleOff = panelToggleBlocked(activeLayout, designView)
   // (The roster is PROJECT-level now — it lives in the ProjectView opened from the
   // project title, not per-session here.)
-  const panelTabs: PanelTab[] = designView ? ['design', 'preview'] : ['preview']
+  const panelTabs = panelTabsFor(designView)
   const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'preview'
   const previewInPanel = panelOpen && effPanelTab === 'preview'
   const patchLayout = useCallback((patch: LayoutPatch) => {
@@ -518,7 +518,10 @@ export function DashboardView() {
   }, [patchLayout, beginLayoutMove, cardWFor, sidebarCollapsed])
   const togglePanel = useCallback(() => {
     const sid = activeSessionIdRef.current
-    setPanelOpen(!(sid ? sessionLayoutsRef.current[sid]?.panelOpen : false))
+    if (!sid) return
+    const shown = shownLayout(sessionLayoutsRef.current[sid], designViewRef.current)
+    if (panelToggleBlocked(shown, designViewRef.current)) return
+    setPanelOpen(!shown.panelOpen)
   }, [setPanelOpen])
   // Scratch terminal (ShellSheet) — opens as a bottom sheet from the main actions
   // footer. `shellStarted` keeps it MOUNTED after first open (so the shell +
@@ -6546,7 +6549,7 @@ export function DashboardView() {
       if (designView) view('design', 'Show Design', 'screens and flows')
       view('preview', 'Show Preview')
       actions.push(
-        { id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel', run: togglePanel },
+        ...(panelToggleOff ? [] : [{ id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel', run: togglePanel }]),
         // One patch, so the move out of the main view and the open land together.
         { id: 'panel-preview', group: 'View', label: 'Side panel: Preview', run: () => setPanelOpen(true, { panelTab: 'preview' }) },
         { id: 'close-session', group: 'Session', label: 'Close this session', hint: '⌘W', run: () => closeOrArmRef.current(activeSession, false, (name) => `Choose Close this session again, or press ⌘W, to close ${name} — it is mid-turn`) },
@@ -7245,6 +7248,7 @@ export function DashboardView() {
               designView={designView}
               panelOpen={panelOpen}
               onTogglePanel={togglePanel}
+              panelToggleDisabled={panelToggleOff}
               sidebarCollapsed={sidebarCollapsed}
               onToggleSidebar={toggleSidebar}
               // A second click on ⋯ closes it: the trigger is not "outside" for the menu's dismiss.
