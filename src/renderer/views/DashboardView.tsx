@@ -5918,7 +5918,7 @@ export function DashboardView() {
 
   // KEYBOARD FOCUS ON APP ACTIVATION (lib/use-refocus-on-activate, rules in lib/refocus). A lane counts as
   // on screen only when its terminal is what you see: the session view, the terminal main view, a live
-  // tab, and neither the activity timeline nor the diff review laid over it. The board and settings
+  // tab, and not the diff review laid over it. The board and settings
   // offer their own primary input instead (`data-primary-input`).
   const activationViewRef = useRef<ActivationView>({})
   {
@@ -6659,7 +6659,7 @@ export function DashboardView() {
     // Static entries
     actions.push(
       { id: 'new-session', group: 'New', label: 'New session (pick folder)', hint: '⌘N', run: handleNewSession },
-      { id: 'agents', group: 'Settings', label: 'Agents — fleet across all projects', run: handleOpenAgents },
+      { id: 'agents', group: 'Settings', label: 'Agents — one team for the whole app', run: handleOpenAgents },
       { id: 'tuning', group: 'Settings', label: 'Tuning — where the window went', run: handleOpenTuning },
       { id: 'prefs', group: 'Settings', label: 'Operator preferences', run: handleOpenPrefs },
       { id: 'globals', group: 'Settings', label: 'Global settings (~/.claude)', run: handleOpenGlobalPrefs },
@@ -7499,7 +7499,7 @@ export function DashboardView() {
         )}
 
         {/* Consolidated action bar — the SINGLE place for session actions (scratch Terminal,
-            Review changes, Activity timeline) + the working dir. Replaces the old
+            Review changes) + the working dir. Replaces the old
             SessionInfoBar strip (deleted — it had no consumer and kept being read as the bottom
             bar), so there's one action surface, not three. It ends in the session's reading:
             context, model · effort, and the plan. */}

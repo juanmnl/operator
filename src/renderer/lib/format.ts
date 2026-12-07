@@ -76,7 +76,8 @@ export function fmtDuration(ms: number): string {
   return `${h}h ${m % 60}m`
 }
 
-/** Fine duration for the activity timeline: 999ms / 1.5s / 35s / 1m 5s.
+/** Fine duration: 999ms / 1.5s / 35s / 1m 5s. Written for the footer's activity timeline, which
+ *  was removed on 2026-12-07; nothing in the app calls it now.
  *  Sub-10s keeps one decimal; ≥60s drops the seconds when they round to zero. */
 export function fmtDur(ms: number): string {
   if (ms < 1000) return `${ms}ms`

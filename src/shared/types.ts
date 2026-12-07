@@ -274,7 +274,7 @@ export interface SessionConfig {
 }
 
 /** A project = a folder/repo (its canonical git root) that owns many sessions over time.
- *  The durable home for a repo's sessions, defaults, roster, and — later — moodboard/context. */
+ *  The durable home for a repo's sessions, defaults and roster. */
 /** Claude Code's four listing modes for a skill. Absent = on.
  *
  *  Its own words, from the CLI binary — kept verbatim because the UI copy must describe the
