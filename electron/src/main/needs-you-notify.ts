@@ -48,8 +48,20 @@ export const LIVE_MAX = 20
 /** A click held for a renderer that is starting is dropped after this: opening a lane a minute after
  *  the click is not what was asked. */
 export const OPEN_MAX_AGE_MS = 60_000
+/** Notification text as plain visible characters (review L8). The question is agent-written, and it
+ *  reaches Notification Center and, with previews on, the lock screen. Only the first line is kept.
+ *  Bidi overrides and isolates (which can reorder what is shown) and zero-width characters are
+ *  removed; other control characters become spaces; runs of whitespace become one space. */
+export function plainText(s: unknown): string {
+  return String(s ?? '')
+    .split(/[\r\n\u2028\u2029]/)[0]
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u061c\ufeff]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
 const clip = (s: unknown, max: number) => {
-  const chars = [...String(s ?? '').split('\n')[0]]
+  const chars = [...plainText(s)]
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('')
 }
 

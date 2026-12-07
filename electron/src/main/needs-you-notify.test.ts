@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createNeedsYouNotifier, LIVE_MAX, OPEN_MAX_AGE_MS, type NotifierDeps } from './needs-you-notify'
+import { createNeedsYouNotifier, plainText, LIVE_MAX, OPEN_MAX_AGE_MS, type NotifierDeps } from './needs-you-notify'
 
 // Fakes only: a real Electron Notification would ask macOS for permission on first show.
 function setup(over: Partial<NotifierDeps> & { focused?: boolean } = {}) {
@@ -66,6 +66,19 @@ describe('needs-you notifier', () => {
     notifier.notify({ laneKey: 't1', title: 'x'.repeat(500), body: `first\n${'secret '.repeat(50)}` })
     expect([...shown[0].title]).toHaveLength(120)
     expect(shown[0].body).toBe('first')
+  })
+
+  // Review L8.
+  it('strips control, bidi and zero-width characters, keeps one line, and collapses whitespace', () => {
+    expect(plainText('Which\tbranch\u0007  should\u00a0I   use?')).toBe('Which branch should I use?')
+    expect(plainText('pay \u202Etxt.exe\u202C now')).toBe('pay txt.exe now')
+    expect(plainText('a\u200Bb\u200Dc\uFEFFd\u2066e\u2069')).toBe('abcde')
+    expect(plainText('first\rsecond')).toBe('first')
+    expect(plainText('first\u2028second')).toBe('first')
+    expect(plainText('  \u0000 ')).toBe('')
+    const { notifier, shown } = setup()
+    notifier.notify({ laneKey: 'k', title: 'thing\u202E · Code', body: 'Which\tbranch?\r\nmore' })
+    expect(shown[0]).toMatchObject({ title: 'thing · Code', body: 'Which branch?' })
   })
 
   it('holds each notification until it is clicked or closed', () => {
