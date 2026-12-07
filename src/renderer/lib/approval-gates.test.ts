@@ -328,6 +328,42 @@ describe('no write path bypasses the submit queue', () => {
     expect(found).toEqual(ALLOWED)
   })
 
+  it('no renderer file reaches either write method by alias (review L1)', () => {
+    // Every mention of the name is a direct call: no `const w = window.operator.terminalWrite`, no
+    // destructuring, no passing it along. Comments that name it in backticks are allowed.
+    for (const [path, text] of Object.entries(SOURCES)) {
+      if (/\.test\.tsx?$/.test(path) || path.endsWith('env.d.ts')) continue
+      const code = text.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')
+      for (const name of ['terminalWrite', 'terminalSubmitWrite']) {
+        const all = (code.match(new RegExp(`\\b${name}\\b`, 'g')) ?? []).length
+        const calls = (code.match(new RegExp(`\\b${name}\\(`, 'g')) ?? []).length
+        expect({ path, name, other: all - calls }).toEqual({ path, name, other: 0 })
+      }
+    }
+  })
+
+  it('every write in the submit queue goes through `put`, and every `put` follows a hold check (review L1)', () => {
+    const queue = SOURCES['./submit-queue.ts']
+    const code = queue.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')
+    // One raw write, inside `put`.
+    const raw = [...code.matchAll(/deps\.write\(/g)]
+    expect(raw).toHaveLength(1)
+    const putDef = code.indexOf('const put = async')
+    expect(putDef).toBeGreaterThan(-1)
+    expect(raw[0].index! - putDef).toBeLessThan(200)
+    // Each call of `put` has a hold check between it and the previous write (or the start of its
+    // method): `untilTypeable`, `holds(id)` or the submit's `dialogHolds()`.
+    const calls = [...code.matchAll(/\bput\(id,/g)].map((m) => m.index!)
+    // attachImages, clearComposer, draft, submitTyped, submit. A new one is a new write path.
+    expect(calls.length).toBe(5)
+    let from = putDef + 200
+    for (const at of calls) {
+      const before = code.slice(from, at)
+      expect(/untilTypeable\(id\)|holds\(id\)|dialogHolds\(\)/.test(before)).toBe(true)
+      from = at
+    }
+  })
+
   it('Operator\'s own writes take the gated method, and only the queue calls it', () => {
     const found: Record<string, number> = {}
     for (const [path, text] of Object.entries(SOURCES)) {
