@@ -346,11 +346,11 @@ async function measure(p, label) {
       key: `header ${name}${g.truncated ? ' ✂' : ''}`, state: g.truncated ? 'name ink (cut)' : 'name ink',
       sel: `[data-rail-project-header="${g.id}"]`,
       accent: g.accent,
-      // Not held to the axis at either width since 2026-12-07: the add-agent `+` sits at the
-      // right end of the title row, so at 70 the name is centred in what is left of the row
-      // (7px left of the axis); expanded it is left-aligned at the margin. Its size and colour
-      // are still measured.
-      offAxis: true,
+      // Collapsed the name is centred in the field; expanded it is left-aligned at the margin,
+      // which is deliberate and is why it is only held to the axis at 70. A truncated name is
+      // exempt at both widths — see `truncated` above. (The add-agent `+` is on the title row at
+      // 264 only, so at 70 the name still has the whole row: Review M3, 2026-12-07.)
+      offAxis: !collapsed || g.truncated,
     })
   }
   // MEMBER-COLUMN ITEMS ARE HELD TO THE AXIS WHEN COLLAPSED ONLY. Expanded they start at the
@@ -376,8 +376,9 @@ async function measure(p, label) {
     key: `identity row${versionCut ? ' ✂' : ''}`, state: versionCut ? 'version (cut)' : 'version',
     sel: '[data-rail-identity-row]', offAxis: versionCut,
   })
-  // The `+` at the right end of each project's title row, at both widths. Off the axis by design:
-  // it is in the row with the name, not in the member column.
+  // The `+` at the right end of each project's title row — expanded only, so the collapsed pass
+  // measures nothing and that is correct (at 70 "Add an agent…" is in the project's ⋯ menu). Off
+  // the axis by design: it is in the row with the name, not in the member column.
   targets.push({ key: '  └ + add lane', state: 'glyph', sel: '[data-rail-add-lane] svg', plus: true, offAxis: true })
   for (const [name, sel] of FOOT) {
     targets.push({ key: `foot ${name}`, state: 'glyph', sel: `${sel} svg`, glyph: true, foot: true, offAxis: true })

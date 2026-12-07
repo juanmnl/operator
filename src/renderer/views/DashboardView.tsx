@@ -232,6 +232,15 @@ function loadLayouts(): Record<string, SessionLayout> {
  *  which dispatch and task traffic updates between lane switches: two sets of callbacks recreated
  *  at different moments hold each other's renders in a chain (renderer leak, see `setPanelOpen`).
  *  Made here they hold only their arguments, and their identity still changes when those do. */
+/** A project's roster lanes with nothing live: the ones "Start …" can launch. A lane suspended
+ *  while idle is on the rail, and opening it resumes it; it is not one to start. */
+function idleRoles(project: Project, sessions: readonly AgentSession[]): Role[] {
+  const liveRoles = new Set(
+    sessions.filter((s) => s.projectId === project.id && (s.status !== 'ended' || s.suspended)).map((s) => s.roleId),
+  )
+  return (project.roster ?? []).filter((r) => !liveRoles.has(r.id))
+}
+
 function roleLookup(projects: readonly Project[]) {
   return (session: AgentSession): Role | undefined => {
     if (!session.roleId) return undefined
@@ -5904,6 +5913,8 @@ export function DashboardView() {
     if (activeProjectId && projects.some((p) => p.id === activeProjectId)) return 'project'
     return 'gallery'
   }, [prefsViewActive, agentsViewActive, tuningViewActive, globalPrefsActive, activeFolderPrefs, activeTerminalId, terminals, activeProjectId, projects])
+  /** The rail is at 70: always on the gallery, and wherever ⌘B collapsed it. */
+  const railCollapsed = contentMode === 'gallery' || sidebarCollapsed
 
   // KEYBOARD FOCUS ON APP ACTIVATION (lib/use-refocus-on-activate, rules in lib/refocus). A lane counts as
   // on screen only when its terminal is what you see: the session view, the terminal main view, a live
@@ -6694,6 +6705,9 @@ export function DashboardView() {
   //   Reveal in Finder / Project settings…      carry straight over: they act on the folder, need
   //                                             no room, and are the two things you want about a
   //                                             project you are working beside.
+  //   Add an agent…                             at 70 only, first. The `+` that does this sits on
+  //                                             the title row at 264; at 70 it would take width
+  //                                             from the name and push it off the axis.
   //   Close project · end N agents              the one verb that belongs HERE rather than there:
   //                                             the rail is where you notice a project is still
   //                                             live, because a tile only appears while it is.
@@ -6713,7 +6727,18 @@ export function DashboardView() {
     const lost = !project.path
     // Suspended lanes count: Close ends them too (QA O4).
     const live = lanesToEnd(projectActivities[project.id])
+    const at = railMenu ? { top: railMenu.top, left: railMenu.left } : null
     return [
+      // What the 264 title row's `+` does: the agents menu when lanes are idle, the roster when none
+      // are. The agents menu opens where this one was.
+      ...(railCollapsed && at ? [{
+        id: 'add-agent',
+        label: 'Add an agent…',
+        onClick: () => {
+          if (idleRoles(project, allSidebarSessions).length) setLaneMenu({ projectId: project.id, ...at })
+          else handleAddLane(project.id)
+        },
+      }] : []),
       { label: 'Reveal in Finder', onClick: () => { void window.operator.revealPath?.(project.path) }, disabled: lost },
       { label: 'Project settings…', onClick: () => handleOpenFolderPrefs(project.path, project.name), disabled: lost },
       // Lanes of this project still on an older Claude Code than the one installed. Listed while
@@ -6749,7 +6774,7 @@ export function DashboardView() {
         separator: true,
       },
     ]
-  }, [railMenuProject, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, restartCandidateOf, handleRestartLane])
+  }, [railMenuProject, railMenu, railCollapsed, handleAddLane, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, restartCandidateOf, handleRestartLane])
 
   /** ONE LANE'S ACTIONS (lifecycle audit B1 and task 9). One list for the toolbar's ⋯ and the rail's
    *  right-click. Close arms when the lane has anything to lose (running or suspended); ⌘W is
@@ -6794,11 +6819,7 @@ export function DashboardView() {
   const laneMenuItems = useMemo((): CardMenuItem[] => {
     const project = laneMenuProject
     if (!project) return []
-    // A lane suspended while idle is on the rail, and opening it resumes it; it is not one to start.
-    const liveRoles = new Set(
-      allSidebarSessions.filter((s) => s.projectId === project.id && (s.status !== 'ended' || s.suspended)).map((s) => s.roleId),
-    )
-    const idle = (project.roster ?? []).filter((r) => !liveRoles.has(r.id))
+    const idle = idleRoles(project, allSidebarSessions)
     return [
       ...idle.map((role) => ({
         label: `Start ${role.name}`,
@@ -6948,7 +6969,7 @@ export function DashboardView() {
           set `collapsed`; the strip animates its own width and NOTHING unmounts, which is what
           keeps the theme toggle, Preferences and both `.claude` shortcuts on screen at 60px. */}
       <ProjectRail
-        collapsed={contentMode === 'gallery' || sidebarCollapsed}
+        collapsed={railCollapsed}
         // A move cancelled by a lane switch snaps the strip to its end width (see `moveFor`).
         animate={!(layoutMove && !activeMove)}
         // THE PLAN READING, only while no session is open. The session footer owns it otherwise,

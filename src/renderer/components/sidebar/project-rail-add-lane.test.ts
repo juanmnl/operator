@@ -8,8 +8,9 @@ import type { AgentSession, Project } from '../../../shared/types'
 // SELECTING A LANE IN ANOTHER PROJECT MUST NOT MOVE THE RAIL (reported 2026-12-07). The
 // "+ Start an agent" row was drawn only in the open project's group, so opening another project
 // took a row out of one group and put one into another, and every group below moved. The `+` is
-// now on every project's title row. Every project here has something live, so each is on the rail
-// whichever is open (a project with nothing live is on it only while open). jsdom does no layout, so this asserts the cause instead of the
+// now on every project's title row at 264, and in each project's ⋯ menu at 70. Every project here
+// has something live, so each is on the rail whichever is open (a project with nothing live is on
+// it only while open). jsdom does no layout, so this asserts the cause instead of the
 // pixels: the rail's element tree has the same shape whichever project is open. Row tops are
 // measured in the mock harness by `dev/drive-rail-states.mjs` (scene `open-other`).
 
@@ -92,16 +93,29 @@ describe('the rail add-agent control', () => {
   for (const collapsed of [false, true]) {
     const width = collapsed ? '70' : '264'
 
-    it(`is on every project's title row, open or not, at ${width}`, async () => {
-      await render('alpha', collapsed)
-      for (const p of projects) {
-        const header = host.querySelector(`[data-rail-project-header="${p.id}"]`)
-        const add = host.querySelector(`[data-rail-add-lane="${p.id}"]`)
-        expect(add).not.toBeNull()
-        // Same row as the name, not a row of its own in the group.
-        expect(add!.parentElement).toBe(header!.parentElement)
-      }
-    })
+    if (collapsed) {
+      // At 70 the `+` would take width from the name and push it off the axis, so it is not
+      // drawn; the project's ⋯ menu carries "Add an agent…" first instead (Review M3, 2026-12-07).
+      it('is not on any title row at 70: the name keeps the whole row', async () => {
+        await render('alpha', collapsed)
+        expect(host.querySelectorAll('[data-rail-add-lane]')).toHaveLength(0)
+        for (const p of projects) {
+          const header = host.querySelector(`[data-rail-project-header="${p.id}"]`)!
+          expect(header.parentElement!.querySelectorAll('button:not([data-rail-project-menu])')).toHaveLength(1)
+        }
+      })
+    } else {
+      it('is on every project\'s title row, open or not, at 264', async () => {
+        await render('alpha', collapsed)
+        for (const p of projects) {
+          const header = host.querySelector(`[data-rail-project-header="${p.id}"]`)
+          const add = host.querySelector(`[data-rail-add-lane="${p.id}"]`)
+          expect(add).not.toBeNull()
+          // Same row as the name, not a row of its own in the group.
+          expect(add!.parentElement).toBe(header!.parentElement)
+        }
+      })
+    }
 
     it(`keeps the rail's rows unchanged when another project is opened, at ${width}`, async () => {
       await render('alpha', collapsed)

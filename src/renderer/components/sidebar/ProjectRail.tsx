@@ -114,14 +114,11 @@ const MEMBER_BOX = 36
  *  optical-centre rule and it is untouched — only the axis it is measured from moved. */
 const MEMBER_INSET_L = AXIS - MEMBER_BOX / 2
 const ORB = 24
-/** The `+` on a project's title row: its hit box and its ink, at each width. The row is 24 high
- *  and its name is 11px type at 264 and 9px at 70, so the glyph is sized to the type, not to the
- *  24px orb it sat beside when it was a member row. At 70 every pixel of the box comes out of the
- *  name's width, which is why that box is the glyph and nothing more. */
+/** The `+` on a project's title row at 264: its hit box and its ink. The row is 24 high and its
+ *  name is 11px type, so the glyph is sized to the type, not to the 24px orb it sat beside when it
+ *  was a member row. There is no `+` at 70 (see the render). */
 const ADD_BOX = 20
 const ADD_GLYPH = 12
-const ADD_BOX_COLLAPSED = 14
-const ADD_GLYPH_COLLAPSED = 10
 /** Air between member rows, expanded. The tinted rows used to stack flush, so a selected row's
  *  fill butted against its neighbours and each member stopped reading as its own object.
  *
@@ -780,8 +777,8 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
             }}
             style={{
               position: 'absolute', top: '50%', transform: 'translateY(-50%)',
-              // Left of the `+`, which is in flow at the row's right end.
-              right: (collapsed ? 2 : 4) + (onAdd ? (collapsed ? ADD_BOX_COLLAPSED : ADD_BOX) : 0),
+              // Left of the `+`, which is in flow at the row's right end at 264.
+              right: collapsed ? 2 : 4 + (onAdd ? ADD_BOX : 0),
               width: collapsed ? 14 : 18, height: collapsed ? 14 : 16,
               display: hover || menuOpen ? 'flex' : 'none',
               alignItems: 'center', justifyContent: 'center',
@@ -833,15 +830,19 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
             }}
           >previous</button>
         )}
-        {/* ADD AN AGENT, on EVERY project's title row, at both widths, open or not. It was a row
-            of its own in the open group only, so opening another project removed a row from one
-            group, added one to the other and moved every group below. A row that exists in every
-            state cannot do that. In flow at the right end, so at 70 the name is centred in what
-            is left of the row and a long name is cut to make room (the hover card carries it).
+        {/* ADD AN AGENT, on EVERY project's title row at 264, open or not. It was a row of its own
+            in the open group only, so opening another project removed a row from one group, added
+            one to the other and moved every group below. A row that exists in every state cannot
+            do that. In flow at the right end.
+            NOT AT 70 (coordinator's call, 2026-12-07, pending the user's look). In flow there it
+            took 14px from the name, which then sat 7px left of the axis every collapsed item is
+            held to and was cut sooner. At 70 the project's ⋯ menu carries "Add an agent" as its
+            first entry instead (DashboardView `railMenuItems`), so the name is centred and cut
+            exactly as before the `+` existed.
             TWO VERBS, NEVER SHARING A GLYPH: with lanes waiting it opens a menu that names both
             ("Start …" and "Add an agent on the roster…"); with none it goes straight to the
             roster. The label says which. */}
-        {onAdd && (
+        {onAdd && !collapsed && (
           <button
             data-rail-add-lane={project.id}
             data-rail-idle-lanes={idleLanes}
@@ -855,8 +856,7 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
             title={idleLanes ? `Start one of ${project.name}’s agents, or add a new one` : `Add an agent to ${project.name}’s roster`}
             aria-label={idleLanes ? `Start an agent in ${project.name}` : `Add an agent to ${project.name}`}
             style={{
-              flexShrink: 0, width: collapsed ? ADD_BOX_COLLAPSED : ADD_BOX, height: 24,
-              marginRight: collapsed ? 0 : 4,
+              flexShrink: 0, width: ADD_BOX, height: 24, marginRight: 4,
               display: 'grid', placeItems: 'center', padding: 0,
               background: 'transparent', border: 'none', borderRadius: 6,
               color: 'var(--fg-muted)', cursor: 'pointer', outline: 'none',
@@ -864,8 +864,8 @@ function GroupHeader({ project, activity, open, collapsed, draggable, dragging, 
             onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--overlay-subtle)'; e.currentTarget.style.color = 'var(--fg)' }}
             onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--fg-muted)' }}
           >
-            <svg width={collapsed ? ADD_GLYPH_COLLAPSED : ADD_GLYPH} height={collapsed ? ADD_GLYPH_COLLAPSED : ADD_GLYPH} viewBox="0 0 16 16" fill="none">
-              <path d="M8 0.4v15.2M0.4 8h15.2" stroke="currentColor" strokeWidth={16 * 1.2 / (collapsed ? ADD_GLYPH_COLLAPSED : ADD_GLYPH)} strokeLinecap="round" />
+            <svg width={ADD_GLYPH} height={ADD_GLYPH} viewBox="0 0 16 16" fill="none">
+              <path d="M8 0.4v15.2M0.4 8h15.2" stroke="currentColor" strokeWidth={16 * 1.2 / ADD_GLYPH} strokeLinecap="round" />
             </svg>
           </button>
         )}
