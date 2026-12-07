@@ -84,7 +84,7 @@ import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
 import { badgeOf, emptyNotifyBook, markShown, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, notificationsEnabled, type NotifyBook } from '../lib/needs-you'
-import { alertLine, alertStillTrue, askingDue, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, reportQueryFor, stillOwed, taskStateWords, type AlertLane, type AskingBook, type LaneAlert, type ReportQuery } from '../lib/lane-alerts'
+import { alertLine, alertStillTrue, askingDue, stallKindOf, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, reportQueryFor, stillOwed, taskStateWords, type AlertLane, type AskingBook, type LaneAlert, type ReportQuery } from '../lib/lane-alerts'
 import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
 import { isAppChord } from '../lib/key-routing'
@@ -5488,6 +5488,7 @@ export function DashboardView() {
       laneName: session ? sessionLabel({ session, role, customName: customNamesRef.current[session.id] }) : (role?.name ?? tab.roleId ?? 'A lane'),
       claudeSessionId: session && !session.id.startsWith('local-') ? session.id : undefined,
       phase: session?.phase, status: tab.ended ? 'ended' : session?.status, question: session?.question,
+      approvalTool: session?.approvalTool,
     }
   }, [])
   /** The line for a lane that is ending, worked out BEFORE its tasks are closed, or null when it can
@@ -5515,8 +5516,8 @@ export function DashboardView() {
   const forgetGone = (terminalId: string) => { goneHandledRef.current.delete(terminalId) }
   const laneGoneRef = useRef({ prepareGone, commitGone, forgetGone })
   laneGoneRef.current = { prepareGone, commitGone, forgetGone }
-  // The asking half, on a timer: the stall is measured, nothing else changes when it is due. Also
-  // drops the queue of a coordinator whose tab is gone (closed, not suspended).
+  // The asking and approval half, on a timer: the stall is measured, nothing else changes when it is
+  // due. Also drops the queue of a coordinator whose tab is gone (closed, not suspended).
   useEffect(() => {
     const t = window.setInterval(() => {
       const tabs = terminalsRef.current
@@ -5527,7 +5528,9 @@ export function DashboardView() {
         const task = owedTask(lane, projectsRef.current.find((p) => p.id === lane.projectId)?.tasks ?? [])
         const coord = task && coordinatorTabFor(lane, task, tabs)
         if (!task || !coord) continue
-        const alert: LaneAlert = { kind: 'asking', laneTerminalId: lane.terminalId, line: alertLine('asking', lane) }
+        const kind = stallKindOf(lane)
+        if (!kind) continue
+        const alert: LaneAlert = { kind, laneTerminalId: lane.terminalId, line: alertLine(kind, lane) }
         void stillOwed(reportQueryFor(lane, task), reportsRef.current, window.operator.artifactHasReportSince).then((owed) => {
           if (owed) enqueueAlert(laneAlertsRef.current, coord.key, alert)
         })
@@ -5730,8 +5733,8 @@ export function DashboardView() {
     for (const s of sessions) {
       const prev = lastSoundPhaseRef.current[s.id]
       lastSoundPhaseRef.current[s.id] = s.phase
-      // `asking` chimes too: a question is the turn handed back, with a blocker on it.
-      if ((prev === 'running' || prev === 'compacting') && (s.phase === 'waiting' || s.phase === 'asking')) {
+      // `asking` and `approval` chime too: the turn handed back, with a blocker on it.
+      if ((prev === 'running' || prev === 'compacting') && (s.phase === 'waiting' || s.phase === 'asking' || s.phase === 'approval')) {
         playYourTurnChime()
       }
     }

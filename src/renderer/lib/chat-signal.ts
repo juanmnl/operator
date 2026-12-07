@@ -9,7 +9,7 @@ import type { AgentSession } from '../../shared/types'
 
 export interface ChatSignal {
   /** Which state to show — mirrors the sidebar's vocabulary so the two surfaces agree. */
-  kind: 'running' | 'compacting' | 'waiting' | 'asking' | 'ended'
+  kind: 'running' | 'compacting' | 'waiting' | 'asking' | 'approval' | 'ended'
   /** Human phrase: "Editing", "Running a command", "Thinking", "Your turn"… */
   label: string
   /** MOTION MEANS BUSY — the app-wide rule (see StatusWave). Only running/compacting animate;
@@ -80,6 +80,10 @@ export function chatSignal(session: Pick<AgentSession, 'status' | 'phase' | 'las
       // Blocked on a question the lane put to the user. Interruptible: Esc in the pty dismisses
       // the question, the same as it stops a turn.
       return { kind: 'asking', label: 'Asking you', animate: true, interruptible: true }
+    case 'approval':
+      // A permission prompt open in the pty. NOT interruptible from here: the Esc a stop sends is
+      // the prompt's "No", and Operator never answers the prompt. The person answers it in the pane.
+      return { kind: 'approval', label: 'Waiting for approval', animate: true, interruptible: false }
     default:
       return null
   }

@@ -49,6 +49,7 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
   // uppercase via CSS). Mirrors the `.sess-phase` label in ../Operator-landing.
   const PHASE_LABEL: Record<string, string> = {
     running: 'running', compacting: 'compacting', waiting: 'your turn', asking: 'asking you',
+    approval: 'waiting for approval',
     idle: 'idle', ended: 'ended', error: 'error',
   }
   // A lane suspended while idle (lib/idle-suspend) draws as ended, the dimmed orb, and says which
@@ -60,11 +61,12 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
   // longer pulses), plus muted active-work words and red for error. Idle alone shows no word —
   // a resting orb needs no label. Keeping the words muted avoids the loud "YOUR TURN" of old.
   const isRunning = status === 'running'
-  const showPhase = status === 'running' || status === 'compacting' || status === 'waiting' || status === 'asking' || status === 'error' || suspended
-  // `asking you` is the one phase word that must be read to act, so it is warning ink mixed into
-  // --fg (the plan meter's TONE_INK construction) and carries NO opacity.
+  const needsYou = status === 'asking' || status === 'approval'
+  const showPhase = status === 'running' || status === 'compacting' || status === 'waiting' || needsYou || status === 'error' || suspended
+  // `asking you` and `waiting for approval` are the phase words that must be read to act, so they
+  // are warning ink mixed into --fg (the plan meter's TONE_INK construction) and carry NO opacity.
   const phaseColor = status === 'error' ? 'var(--color-error, #f85149)'
-    : status === 'asking' ? 'color-mix(in srgb, var(--color-warning) 50%, var(--fg))'
+    : needsYou ? 'color-mix(in srgb, var(--color-warning) 50%, var(--fg))'
     : 'var(--fg-muted)'
 
   useEffect(() => {
@@ -322,7 +324,7 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
             letterSpacing: '0.1em',
             color: phaseColor,
             // No alpha on `suspended`: it is `--fg-muted` already, and the token is the recede.
-            opacity: status === 'error' ? 0.95 : status === 'asking' || suspended ? undefined : 0.65,
+            opacity: status === 'error' ? 0.95 : needsYou || suspended ? undefined : 0.65,
           }}
         >
           {phaseLabel}

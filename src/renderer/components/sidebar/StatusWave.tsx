@@ -4,7 +4,7 @@ import { isWideGrapheme } from '../../lib/lane-initial'
 import { beaconLevel } from '../../../shared/beacon'
 import { useReducedMotion } from '../../lib/layout-motion'
 
-export type WaveStatus = 'running' | 'compacting' | 'error' | 'idle' | 'ended' | 'waiting' | 'asking'
+export type WaveStatus = 'running' | 'compacting' | 'error' | 'idle' | 'ended' | 'waiting' | 'asking' | 'approval'
 
 // How long the your-turn pulse runs after a turn ends before it settles to the
 // static idle look. The pulse is an attention beacon ("your turn"), not a
@@ -116,6 +116,8 @@ const config: Record<WaveStatus, { animate: boolean; beacon?: boolean; unison?: 
   // and it does not settle, because the lane cannot move until it is answered. Drawn by
   // `BeaconCanvas`; the durations are unused.
   asking:     { animate: true,  beacon: true, durMin: 0, durMax: 0, maxOp: BEACON_PEAK_OP, staticOp: REST_OP, fillPeak: BEACON_INK },
+  // A permission prompt open: blocked on the person the same way, so drawn the same way.
+  approval:   { animate: true,  beacon: true, durMin: 0, durMax: 0, maxOp: BEACON_PEAK_OP, staticOp: REST_OP, fillPeak: BEACON_INK },
   idle:       { animate: false, durMin: 0,   durMax: 0,   maxOp: 0,    staticOp: REST_OP },
   error:      { animate: false, durMin: 0,   durMax: 0,   maxOp: 0,    staticOp: REST_OP },
   ended:      { animate: false, durMin: 0,   durMax: 0,   maxOp: 0,    staticOp: ENDED_OP },

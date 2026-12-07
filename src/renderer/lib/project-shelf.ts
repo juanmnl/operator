@@ -77,7 +77,7 @@ export function closePlan(
 /** Is a lane in the middle of a turn? Ending it now loses that turn: the work it is doing, or the
  *  question it has open. One definition for every close guard (project close, ⌘W). */
 export function isMidTurn(phase: string | undefined): boolean {
-  return phase === 'running' || phase === 'compacting' || phase === 'asking'
+  return phase === 'running' || phase === 'compacting' || phase === 'asking' || phase === 'approval'
 }
 
 /** One lane of a project close, as the close saw it when its time bound ran out. */

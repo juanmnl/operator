@@ -70,3 +70,16 @@ describe('a failed kill does not leave the lane marked handled (review L6)', () 
     expect(after.match(/await killLane\(\)/g)).toHaveLength(2)
   })
 })
+
+describe('permission prompts reach the coordinator like questions (approval state, 2026-12-07)', () => {
+  it('the stall timer writes the line for the lane’s own stall kind, not always `asking`', () => {
+    const timer = src.slice(src.indexOf('askingDue(askingBookRef.current'), src.indexOf('}, ANNOUNCE_TICK_MS)', src.indexOf('askingDue(askingBookRef.current')))
+    expect(timer).toContain('const kind = stallKindOf(lane)')
+    expect(timer).toContain('alertLine(kind, lane)')
+    expect(timer).not.toContain("kind: 'asking'")
+  })
+
+  it('the alert lane carries the tool waiting for approval', () => {
+    expect(bodyOf('alertLaneOf')).toContain('approvalTool: session?.approvalTool')
+  })
+})

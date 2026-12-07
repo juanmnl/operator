@@ -28,16 +28,17 @@ import { COORDINATOR_ROLE_IDS } from './dispatch'
 //   cache, which covers under five days while renderers stay up longer. No answer from the store
 //   means no line.
 //
-// EXTENSION POINT: PERMISSION PROMPTS. No phase exists for a lane stopped at a permission prompt
-// (it reads `running`; see lib/needs-you). When one does, add `'approval'` to `LaneAlertKind`, treat
-// it in `stallKindOf` like `asking`, and give it a line in `alertLine`. The book, the timing and the
-// queue need no change.
+// PERMISSION PROMPTS (`approval`) are a stall like a question: same identity rules, same two
+// minutes, same queue. Their line names the tool when the tailer knows it (`approvalTool`).
 
-/** How long a lane must sit on a question before its coordinator is told. Long enough that a user
- *  at the keyboard answers first; short enough that the coordinator does not wait an hour. */
+/** How long a lane must sit on a question or a permission prompt before its coordinator is told.
+ *  Long enough that a user at the keyboard answers first; short enough that the coordinator does not
+ *  wait an hour. */
 export const ASKING_ALERT_AFTER_MS = 2 * 60_000
 
-export type LaneAlertKind = 'asking' | 'gone'
+/** The phase stalls a coordinator is told about. */
+export type StallKind = 'asking' | 'approval'
+export type LaneAlertKind = StallKind | 'gone'
 
 /** What these functions need about one lane. */
 export interface AlertLane {
@@ -49,6 +50,8 @@ export interface AlertLane {
   phase?: string
   status?: string
   question?: string
+  /** While `phase` is `approval`: the tool waiting, when known. */
+  approvalTool?: string
   /** Every terminal id this lane has had in this run, `terminalId` included. A resume in place
    *  (DashboardView `spawnInPlace`) gives the lane a new id, and its earlier reports keep the old. */
   terminalIds?: readonly string[]
@@ -129,10 +132,10 @@ export function coordinatorTabFor<T extends AlertTab>(lane: Pick<AlertLane, 'ter
   return tabs.find((t) => t.id !== lane.terminalId && t.projectId === lane.projectId && t.roleId === task.fromRoleId) ?? null
 }
 
-/** The stall kind a lane's phase is, for the alerts. Only `asking` today; see the header. */
-export function stallKindOf(lane: Pick<AlertLane, 'phase' | 'status'>): 'asking' | null {
+/** The stall kind a lane's phase is, for the alerts; see the header. */
+export function stallKindOf(lane: Pick<AlertLane, 'phase' | 'status'>): StallKind | null {
   if (lane.status === 'ended') return null
-  return lane.phase === 'asking' ? 'asking' : null
+  return lane.phase === 'asking' || lane.phase === 'approval' ? lane.phase : null
 }
 
 /** How the task reads to a coordinator when its lane ends without a report. `calledTaskStatusDone`:
@@ -145,30 +148,38 @@ export function taskStateWords(task: Pick<ProjectTask, 'status' | 'blockedAt'>, 
   return 'closed by Operator when the lane stopped working, not marked done by the lane'
 }
 
-export function alertLine(kind: 'asking', lane: Pick<AlertLane, 'laneName' | 'question'>): string
+export function alertLine(kind: StallKind, lane: Pick<AlertLane, 'laneName' | 'question' | 'approvalTool'>): string
 export function alertLine(kind: 'gone', lane: Pick<AlertLane, 'laneName'>, task: Pick<ProjectTask, 'id' | 'text'>, state: string): string
-export function alertLine(kind: LaneAlertKind, lane: Pick<AlertLane, 'laneName' | 'question'>, task?: Pick<ProjectTask, 'id' | 'text'>, state?: string): string {
+export function alertLine(kind: LaneAlertKind, lane: Pick<AlertLane, 'laneName' | 'question' | 'approvalTool'>, task?: Pick<ProjectTask, 'id' | 'text'>, state?: string): string {
   if (kind === 'asking') {
     const q = headline(lane.question ?? '', 160)
     return `[Operator] ${lane.laneName} is waiting on a question only the user can answer${q ? `: ${q}` : '.'}`
   }
+  if (kind === 'approval') {
+    const tool = headline(lane.approvalTool ?? '', 60)
+    return `[Operator] ${lane.laneName} is waiting for the user to approve ${tool || 'a permission request'}.`
+  }
   return `[Operator] ${lane.laneName} ended without reporting; its task is ${state} (task ${task!.id}: ${headline(task!.text, 80)})`
 }
 
-/** Open asking stalls: when each began and whether its coordinator was told. Per lane. */
-export type AskingBook = Map<string, { since: number; alerted: boolean }>
+/** Open stalls (a question or a permission prompt): which kind, when each began and whether its
+ *  coordinator was told. Per lane. */
+export type AskingBook = Map<string, { kind: StallKind; since: number; alerted: boolean }>
 
-/** One pass over the lanes: start a stall for a lane newly asking, drop the stall of one that is not,
- *  and return the lanes whose stall has lasted `ASKING_ALERT_AFTER_MS` and has not been alerted.
- *  Each is marked alerted here, so a stall is alerted once however long it lasts. A lane already
- *  asking when first seen starts its clock then. */
+/** One pass over the lanes: start a stall for a lane newly asking or at a prompt, drop the stall of
+ *  one that is neither, and return the lanes whose stall has lasted `ASKING_ALERT_AFTER_MS` and has
+ *  not been alerted. Each is marked alerted here, so a stall is alerted once however long it lasts.
+ *  A lane already stalled when first seen starts its clock then. A lane that goes from a question to
+ *  a prompt (or back) starts a new stall: it is a new thing to wait on. */
 export function askingDue<L extends AlertLane>(book: AskingBook, lanes: readonly L[], now: number): L[] {
   const due: L[] = []
   const seen = new Set<string>()
   for (const lane of lanes) {
-    if (stallKindOf(lane) !== 'asking') continue
+    const kind = stallKindOf(lane)
+    if (!kind) continue
     seen.add(lane.terminalId)
-    const s = book.get(lane.terminalId) ?? { since: now, alerted: false }
+    const old = book.get(lane.terminalId)
+    const s = old && old.kind === kind ? old : { kind, since: now, alerted: false }
     if (!s.alerted && now - s.since >= ASKING_ALERT_AFTER_MS) { s.alerted = true; due.push(lane) }
     book.set(lane.terminalId, s)
   }
@@ -176,11 +187,12 @@ export function askingDue<L extends AlertLane>(book: AskingBook, lanes: readonly
   return due
 }
 
-/** Is a queued line still worth writing? A question answered before its line went out is not. */
+/** Is a queued line still worth writing? A question answered, or a prompt decided, before its line
+ *  went out is not. */
 export function alertStillTrue(alert: LaneAlert, lanes: readonly Pick<AlertLane, 'terminalId' | 'phase' | 'status'>[]): boolean {
   if (alert.kind === 'gone') return true
   const lane = lanes.find((l) => l.terminalId === alert.laneTerminalId)
-  return !!lane && stallKindOf(lane) === 'asking'
+  return !!lane && stallKindOf(lane) === alert.kind
 }
 
 /** Add a line to a coordinator's queue, once: the same line for the same lane is not queued twice. */

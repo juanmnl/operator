@@ -10,6 +10,7 @@ export function sessionWaveStatus(session: { status: string; phase: string }): W
     case 'compacting': return 'compacting'
     case 'waiting': return 'waiting'
     case 'asking': return 'asking'
+    case 'approval': return 'approval'
     default: return 'idle'
   }
 }

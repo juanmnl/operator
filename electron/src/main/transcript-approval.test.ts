@@ -13,6 +13,8 @@ const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-approval-test-'))
 process.env.HOME = SANDBOX
 process.env.OPERATOR_DIR = join(SANDBOX, 'operator-home')
 const { Transcript } = await import('./transcript')
+const { isBusy } = await import('./quit')
+const { aggregateState } = await import('./tray-anim')
 type BusSession = import('./session-bus').BusSession
 
 const SESSION = 'aaaaaaaa-bbbb-cccc-dddd-abababababab'
@@ -217,5 +219,22 @@ describe('no usable descriptor — today’s behaviour', () => {
     await t.tick({ isAlive: () => false, isActive: () => false, busSessions: async () => bus })
     expect(t.sessions()[0].phase).not.toBe('approval')
     expect(t.sessions()[0].dialogOpen).toBeUndefined()
+  })
+})
+
+describe('main-process consumers', () => {
+  it('the quit guard counts an approval lane as one needing the user', () => {
+    expect(isBusy('approval')).toBe(true)
+  })
+
+  it('the tray flashes for it as it does for a question, over a working lane', () => {
+    expect(aggregateState([{ phase: 'running' }, { phase: 'approval' }])).toBe('asking')
+  })
+
+  it('quit-guard lane list carries the phase', async () => {
+    const { t, tick, setBus } = await tailer(OPEN_BASH)
+    setBus(descriptor({ status: 'waiting', waitingFor: 'permission prompt' }))
+    await tick()
+    expect(t.liveLanes(() => true)[0].phase).toBe('approval')
   })
 })
