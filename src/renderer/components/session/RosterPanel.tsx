@@ -229,6 +229,12 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
     return <QueuedTasks roleId={roleId} tasks={tasks} onRemove={onRemoveTask} />
   }
   const toggleQueue = (roleId: string) => setQueueOpen((cur) => (cur === roleId ? null : roleId))
+  // Queued tasks that name no lane of this roster: legacy rows filed unassigned, tasks whose lane
+  // was removed, and the ones "Start all" hands back when their lane is gone and has no template.
+  // The Board's backlog was their only surface, so they get one row here, readable and deletable.
+  const NO_LANE = '__no-lane__'
+  const unlaned = (project.tasks ?? []).filter((t) => isQueued(t) && !roles.some((r) => r.id === t.roleId))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   const setRoles = (next: Role[]) => onUpdateProject?.(project.id, { roster: next })
   // Role edits are applied to the project as it is when the update lands, NOT to the
   // `roles` array this render closed over: recolouring one lane and renaming another
@@ -363,7 +369,7 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
       )}
 
       {/* Project-level settings on ONE quiet row: whether a launch also brings up the dev
-          server, and the verification command run when a lane's task completes. */}
+          server, and the agent↔agent kill switch at the far end. */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
         <button
           onClick={() => setDevServer((v) => !v)}
@@ -379,22 +385,7 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
           </span>
           <span style={{ fontSize: 10 }}>dev server</span>
         </button>
-        <span style={{ width: 1, height: 12, background: 'var(--border)', flexShrink: 0 }} />
-        {/* Verification gate: shell command run in a lane's dir when its task completes
-            ("done" → "done and green"). Saved on blur; empty = gates off. */}
-        <input
-          key={project.id}
-          defaultValue={project.checkCommand ?? ''}
-          placeholder="e.g. npm test  — runs when a task completes; ✓/✗ shows on the task"
-          onBlur={(e) => { const v = e.target.value.trim(); if (v !== (project.checkCommand ?? '')) onUpdateProject?.(project.id, { checkCommand: v }) }}
-          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
-          spellCheck={false}
-          style={{
-            flex: 1, minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg)',
-            background: 'var(--overlay-subtle)', border: '1px solid var(--border)', borderRadius: 7,
-            padding: '5px 9px', outline: 'none',
-          }}
-        />
+        <span style={{ flex: 1 }} />
         {/* THE CHATTER KILL SWITCH. It lived in the channel header and had no second home, so
             deleting the channel would have left the state alive with no way to reach it — and
             a switch that exists for incidents is worthless if it is only reachable when there
@@ -406,7 +397,6 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
             --accent on Mission Control, so "paused" would have read as an ordinary lit control. */}
         {onToggleChatter && (
           <>
-            <span style={{ width: 1, height: 12, background: 'var(--border)', flexShrink: 0 }} />
             <button
               data-chatter-toggle={chatterPaused ? 'paused' : 'live'}
               onClick={onToggleChatter}
@@ -628,6 +618,14 @@ export function RosterPanel({ project, onUpdateProject, onLaunchRole, liveRoles,
         <AddAgentControl presets={availablePresets} onAddPreset={addPreset} onAddBlank={addRole} openNonce={addLaneNonce} />
       </div>
       )}
+
+      {unlaned.length > 0 && (
+        <div data-queued-no-lane style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, padding: `0 ${COLUMN_INSET}px`, fontSize: 11, color: 'var(--fg-muted)' }}>
+          <span>Queued for no lane</span>
+          <QueuedChip roleId={NO_LANE} queued={unlaned.length} open={queueOpen === NO_LANE} onToggle={() => toggleQueue(NO_LANE)} />
+        </div>
+      )}
+      {unlaned.length > 0 && queueOpen === NO_LANE && <QueuedTasks roleId={NO_LANE} tasks={unlaned} onRemove={onRemoveTask} />}
 
       {/* Lane colour picker. The roster is the source of truth for a lane's colour, so
           writing it here recolours every surface that resolves through the role. */}

@@ -42,7 +42,7 @@ const PRESETS: { id: Preset; label: string }[] = [
 const POINTER_MODES: { id: PointerMode; label: string; title: string }[] = [
   { id: 'interact', label: 'Interact', title: 'Interact with the running app' },
   { id: 'annotate', label: 'Annotate', title: 'Pin/box feedback over the app' },
-  { id: 'inspect', label: 'Inspect', title: 'Inspect elements — hover to outline, click to add a note → Console / Tasks' },
+  { id: 'inspect', label: 'Inspect', title: 'Inspect elements — hover to outline, click to add a note → Console' },
 ]
 
 /** Past either, the pending Inspect note's card says how long the note is (review R1). */
@@ -65,7 +65,7 @@ async function ping(url: string, signal: AbortSignal): Promise<boolean> {
   }
 }
 
-export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projectName, onToast, onDispatch, onSendToTasks, annotate = false, onAnnotateChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
+export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projectName, onToast, onDispatch, annotate = false, onAnnotateChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
   url: string | null
   /** The session's terminal, so we can ask the backend which ports IT is serving on. */
   terminalId?: string | null
@@ -80,7 +80,6 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
    *  paths to attach to the same prompt. */
   onDispatch?: (text: string, images?: string[]) => void
   /** Add the composed feedback to the project's task backlog (assign to a lane later). */
-  onSendToTasks?: (text: string) => void
   /** Annotate vs Interact mode — controlled by DashboardView so a shortcut can toggle it. */
   annotate?: boolean
   onAnnotateChange?: (annotate: boolean) => void
@@ -189,16 +188,14 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
   const inspectingRef = useRef(false)
   inspectingRef.current = inspecting
   // AN INSPECT NOTE WAITING ON THE USER. A pick never sends itself (lib/preview-pick, H1): it lands
-  // here, in a card Operator draws outside the page, and goes to the Console or Tasks only on a
-  // click there. The ref is set the moment a pick is accepted, before its screenshot is taken, so a
+  // here, in a card Operator draws outside the page, and goes to the Console only on a click there. The ref is set the moment a pick is accepted, before its screenshot is taken, so a
   // second pick in that gap is dropped too.
   const [pendingPick, setPendingPick] = useState<null | { msg: string; shot: string | null }>(null)
   const pickPendingRef = useRef(false)
   const clearPendingPick = () => { pickPendingRef.current = false; setPendingPick(null) }
-  const sendPendingPick = (to: 'console' | 'tasks') => {
+  const sendPendingPick = () => {
     if (!pendingPick) return
-    if (to === 'console') onDispatch?.(pendingPick.msg, pendingPick.shot ? [pendingPick.shot] : undefined)
-    else onSendToTasks?.(pendingPick.msg)
+    onDispatch?.(pendingPick.msg, pendingPick.shot ? [pendingPick.shot] : undefined)
     clearPendingPick()
   }
   const [annotations, setAnnotations] = useState<Annotation[]>(() => (annKey ? loadAnnotations(annKey) : []))
@@ -764,9 +761,9 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
     if (draft.shot) void window.operator.previewShotDelete?.(shotProj, draft.id)
     setDraft(null)
   }
-  // Send THIS annotation (the one in the open card) to the Console or Tasks — same self-contained
-  // pattern as the Inspect card. Persist it first so it stays in the punch-list, then dispatch.
-  const dispatchDraft = (target: 'console' | 'tasks') => {
+  // Send THIS annotation (the one in the open card) to the Console — same self-contained pattern as
+  // the Inspect card. Persist it first so it stays in the punch-list, then dispatch.
+  const dispatchDraft = () => {
     if (!draft) return
     const existing = annotations.find((a) => a.id === draft.id)
     const ann: Annotation = existing ? { ...existing, note: draft.note } : buildAnnotation(draft)
@@ -774,7 +771,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
     // The PAGE's box, not the panel's — same reason as `buildAnnotation`'s viewport. This is only
     // the fallback anyway: `composeMessage` prefers the annotation's own captured viewport.
     const msg = composeMessage([ann], route, pageBox)
-    if (msg) { if (target === 'tasks') onSendToTasks?.(msg); else onDispatch?.(msg, shotPaths([ann])) }
+    if (msg) onDispatch?.(msg, shotPaths([ann]))
     setDraft(null)
   }
 
@@ -1010,7 +1007,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
               >{readout}</span>
             )}
           </span>
-          {(onDispatch || onSendToTasks) && pageUp && (
+          {onDispatch && pageUp && (
             // POINTER MODE — exactly one. Inspect used to be a separate toggle, so Annotate and
             // Inspect could both be on: two click-capturing layers, the native one covering the
             // pins. Inspect embeds an Operator-owned webview with a DOM inspector (cross-origin
@@ -1042,7 +1039,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
             // OVERLAYS, after a hairline: any combination, in any pointer mode, and never a
             // click-catcher. `Grid` shows or hides it and the caret opens its settings band under this
             // row; `Redlines` measures the live page (hover, or ⌥-click an element to measure from).
-            <span style={{ ...toolGroup, marginLeft: onDispatch || onSendToTasks ? undefined : 'auto' }}>
+            <span style={{ ...toolGroup, marginLeft: onDispatch ? undefined : 'auto' }}>
               <span style={{ width: 1, height: 14, background: 'var(--border)', margin: '0 8px' }} />
               {grid && onGridToggle && (
                 <>
@@ -1140,8 +1137,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
             border: '1px solid var(--border)', borderRadius: 6, background: 'var(--bg-deep)',
           }}>{pendingPick.msg}</div>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            {onDispatch && <button onClick={() => sendPendingPick('console')} title="Send this note to the Console now" style={sendBtn}>→ Console</button>}
-            {onSendToTasks && <button onClick={() => sendPendingPick('tasks')} title="Add this note as a task in the queue" style={sendBtn}>→ Tasks</button>}
+            {onDispatch && <button onClick={sendPendingPick} title="Send this note to the Console now" style={sendBtn}>→ Console</button>}
             <button onClick={clearPendingPick} style={{ ...retryBtn, marginRight: 0, marginLeft: 'auto', fontSize: 11, padding: '3px 9px', color: 'var(--fg-muted)' }}>Discard</button>
           </div>
         </div>
@@ -1327,11 +1323,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
                 rows={3}
                 style={{ width: '100%', boxSizing: 'border-box', resize: 'none', fontFamily: 'var(--font-body)', fontSize: 12, background: 'var(--overlay-subtle)', color: 'var(--fg)', border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px', outline: 'none' }}
               />
-              {/* Send THIS note straight to the Console/Tasks — self-contained, same as the Inspect card. */}
-              {(onDispatch || onSendToTasks) && (
+              {/* Send THIS note straight to the Console — self-contained, same as the Inspect card. */}
+              {onDispatch && (
                 <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                  {onDispatch && <button onClick={() => dispatchDraft('console')} title="Send this note to the Console now" style={{ ...sendBtn, flex: 1, justifyContent: 'center' }}>→ Console</button>}
-                  {onSendToTasks && <button onClick={() => dispatchDraft('tasks')} title="Add this note as a task in the queue" style={{ ...sendBtn, flex: 1, justifyContent: 'center' }}>→ Tasks</button>}
+                  <button onClick={dispatchDraft} title="Send this note to the Console now" style={{ ...sendBtn, flex: 1, justifyContent: 'center' }}>→ Console</button>
                 </div>
               )}
               <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
@@ -1416,7 +1411,6 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
           send={editSend}
           onCapture={captureEdit}
           onDispatch={onDispatch}
-          onSendToTasks={onSendToTasks}
         />
       )}
     </div>
@@ -1451,7 +1445,7 @@ const retryBtn: React.CSSProperties = {
   padding: '3px 10px', borderRadius: 6, border: '1px solid var(--border)',
   background: 'var(--btn-bg)', color: 'var(--fg)',
 }
-// Send-target buttons inside the annotation card (→ Console / → Tasks).
+// The send button inside the annotation card (→ Console).
 const sendBtn: React.CSSProperties = {
   flexShrink: 0, height: 24, padding: '0 8px', display: 'flex', alignItems: 'center',
   fontFamily: 'var(--font-body)', fontSize: 11, fontWeight: 600, cursor: 'pointer',

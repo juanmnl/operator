@@ -5,7 +5,7 @@ import { TOOLBAR_BAND_H } from '../../lib/chrome'
 import type { PanelTab } from '../../lib/session-layout'
 
 // The right-side panel — the per-session "working" surfaces beside the main area. Its tab set
-// is passed in as `tabs`. Project-level surfaces (Board, Team, Memory) live in the
+// is passed in as `tabs`. Project-level surfaces (Team, Memory) live in the
 // ProjectView, not here. The active tab is owned per session by DashboardView.
 
 const LABELS: Record<PanelTab, string> = { design: 'Design', preview: 'Preview' }

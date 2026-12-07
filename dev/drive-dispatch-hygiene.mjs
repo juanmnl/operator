@@ -3,9 +3,10 @@
 // 1. A dispatch naming a lane this project does not have must NOT become a `ProjectTask`. Eight
 //    rows filed that way in July were lane STATUS REPORTS ("code done: …"); twelve days later
 //    they were assigned and dispatched back into a live session as if they were work, and six of
-//    the eight described work that was already finished. A delivery failure belongs in Waiting.
-// 2. A queued task older than the horizon must not dispatch silently — and what is held back has
-//    to be named, with a way to send it anyway.
+//    the eight described work that was already finished. A delivery failure belongs in the
+//    Comms log on Team (the Board's Waiting column until 2026-12-07), with route and dismiss.
+// The second fix (a stale queued task held on the Board's Send →) went with the Board; the
+// palette's "Start N queued tasks" keeps the same gate (lib/task-staleness).
 //
 // Assertions are on what was SUBMITTED and what the durable store holds, never on appearance: a
 // task that was created and then filtered out of a column looks identical to one never created.
@@ -26,12 +27,15 @@ p.on('pageerror', (e) => console.log('ERR', String(e).slice(0, 250)))
 await p.goto(`http://localhost:${PORT}/dev/mock.html`, { waitUntil: 'load' })
 await p.waitForTimeout(3200)
 
-const openBoard = async () => {
+const openTeam = async () => {
   await p.locator('button[aria-label="Add an agent on the roster"]').click()
   await p.waitForTimeout(800)
-  await p.locator('[data-project-tab="board"]').click()
+  await p.locator('[data-project-tab="team"]').click()
   await p.waitForTimeout(700)
 }
+/** The Comms log's dispatch rows that carry `text`, by their row id. */
+const rowsWith = (text) => p.evaluate((t) => [...document.querySelectorAll('[data-dispatch-row]')]
+  .filter((el) => el.textContent?.includes(t)).map((el) => el.getAttribute('data-dispatch-row')), text)
 const tasks = () => p.evaluate(() => {
   const ps = JSON.parse(localStorage.getItem('operator.projects') || '[]')
   return (ps.find((x) => x.name === 'operator')?.tasks ?? []).map((t) => t.text)
@@ -39,7 +43,7 @@ const tasks = () => p.evaluate(() => {
 const submits = () => p.evaluate(() => window.__calls.filter((c) => c.fn === 'terminalWrite' && c.data.startsWith('[200~')).length)
 
 // ── 1. A dispatch to a lane that does not exist creates NO task ────────────────────────
-await openBoard()
+await openTeam()
 const tasksBefore = await tasks()
 await p.evaluate(() => window.__mockDispatch({
   id: 'ghost-1', terminalId: 't0', role: 'archaeology', task: 'code done: shipped the thing',
@@ -52,20 +56,18 @@ ok('…and specifically not one carrying its text',
   !tasksAfter.includes('code done: shipped the thing'))
 
 // It has to be somewhere, though — a delivery failure that vanishes is worse than one filed wrong.
-const waitingCards = await p.evaluate(() => [...document.querySelectorAll('[data-waiting-card]')]
-  .map((el) => el.textContent?.slice(0, 80)))
-console.log('1 waiting cards:', JSON.stringify(waitingCards))
-ok('it surfaces as a WAITING card instead',
-  waitingCards.some((t) => t?.includes('code done: shipped the thing')), waitingCards.length)
+const ghostRows = await rowsWith('code done: shipped the thing')
+console.log('1 comms rows:', JSON.stringify(ghostRows))
+ok('it surfaces as a row in the Comms log instead', ghostRows.length === 1, ghostRows)
 await p.screenshot({ path: '/tmp/hygiene-1-waiting.png' })
 
 // ── 2. The recovery path the backlog row used to provide ───────────────────────────────
 // Removing a control must not strand the need behind it: the row could be assigned and sent, so
-// the card has to offer the same. Route it to a real lane and assert a SUBMISSION happened.
+// the log row has to offer the same. Route it to a real lane and assert a SUBMISSION happened.
 const before2 = await submits()
-const picker = p.locator('[data-route-dispatch]').first()
+const picker = p.locator(`[data-dispatch-route="${ghostRows[0]}"]`)
 const hasPicker = (await picker.count()) > 0
-ok('the card carries a lane picker (not a dead card)', hasPicker)
+ok('the row carries a lane picker (not a dead row)', hasPicker)
 // Guarded: if the card regressed away, every check below is about a control that isn't there —
 // that must read as FAILs on their own lines, not as one throw that hides them.
 if (hasPicker) {
@@ -89,45 +91,15 @@ await p.evaluate(() => window.__mockDispatch({
   id: 'ghost-2', terminalId: 't0', role: 'nobody', task: 'qa done: nothing to do',
 }))
 await p.waitForTimeout(1200)
-const dismissable = await p.locator('[data-dismiss]').count()
-ok('an unrouted card can be dismissed', dismissable > 0, { dismissable })
-await p.locator('[data-dismiss]').first().click()
+const [ghost2] = await rowsWith('qa done: nothing to do')
+const dismiss = p.locator(`[data-dispatch-dismiss="${ghost2}"]`)
+ok('an unrouted row can be dismissed', (await dismiss.count()) > 0, { ghost2 })
+if (await dismiss.count()) await dismiss.click()
 await p.waitForTimeout(900)
-// Read the CARDS, not the page text: the toast that announced the dispatch also carries the
-// task's text, so `body.innerText` would report a card that is gone as still present.
-ok('dismissing removes it from Waiting',
-  !(await p.evaluate(() => [...document.querySelectorAll('[data-waiting-card]')]
-    .some((el) => el.textContent?.includes('qa done: nothing to do')))))
-
-// ── 4. A STALE task does not dispatch silently ─────────────────────────────────────────
-// `?stale=1` — a twelve-day-old queued task on the LIVE `code` lane. Staged in the mock rather
-// than by writing localStorage here, because the mock re-seeds that key on every boot and a
-// fixture the harness overwrites at load is a fixture that proves nothing.
-await p.goto(`http://localhost:${PORT}/dev/mock.html?stale=1`, { waitUntil: 'load' })
-await p.waitForTimeout(3200)
-await openBoard()
-const staleBadge = await p.evaluate(() => document.querySelector('[data-card-stale]')?.getAttribute('data-card-stale'))
-ok('a twelve-day-old task LOOKS twelve days old before you press anything', staleBadge === '12', staleBadge)
-const before4 = await submits()
-await p.locator('[data-card-send]').first().click()
-await p.waitForTimeout(1200)
-ok('pressing Send does NOT dispatch it', (await submits()) === before4, { before: before4, after: await submits() })
-const held = await p.evaluate(() => document.body.innerText.match(/Held — \d+ days old/)?.[0] ?? null)
-ok('…it says so, with the age', !!held, held)
-const status = await p.evaluate(() => {
-  const ps = JSON.parse(localStorage.getItem('operator.projects') || '[]')
-  return ps.find((x) => x.name === 'operator')?.tasks?.[0]?.status
-})
-// The ~200-stuck-in-running failure: a guard behind markTasksRunning marks work running and
-// never delivers it. This one sits ahead of it.
-ok('and it was NOT marked running', status === 'queued', { status })
-await p.screenshot({ path: '/tmp/hygiene-2-stale.png' })
-
-// ── 5. The override sends it ───────────────────────────────────────────────────────────
-const before5 = await submits()
-await p.locator('button', { hasText: 'Send anyway' }).first().click()
-await p.waitForTimeout(1500)
-ok('"Send anyway" dispatches the same task', (await submits()) > before5, { before: before5, after: await submits() })
+// Read the ROW, not the page text: the toast that announced the dispatch also carries the
+// task's text. Dismissed, the row stays in the log as declined, with no action left on it.
+ok('dismissing leaves it declined, with nothing left to press',
+  (await p.locator(`[data-dispatch-row="${ghost2}"] button, [data-dispatch-row="${ghost2}"] select`).count()) === 0)
 
 await b.close()
 console.log(failed ? `\n${failed} FAILED` : '\nall checks passed')

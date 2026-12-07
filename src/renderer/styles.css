@@ -27,8 +27,8 @@
 
 /* The sidebar header's two focusables. Both opt out of the browser ring (house rule) and had
    no substitute, so tabbing to either changed nothing on screen and Enter navigated from a
-   place the user couldn't see. Same designed indicator the board's controls already use
-   (`.tb-btn:focus-visible` and friends): INSET, so it can't be clipped by a scroller, and a
+   place the user couldn't see. Same designed indicator the Comms log's rows use
+   (`.comms-expand:focus-visible`): INSET, so it can't be clipped by a scroller, and a
    box-shadow rather than a border, so no radiused element ever changes border colour (the
    WKWebView re-rasterize freeze).
    The ring is drawn at Project Home TOO, where the header is `aria-disabled`. It was excluded
@@ -738,127 +738,8 @@ input[data-launch-brief]::placeholder {
 
 /* A designed focus indicator, not the browser's ring — inset so a dense row can't clip
    it, and a box-shadow rather than a border so no element ever changes border colour
-   (the WKWebView re-rasterize freeze). Matches `.tb-btn:focus-visible`. */
+   (the WKWebView re-rasterize freeze). */
 .comms-expand:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); border-radius: 3px; }
-
-/* ── The task board (components/session/TaskBoard.tsx) ─────────────────────────
-   Only what inline styles can't express: hover/focus states, the title clamp, and
-   the hover-revealed delete. Everything with a colour goes through a token. */
-
-.tb-card { position: relative; }
-
-/* Title: up to three lines, then ellipsis. A board card is a glance, and a card that
-   grows to fit a 400-word task pushes the rest of its column off the screen. */
-.tb-title {
-  font-size: 13px; line-height: 1.4; color: var(--fg); word-break: break-word;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
-}
-/* A closed task recedes by INK, never by opacity on the card: group opacity compounds,
-   can't be overridden per child, and halves every child's contrast.
-   NOT --fg-muted: that token is META ink, held to 3:1, and a card title is body text you
-   actually read — measured, it landed at 3.73:1 on mr-pink-light. Receding --fg toward the
-   surface instead (the `.op-row .op-lbl` precedent) keeps the title above the body floor on
-   every palette while still sitting a step behind a live card's. */
-.tb-title-closed { color: color-mix(in srgb, var(--fg) 74%, transparent); }
-
-/* Small mono verb button. Sits at rest in muted ink and brightens on hover, so the card's
-   actions are always legible without a hover hunt and never shout over the task itself. */
-.tb-btn {
-  flex-shrink: 0; font-family: var(--font-mono); font-size: 10px; line-height: 1.4;
-  padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border);
-  background: transparent; color: var(--fg-muted); cursor: pointer; outline: none;
-  white-space: nowrap;
-}
-.tb-btn:hover:not(:disabled) { color: var(--fg); border-color: var(--fg-muted); }
-/* A designed focus indicator, not the browser's ring: inset so it can't be clipped by the
-   card's overflow, and a box-shadow rather than a border so no radiused element ever changes
-   border colour (the WKWebView re-rasterize freeze). */
-.tb-btn:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); color: var(--fg); }
-.tb-btn:disabled,
-.tb-btn-primary:disabled,
-.tb-btn:disabled:hover,
-.tb-btn-primary:disabled:hover {
-  /* Same rule as `.actions-footer-btn:disabled` above, and for the same measured reason —
-     no opacity on `--fg-muted`, the border carries "inert". */
-  color: var(--fg-muted);
-  border-color: transparent;
-  background: transparent;
-  cursor: default;
-}
-/* The primary verb. Accent ink alone collapses on the light palettes — measured 2.1:1 on
-   1984-light, where --accent is a bright #0098fd — so it goes through the SAME correction the
-   app already applies to lane accents drawn as text: mix --lane-ink-blend of --fg into it (0% on
-   dark, 70% on light). The hue survives; the ratio clears the floor. An accent-tinted border
-   carries the "this is the primary action" weight that the blend takes out of the ink, and it is
-   a STATIC colour, so no radiused element ever changes border colour (the WKWebView freeze). */
-.tb-btn-primary {
-  color: color-mix(in srgb, var(--accent), var(--fg) var(--lane-ink-blend, 0%));
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
-}
-.tb-btn-primary:hover:not(:disabled) { border-color: var(--accent); }
-.tb-btn-icon { padding: 2px 7px; }
-/* The confirm half of a two-step bulk delete. Coloured text and a tinted edge — never a solid
-   fill, and never sharing a glyph with anything else on the board. */
-.tb-btn-danger {
-  color: color-mix(in srgb, var(--del-fg), var(--fg) var(--lane-ink-blend, 0%));
-  border-color: color-mix(in srgb, var(--del-fg) 50%, var(--border));
-}
-.tb-btn-danger:hover:not(:disabled) { border-color: var(--del-fg); }
-
-/* The running card's route to its lane: the agent chip, made clickable. No box at rest so it
-   doesn't read as a second button in a row that already has two — the arrow is the affordance. */
-.tb-lane-open {
-  display: inline-flex; align-items: center; gap: 4px; min-width: 0;
-  padding: 1px 4px; margin: -1px -4px; border: none; border-radius: var(--radius-sm);
-  background: transparent; cursor: pointer; outline: none; font: inherit;
-}
-.tb-lane-open:hover { background: var(--overlay-subtle); }
-.tb-lane-open:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
-
-/* Delete. Corner-anchored so it reserves no space at rest, revealed on hover or when
-   anything in the card takes focus (so it's reachable by keyboard, not just by mouse). */
-.tb-del {
-  position: absolute; top: 4px; right: 4px; width: 18px; height: 18px; padding: 0;
-  display: grid; place-items: center; border: none; background: transparent;
-  color: var(--fg-muted); font-size: 11px; cursor: pointer; outline: none;
-  opacity: 0; transition: opacity 120ms;
-}
-.tb-card:hover .tb-del, .tb-card:focus-within .tb-del, .tb-del:focus-visible { opacity: 1; }
-.tb-del:hover { color: var(--fg); }
-
-/* Delegation, collapsed into the parent card. A row, not a nested board. */
-.tb-child {
-  display: flex; align-items: center; gap: 5px; width: 100%; margin-top: 6px;
-  padding: 3px 6px; border-radius: var(--radius-sm); border: 1px solid var(--border);
-  background: transparent; font-family: var(--font-mono); font-size: 10px;
-  color: var(--fg-muted); cursor: pointer; outline: none; text-align: left;
-}
-.tb-child:hover:not(:disabled) { color: var(--fg); border-color: var(--fg-muted); }
-.tb-child:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
-.tb-child:disabled { cursor: default; }
-
-/* Lane picker: a native select laid transparently over a dot + name. */
-.tb-assignee {
-  position: relative; display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
-  padding: 2px 6px; border-radius: 7px; border: 1px solid var(--border);
-}
-.tb-assignee:hover { border-color: var(--fg-muted); }
-
-/* A card that has just arrived in Running. Overlay rather than a background swap, because the
-   running card computes its own accent-tinted background inline and an inline style wins; and
-   because the card is radiused and bordered, so the one thing that must NOT animate here is a
-   border colour (the WKWebView re-rasterize freeze). Background only, one shot, no movement —
-   motion still means BUSY everywhere else in this app, and an arrival is not a state. */
-@keyframes tb-landed { from { opacity: 1; } to { opacity: 0; } }
-.tb-card.is-landed::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-  animation: tb-landed 1400ms ease-out forwards;
-}
 
 /* The quit guard's scrim. Opacity only, 90ms — the panel itself must not scale, slide or
    bounce: motion means BUSY in this app, and a dialog is not busy. The orbs inside it animate,

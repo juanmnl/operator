@@ -25,7 +25,7 @@ import type { PreviousRunInfo, SavedSession } from '../../shared/types'
  *  for "a lane was focused" — which is the one value that cannot be restored as-is. */
 export type WorkspaceMode = 'gallery' | 'project' | 'agents' | 'tuning' | 'prefs' | 'globalPrefs' | 'session'
 
-export type WorkspaceProjectTab = 'board' | 'team' | 'memory'
+export type WorkspaceProjectTab = 'team' | 'memory'
 /** The tabs a stored snapshot restores to. Anything else restores as Team, where a project opens:
  *  'moodboard' was a tab until 2026-12-07, and so was 'board'. */
 const RESTORABLE_TABS: WorkspaceProjectTab[] = ['team', 'memory']

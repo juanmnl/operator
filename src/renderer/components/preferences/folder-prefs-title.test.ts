@@ -29,11 +29,11 @@ describe('the settings page header', () => {
   it('is what a back control pointing AT this page calls it', () => {
     for (const name of ['operator', 'mantel landing', '  ']) {
       expect(originLabel(
-        { projectId: 'p1', mode: 'prefs', projectTab: 'board', folderPrefs: { projectPath: '/a', projectName: name } },
+        { projectId: 'p1', mode: 'prefs', projectTab: 'team', folderPrefs: { projectPath: '/a', projectName: name } },
         [{ id: 'p1', name }],
       )).toBe(folderPrefsTitle(name, false))
     }
-    expect(originLabel({ projectId: null, mode: 'globalPrefs', projectTab: 'board' }, []))
+    expect(originLabel({ projectId: null, mode: 'globalPrefs', projectTab: 'team' }, []))
       .toBe(folderPrefsTitle('', true))
   })
 })

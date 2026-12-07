@@ -3,8 +3,8 @@ import type { DispatchRecord, OwedSubmission } from '../../shared/types'
 // WHAT A DISPATCH OUTCOME SAYS TO A HUMAN. One vocabulary, for every surface that shows one.
 //
 // This lived in `lib/project-channel.ts` and moved out whole when the channel was deleted — the
-// mapping was never channel-specific, it just happened to be born there. `TaskBoard` already
-// imported it across that boundary, and the dispatch log had its own six-entry copy that was missing
+// mapping was never channel-specific, it just happened to be born there. The Board (removed
+// 2026-12-07) already imported it across that boundary, and the dispatch log had its own six-entry copy that was missing
 // the four outcomes that matter most (`hop-limit`, `pair-brake`, `paused`, `undelivered`), so it
 // printed raw enum strings for exactly the records the channel's death made it the sole surface
 // for. Two half-vocabularies for one concept is how a `pair-brake` ends up rendering as
@@ -25,11 +25,7 @@ export interface OutcomeChip {
 // `outcome === 'pending-approval'` directly — which is right, because whether a row gets an
 // Approve button depends on the approval GATE, not on how the row is inked.
 
-/** Can a human clear this record off the board by hand?
- *
- *  The guard lives here rather than inline in `rejectDispatch` for one reason: the dev board
- *  harness has to exercise the SAME predicate the app runs, or the driver would only be proving
- *  that a copy of the rule renders correctly.
+/** Can a human dismiss this record by hand (the Comms log's decline/dismiss)?
  *
  *  `undelivered` is in the set because it is TERMINAL and nothing retries it — `reportUndelivered`
  *  reclassifies a `sent` record and stops. Without it, seven of them piled up in Waiting since

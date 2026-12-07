@@ -41,7 +41,7 @@ describe('launchLanding — a launch opens on the overview, a reload restores', 
   })
 
   it('does not touch the lanes the restore plan offers', () => {
-    const ws: Workspace = { v: 1, projectId: 'p1', mode: 'session', projectTab: 'board', liveKeys: ['k'], at: '' }
+    const ws: Workspace = { v: 1, projectId: 'p1', mode: 'session', projectTab: 'team', liveKeys: ['k'], at: '' }
     const saved = [{ key: 'k', cwd: '/x', projectId: 'p1', claudeSessionId: 'c', lastActiveAt: '2026-01-01' }] as never
     const p = planRestore({ workspace: ws, projectIds: ids, savedSessions: saved })
     launchLanding('launch', p, null, ids)
@@ -52,9 +52,9 @@ describe('launchLanding — a launch opens on the overview, a reload restores', 
 describe('continueLabel', () => {
   const projects = [{ id: 'p1', name: 'operator' }]
   it('names the project, or the view', () => {
-    expect(continueLabel({ projectId: 'p1', mode: 'project', projectTab: 'board' }, projects)).toBe('operator')
-    expect(continueLabel({ projectId: 'p1', mode: 'prefs', projectTab: 'board' }, projects)).toBe('Preferences')
-    expect(continueLabel({ projectId: null, mode: 'globalPrefs', projectTab: 'board' }, projects)).toBe('Global settings')
+    expect(continueLabel({ projectId: 'p1', mode: 'project', projectTab: 'team' }, projects)).toBe('operator')
+    expect(continueLabel({ projectId: 'p1', mode: 'prefs', projectTab: 'team' }, projects)).toBe('Preferences')
+    expect(continueLabel({ projectId: null, mode: 'globalPrefs', projectTab: 'team' }, projects)).toBe('Global settings')
   })
 })
 

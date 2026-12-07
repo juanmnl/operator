@@ -132,12 +132,10 @@ export function installTuningBridge() {
     inspectRepo: async () => ({ isRepo: true, root: chosen.project.path, branch: 'main', dirty: false }),
     worktreeStatus: async () => ({ exists: false }),
     worktreeDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
-    branchDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
     pickFolder: async () => chosen.project.path,
 
     terminalWrite: (id: string, data: string) => { calls.push({ fn: 'terminalWrite', id, data, at: Date.now() }) },
     terminalSpawn: async (cwd: string, opts?: unknown) => { calls.push({ fn: 'terminalSpawn', cwd, opts }); return { terminalId: `tm${Math.random()}`, cwd } },
-    runCheck: async () => ({ ok: true, output: 'qa-tuning: checks green' }),
     saveSessions: noop, saveProjects: noop, setActiveSession: noop, rendererHeartbeat: noop,
     showMainWindow: noop, startWindowDrag: noop, toggleWindowMaximize: noop, quitApp: noop,
     growWindowWidth: noop, openExternal: noop, revealPath: async () => {}, setDockIcon: noop, terminalStart: noop,

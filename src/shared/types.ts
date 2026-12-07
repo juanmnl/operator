@@ -196,13 +196,6 @@ export interface Role {
   remoteControl?: boolean
 }
 
-/** Compact summary of a task's code change, captured when the task completes. */
-export interface TaskDiffStat {
-  files: number
-  added: number
-  removed: number
-}
-
 /** A queued unit of work in a project's backlog. Optionally assigned to an agent lane (roleId);
  *  unassigned tasks sit in the backlog until assigned. Dispatched tasks leave the queue. */
 export interface ProjectTask {
@@ -239,11 +232,6 @@ export interface ProjectTask {
   sourceCwd?: string
   worktreeBranch?: string
   worktreeBase?: string
-  /** Change summary captured at completion (files/+/−), shown on the done row. */
-  diffStat?: TaskDiffStat
-  /** Verification gate result — the project's check command run in the lane's dir
-   *  at completion ("done" vs "done and green"). */
-  check?: { status: 'running' | 'pass' | 'fail'; output?: string; at: string }
   createdAt: string
   startedAt?: string
   doneAt?: string
@@ -622,9 +610,6 @@ export interface Project {
    *  project last did work", never as "when you last looked at it". */
   lastActiveAt: string
   defaults?: { model?: string; effortLevel?: EffortLevel; permissionMode?: string }
-  /** Verification gate: shell command (e.g. "npm test") run in a lane's dir when its
-   *  task completes. Empty/absent = gates off. */
-  checkCommand?: string
   /** Orchestration roster — the project's agent lanes (see Role). */
   roster?: Role[]
   /** Backlog of tasks to dispatch to agents (see ProjectTask). */
@@ -711,7 +696,7 @@ export interface DispatchRecord {
    *  are the same `user` turn. NOT modelled as `fromRoleId: 'user'` — a roster could legitimately
    *  hold a lane with that id, and every existing consumer reads `fromRoleId` as a roster id. */
   /** HISTORICAL ONLY as of the channel's deletion: its one writer was the channel composer's
-   *  fan-out send, so no new record can carry it. Kept because `TaskBoard` still READS it, and
+   *  fan-out send, so no new record can carry it. Kept because the Board READ it (removed 2026-12-07), and
    *  a stored record that says a human sent this is the only provenance those rows have — the
    *  alternative is relabelling real history "unknown lane". */
   fromHuman?: true

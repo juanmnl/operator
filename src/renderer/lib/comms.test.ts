@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { AgentSession, ArtifactReport, DispatchRecord } from '../../shared/types'
-import { REPORTS_WAITING_NOTE_AFTER_MS, reportsWaitingNote, waitingReportsFor, ANNOUNCE_MAX_UNCONFIRMED, announceConfirmed, announceUnconfirmed, announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, headline, projectComms, reportsForTask, reportsOfProject, reportState, reportStateLabel, rowKey, STALE_SUMMARY_MAX_IDS, staleSummary, toReportRow } from './comms'
+import { REPORTS_WAITING_NOTE_AFTER_MS, reportsWaitingNote, waitingReportsFor, ANNOUNCE_MAX_UNCONFIRMED, announceConfirmed, announceUnconfirmed, announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, headline, projectComms, reportsOfProject, reportState, reportStateLabel, rowKey, STALE_SUMMARY_MAX_IDS, staleSummary, toReportRow } from './comms'
 
 const report = (over: Partial<ArtifactReport> = {}): ArtifactReport => ({
   id: 1, at: '2026-08-24T10:00:00Z', terminalId: 't3', projectId: 'p', roleId: 'code',
@@ -178,35 +178,6 @@ describe('projectComms — one chronological timeline for the whole project', ()
     expect(rowKey(toReportRow(report({ id: 1 })))).not.toBe(
       rowKey(projectComms({ projectId: 'p', reports: [], records: [record({ id: '1' })] })[0]),
     )
-  })
-})
-
-// THE RESULT ON THE TASK — the replacement for the mailbox. A finished task carries what its
-// lane handed back, so the outcome is read where you were already looking.
-describe('reportsForTask', () => {
-  it('joins a report to the task it named', () => {
-    const rs = [report({ id: 1, taskId: 'task-a' }), report({ id: 2, taskId: 'task-b' })]
-    expect(reportsForTask('task-a', rs).map((r) => r.id)).toEqual([1])
-  })
-
-  // The tempting fallback — "a report from this task's lane, timestamped inside its run" —
-  // attaches a result to work that never claimed it, and a lane running three tasks in an
-  // afternoon gets three wrong answers that look exactly like right ones.
-  it('never guesses: a report with no taskId belongs to no task', () => {
-    expect(reportsForTask('task-a', [report({ taskId: null, roleId: 'code' })])).toEqual([])
-  })
-
-  it('lists instalments oldest first — a second report is not a correction of the first', () => {
-    const rs = [
-      report({ id: 2, taskId: 't', at: '2026-08-24T12:00:00Z' }),
-      report({ id: 1, taskId: 't', at: '2026-08-24T10:00:00Z' }),
-    ]
-    expect(reportsForTask('t', rs).map((r) => r.id)).toEqual([1, 2])
-  })
-
-  it('carries the state through, so a result nobody was shown says so on the card', () => {
-    expect(reportsForTask('t', [report({ taskId: 't' })])[0].state).toBe('written')
-    expect(reportsForTask('t', [report({ taskId: 't', deliveredAt: 'x' })])[0].state).toBe('delivered')
   })
 })
 

@@ -193,7 +193,7 @@ export interface ProjectRailProps {
   /** Null at the gallery — no group is open, so no group shows its idle lanes. */
   activeProjectId: string | null
   onOpenProject: (projectId: string) => void
-  /** The open project's Home row — the board. */
+  /** The open project's Home row — Project Home, on Team. */
   onOpenProjectHome: () => void
   /** True while Project Home is the content area, so Home reads as current. */
   projectHomeActive: boolean

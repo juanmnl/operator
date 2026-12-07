@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useMemo, useRef, useReducer, useSyncExternalStore } from 'react'
-import { AgentSession, SavedSession, Project, ProjectPatch, Role, ProjectTask, SessionConfig, TaskDiffStat, DispatchRecord, ArtifactReport, EffortLevel, GoneCheckout, OwedSubmission } from '../../shared/types'
+import { AgentSession, SavedSession, Project, ProjectPatch, Role, ProjectTask, SessionConfig, DispatchRecord, ArtifactReport, EffortLevel, GoneCheckout, OwedSubmission } from '../../shared/types'
 import { resolveProject } from '../lib/resolve-project'
 import { LaneInstructionsDialog } from '../components/session/LaneInstructionsDialog'
 import { orchestrationNote, modelFamilyLabel, migrateLegacyCoordinator, migrateStockCharters, presetFor, rolePresets, isCoordinator, reorderRoles, laneFromTeam } from '../lib/roster'
@@ -49,7 +49,6 @@ import { useRefocusOnActivate, type ActivationView } from '../lib/use-refocus-on
 import { checkoutGoneDetail, checkoutGoneLabel, newlyGone } from '../lib/checkout-gone'
 import { submitQueue, onUndeliveredSubmission, onSubmission, onSubmissionLedger, composerLines, owesSubmission } from '../lib/submit-queue'
 import { matchSubmission, promptsSince } from '../lib/delivery-confirm'
-import { fetchTaskDiffStat, taskHasDiffSource } from '../lib/task-diff'
 import { ProjectRail, RAIL_W, RAIL_W_OPEN } from '../components/sidebar/ProjectRail'
 import { AppShell } from '../components/AppShell'
 import { TerminalSurface } from '../components/terminal/TerminalSurface'
@@ -96,7 +95,7 @@ import { previousRun } from '../lib/previous-run'
 import { laneIsLive, restoreOnce, restoreCwdPlan, type RestoreOutcome } from '../lib/restore-guard'
 import { describeOrigin, isPageMode, originKey, originLabel, pushOrigin, type LaneRef, type NavOrigin } from '../lib/nav-origin'
 import { PageBackProvider } from '../components/settings/PageShell'
-import { isStaleTask, taskAgeDays, splitStale, describeSkipped } from '../lib/task-staleness'
+import { splitStale, describeSkipped } from '../lib/task-staleness'
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
@@ -308,7 +307,7 @@ export function DashboardView() {
   })
   // Which tab of Project Home is showing. Independent of scope, so leaving and returning
   // to a project puts you back on the tab you were reading.
-  const [projectTab, setProjectTab] = useState<'board' | 'team' | 'memory'>('team')
+  const [projectTab, setProjectTab] = useState<'team' | 'memory'>('team')
   // Gallery sub-view: the project grid, or the cross-project ActivityDashboard behind the
   // rollup chip. That read is legitimate HERE (launcher level) and nowhere inside a project.
   const [galleryTab, setGalleryTab] = useState<GalleryTab>('projects')
@@ -913,9 +912,7 @@ export function DashboardView() {
   // ergonomics of the shelf, so don't "fix" this by adding a restore here.
   /** ENTER a project — from the gallery, the rail tile, ⌘K, the Agents hub or a folder open.
    *
-   *  It used to land on the roster board, always. That was right when a project arrived with six
-   *  seeded lanes and the board was the only thing that explained them; the roster is now one lane
-   *  by default, so the board became a single row with nothing to decide.
+   *  It lands on Project Home's Team tab unless the rule below picks a lane (lib/project-landing).
    *
    *  RE-ENTERING RESTORES THE LAST AGENT — "when switching projects, show me the last selected
    *  agent, not the project itself". This REVERSES what this comment used to say (re-apply the
@@ -923,11 +920,11 @@ export function DashboardView() {
    *  is the fallback. Both live in lib/project-landing — `landingWithLastAgent` in front,
    *  `landingFor` unchanged behind it — so the pure rule stays pure and separately testable.
    *  The memory only wins when the remembered lane is LIVE; a lane that ended, was deleted, or
-   *  simply isn't running after a restart falls through to the board. There is no session object
+   *  simply isn't running after a restart falls through to Team. There is no session object
    *  for a lane with no pty, so landing on one would mean landing on nothing.
    *
    *  Two things it does NOT change. `handleOpenProjectHome`/`handleOpenProjectTeam` are explicit
-   *  destinations — the back chevron and the sidebar project header must keep reaching the board,
+   *  destinations — the back chevron and the sidebar project header must keep reaching Project Home,
    *  or the dead-control bug those two just had comes straight back. And opening the project you
    *  are ALREADY in still does not yank you off what you are looking at; only a genuine change of
    *  project re-lands.
@@ -1013,7 +1010,7 @@ export function DashboardView() {
    *  "open the roster", which is navigation, and it already has a visible result.
    *  The rail's `+` is on every project's header, so it names its project: that project becomes the
    *  open one. Set directly, not through `handleOpenProject`, whose landing rule would put the
-   *  view on the board or a lane instead of the roster. */
+   *  view on a lane instead of the roster. */
   const handleAddLane = useCallback((projectId?: string) => {
     if (projectId) setActiveProjectId(projectId)
     handleOpenProjectTeam()
@@ -1168,7 +1165,7 @@ export function DashboardView() {
 
   // Latest snapshots for callbacks that must read the CURRENT state synchronously — the
   // forget path's undo snapshot (a setState updater runs too late to build one) and the
-  // async task helpers' diff capture — without re-subscribing every render.
+  // async task helpers — without re-subscribing every render.
   const projectsRef = useRef(projects)
   projectsRef.current = projects
   // Live pty set for the completion matcher below (which must not re-subscribe per render).
@@ -1679,47 +1676,13 @@ export function DashboardView() {
         : t)) }
       : p)))
   }, [])
-  // Verification gate: stamp + run the project's check command in the lane's dir when
-  // tasks complete. Fire-and-await per lane; the close path chains worktree removal
-  // behind it so the dir survives until the check finishes.
-  const stampTaskCheck = useCallback((projectId: string, ids: string[], check: ProjectTask['check']) => {
-    const idset = new Set(ids)
-    setProjects((prev) => prev.map((p) => (p.id === projectId
-      ? { ...p, tasks: (p.tasks ?? []).map((t) => (idset.has(t.id) ? { ...t, check } : t)) }
-      : p)))
-  }, [])
-  const runTaskChecks = useCallback(async (projectId: string, ids: string[], cwd?: string) => {
-    const cmd = projectsRef.current.find((p) => p.id === projectId)?.checkCommand?.trim()
-    if (!cmd || !ids.length || !cwd) return
-    stampTaskCheck(projectId, ids, { status: 'running', at: new Date().toISOString() })
-    const res = await window.operator.runCheck(cwd, cmd).catch((e) => ({ ok: false, output: String(e) }))
-    stampTaskCheck(projectId, ids, { status: res?.ok ? 'pass' : 'fail', output: res?.output, at: new Date().toISOString() })
-  }, [stampTaskCheck])
-
-  // Attach the captured change summary (files/+/−) to completed tasks.
-  const attachTaskDiffStats = useCallback((projectId: string, ids: string[], stat?: TaskDiffStat) => {
-    if (!stat || !ids.length) return
-    const idset = new Set(ids)
-    setProjects((prev) => prev.map((p) => (p.id === projectId
-      ? { ...p, tasks: (p.tasks ?? []).map((t) => (idset.has(t.id) ? { ...t, diffStat: stat } : t)) }
-      : p)))
-  }, [])
   const setTaskStatus = useCallback((projectId: string, id: string, status: ProjectTask['status']) => {
     setProjects((prev) => prev.map((p) => (p.id === projectId
       ? { ...p, tasks: (p.tasks ?? []).map((t) => (t.id === id ? { ...t, status, doneAt: status === 'done' ? new Date().toISOString() : t.doneAt, blockedAt: undefined } : t)) }
       : p)))
-    // Manual "Done ✓": capture the task's change summary while its dir/branch still
-    // resolves, and run the verification gate in its dir.
-    if (status === 'done') {
-      // Report-only: what the automatic worktree rule would remove now (see WorktreesSection).
-      window.operator.worktreeAutoRemovalCheck?.('task-done')
-      const task = projectsRef.current.find((p) => p.id === projectId)?.tasks?.find((t) => t.id === id)
-      if (task && !task.diffStat && taskHasDiffSource(task)) {
-        void fetchTaskDiffStat(task).then((stat) => attachTaskDiffStats(projectId, [id], stat))
-      }
-      if (task && !task.check) void runTaskChecks(projectId, [id], task.cwd)
-    }
-  }, [attachTaskDiffStats, runTaskChecks])
+    // Report-only: what the automatic worktree rule would remove now (see WorktreesSection).
+    if (status === 'done') window.operator.worktreeAutoRemovalCheck?.('task-done')
+  }, [])
   // `task_status(id,'blocked')` — a stamp, not a status: the task is still its lane's running work
   // (see ProjectTask.blockedAt). Any later status clears it.
   const setTaskBlocked = useCallback((projectId: string, id: string) => {
@@ -1740,8 +1703,7 @@ export function DashboardView() {
     return task.id
   }, [])
   // When a lane's session ends, its still-running tasks are treated as done (auto-complete).
-  // Also captures each task's diff summary — awaited by the close path BEFORE it removes the
-  // worktree, so the stat survives the dir. `lane` backfills provenance the pickup path missed.
+  // `lane` backfills provenance the pickup path missed.
   //
   // `outcome` exists for ONE caller: the went-quiet backstop (lib/lane-lifecycle). A lane that
   // was closed because it fell silent without ever reporting has not been seen to finish
@@ -1761,12 +1723,6 @@ export function DashboardView() {
         || (!t.claudeSessionId && t.terminalId === terminalId)
         || (!!roleId && t.roleId === roleId && !t.claudeSessionId && !liveLaneOf(t, lanes))
       )
-    const matched: { projectId: string; ids: string[]; task: ProjectTask }[] = []
-    for (const p of projectsRef.current) {
-      if (projectId && p.id !== projectId) continue
-      const hits = (p.tasks ?? []).filter(isMatch)
-      if (hits.length) matched.push({ projectId: p.id, ids: hits.map((t) => t.id), task: hits[0] })
-    }
     // `abandoned` carries `reconciledAt`, not `doneAt` — the same split the reconciler uses, so
     // every reader that already distinguishes "its run ended" from "it finished" keeps working.
     setProjects((prev) => prev.map((p) => {
@@ -1781,21 +1737,7 @@ export function DashboardView() {
         : t))
       return tasks === p.tasks ? p : { ...p, tasks }
     }))
-    // One capture per lane (all matched tasks shared the terminal/role → same diff),
-    // then the verification gate — awaited so a worktree close removes the dir only
-    // after the check has run in it. The gate is skipped for abandoned work: "done and green"
-    // is a claim about finished work, and running the project's check command (minutes, and the
-    // whole test suite) on a lane that merely fell silent buys nothing. The DIFF is still
-    // captured — whatever it did write is exactly what you need to see.
-    for (const m of matched) {
-      const src = lane ?? m.task
-      if (taskHasDiffSource(src)) {
-        const stat = await fetchTaskDiffStat(src).catch(() => undefined)
-        attachTaskDiffStats(m.projectId, m.ids, stat)
-      }
-      if (outcome === 'done') await runTaskChecks(m.projectId, m.ids, src.cwd)
-    }
-  }, [attachTaskDiffStats, runTaskChecks])
+  }, [])
   // Fresh closure over terminals + completeTerminalTasks for the mount-time exit subscription.
   /** Per-project liveness, and the per-lane close path — both declared far below the shelve and
    *  close actions that need them, so they arrive through refs assigned on render. */
@@ -2096,9 +2038,8 @@ export function DashboardView() {
       deliveryStateRef.current = state
       // Record the outcome either way, keyed to the reply. This is what puts the brake on screen:
       // Team → Dispatches renders every one of these rows, so a stopped chain reads as an outcome
-      // against the pair instead of looking like the addressee ignored it. (The board deliberately
-      // does not: a `replyId` record is chat about work, never work — see TaskBoard's
-      // WAITING_OUTCOMES — which is exactly why the dispatch log had to survive this move.)
+      // against the pair instead of looking like the addressee ignored it. It offers no action on
+      // one: a `replyId` record is chat about work, never work (`needsHuman` in dispatch-outcome).
       const record = (outcome: DispatchRecord['outcome'], note?: string) => log(project.id, {
         id: crypto.randomUUID(), at: new Date().toISOString(),
         fromRoleId: from.id, toRoleId: to.id, task: r.text, outcome, replyId: r.id, note,
@@ -2556,7 +2497,7 @@ export function DashboardView() {
                   return { via: 'not-retired' }
                 }
                 // CLOSED FIRST, LAUNCHED ONLY AFTER (review round 2, R2-4). The close finishes the
-                // lane's tasks while its directory still exists (diff capture, verification gate),
+                // lane's tasks while its directory still exists,
                 // re-reads the release, and only then ends the pty, so main's release rule decides
                 // the directory (M2). If the lane took work meanwhile, or its state cannot be read,
                 // it is left running and NOTHING is launched: two live lanes on one role, with the
@@ -3666,48 +3607,13 @@ export function DashboardView() {
   }, [])
   focusTerminalRef.current = focusTerminal
 
-  /** OPEN a lane — focus it AND go there. Distinct from `focusTerminal` on purpose.
-   *
-   *  `focusTerminal` sets `activeTerminalId`/`activeSessionId`/`activeProjectId` and nothing else,
-   *  which is right for its callers (a toast's "Show", the reconcile effect) — they nudge state
-   *  under whatever the user is looking at. From the BOARD that is not enough: `contentMode`
-   *  ranks `prefs`/`agents`/`globalPrefs`/`folderPrefs` ABOVE `localTerminal`, so if any of those
-   *  is up the click changes ids behind the screen and you see nothing happen. It also returns
-   *  early when the id is not a live tab, which is the other way `Open lane →` did nothing at all.
-   *
-   *  So this clears the competing surfaces the way `handleSelectSession` does, pins the surface to
-   *  the Console (the lane's own output — landing on a stale Chat/Preview overlay is the same
-   *  "nothing happened" from the user's side), and REPORTS whether it found the lane, so the
-   *  caller can fall back instead of silently doing nothing. Added here rather than inside
-   *  `focusTerminal` because its other callers rely on focus-without-navigation. */
-  const openLaneTerminal = useCallback((terminalId: string): boolean => {
-    const tab = terminalsRef.current.find((t) => t.id === terminalId)
-    if (!tab) return false
-    setActiveFolderPrefs(null)
-    setGlobalPrefsActive(false)
-    setAgentsViewActive(false); setTuningViewActive(false)
-    setPrefsViewActive(false)
-    setActiveTerminalId(terminalId)
-    const hook = sessionsRef.current.find((s) => s.terminalId === terminalId)
-    setActiveSessionId(hook?.id ?? `local-${terminalId}`)
-    if (tab.projectId) setActiveProjectId(tab.projectId)
-    selectMainView('terminal')
-    return true
-  }, [selectMainView])
-
   // Delegation: send a task to a lane. If the lane has a live session, type it into that pty
   // (bracketed paste + CR); otherwise launch the lane with the task. The autonomous
   // "orchestrator delegates on its own" remains the deferred structured-UI path.
   //
-  // IT DOES NOT NAVIGATE, and that is the point. Two motions used to share this implementation
-  // and they mean opposite things: clicking a lane's chip is "take me to that lane" (navigation
-  // IS the verb), while `Send →` on a card is "put this work into that lane" — you want to stay
-  // and watch it move Backlog → Running. Focusing the pty here made the board read as a form you
-  // filled in on the way to the real place, which is the posture the whole board was built to
-  // remove. Both of this function's callers are board verbs (`Send →`, `Start all`) and neither
-  // wants to move you; `Start all` wanted it least of all, since it would have yanked you into
-  // whichever lane happened to be last in the loop. The chip keeps its navigation through a
-  // different path entirely (`onOpenLane` → `focusTerminal`).
+  // IT DOES NOT NAVIGATE. "Put this work into that lane" is not "take me to that lane": you stay
+  // where you are. Its one caller is the palette's "Start N queued tasks", which would otherwise
+  // yank you into whichever lane happened to be last in the loop.
   const dispatchToRole = useCallback((project: Project, role: Role, task: string) => {
     const t = task.trim()
     if (!t) return
@@ -3722,7 +3628,7 @@ export function DashboardView() {
     // engage and never release: one runaway chain and that lane is mute until the app restarts.
     //
     // `dispatchToRole` is the right home because it is the same act by the same authority: the
-    // human addressing a lane. Its only callers are Send → on a board card and Start all, both
+    // human addressing a lane. Its one caller is the palette's "Start N queued tasks", which is
     // human-initiated; agent→agent delivery goes through `deliverDispatchRef`, never here.
     deliveryStateRef.current = resetChainFor(deliveryStateRef.current, laneKey(project.id, role.id))
     const liveTab = terminalsRef.current.find((tab) => tab.projectId === project.id && tab.roleId === role.id)
@@ -3735,45 +3641,6 @@ export function DashboardView() {
       void handleLaunchRole(project, role, t, false, { focus: false })
     }
   }, [handleLaunchRole])
-
-  // Send one queued task: to a live lane's pty, or (if the lane isn't up) launch it — which
-  // picks up the whole queue for that lane, this task included.
-  const sendProjectTask = useCallback((project: Project, task: ProjectTask, opts?: { force?: boolean }) => {
-    const role = project.roster?.find((r) => r.id === task.roleId)
-    if (!role) return
-    // AGE IS A GATE, NOT A FILTER. A queued task older than the horizon does not go out on a
-    // single press — eight rows from July were sent twelve days later and six of them described
-    // work that was already finished. The guard sits AHEAD of `markTasksRunning`: marking a task
-    // running and then not delivering it is the ~200-stuck-in-running failure this project has
-    // already had once.
-    if (!opts?.force && isStaleTask(task, Date.now())) {
-      pushToast({
-        text: `Held — ${taskAgeDays(task, Date.now())} days old`,
-        kind: 'info',
-        detail: task.text.slice(0, 60),
-        action: { label: 'Send anyway', run: () => sendProjectTaskRef.current(project, task, { force: true }) },
-      })
-      return
-    }
-    const liveTab = terminalsRef.current.find((t) => t.projectId === project.id && t.roleId === role.id)
-    if (liveTab) {
-      dispatchToRole(project, role, task.text)
-      markTasksRunning(project.id, [task.id], liveTab.id, laneOf(liveTab)) // now running on this lane
-    } else {
-      // A human sending work to an IDLE lane is the same act as sending it to a live one; only
-      // the plumbing differs. This branch bypassed `dispatchToRole`, so it bypassed the reset —
-      // and a lane you have to launch is exactly the one most likely to be sitting exhausted.
-      deliveryStateRef.current = resetChainFor(deliveryStateRef.current, laneKey(project.id, role.id))
-      // `focus: false` for the same reason as the live branch: where you end up must depend on
-      // the verb, never on whether the lane happened to be running.
-      void handleLaunchRole(project, role, undefined, false, { focus: false }) // picks up its queue
-    }
-    // Says WHERE it went, and covers the case the card's own move can't: at narrow widths the
-    // board stacks and the Running column is below the fold, so the card can move correctly and
-    // still be off screen. Not clickable-to-follow on purpose — a running card already carries
-    // the chip that goes there, and one verb per control.
-    pushToast({ text: `Sent to ${role.name}`, kind: 'info', detail: task.text.slice(0, 60) })
-  }, [dispatchToRole, handleLaunchRole, markTasksRunning, pushToast])
 
   // "Start all": dispatch every ASSIGNED, still-QUEUED task, grouped per lane — live lanes get
   // the combined message (→ running), idle lanes launch and pick up their queue.
@@ -3810,7 +3677,7 @@ export function DashboardView() {
           }))
         } else {
           for (const t of tasks) assignProjectTask(project.id, t.id, undefined)
-          pushToast({ text: `No "${roleId}" lane — ${tasks.length} task${tasks.length > 1 ? 's' : ''} moved to unassigned`, kind: 'info' })
+          pushToast({ text: `No "${roleId}" lane — ${tasks.length} task${tasks.length > 1 ? 's' : ''} moved to "Queued for no lane" on Team`, kind: 'info' })
           continue
         }
       }
@@ -3825,11 +3692,9 @@ export function DashboardView() {
     }
   }, [dispatchToRole, handleLaunchRole, markTasksRunning, updateProject, assignProjectTask, pushToast])
 
-  // The toast actions above re-enter these, and a `useCallback` cannot reference itself in its
-  // own initialiser. A ref is the smallest honest way to give "Send anyway" the same code path
+  // The toast action above re-enters this, and a `useCallback` cannot reference itself in its
+  // own initialiser. A ref is the smallest honest way to give "Send them too" the same code path
   // as the press that was held — an override that took a second path could drift from it.
-  const sendProjectTaskRef = useRef(sendProjectTask)
-  sendProjectTaskRef.current = sendProjectTask
   const startProjectTasksRef = useRef(startProjectTasks)
   startProjectTasksRef.current = startProjectTasks
 
@@ -4052,8 +3917,7 @@ export function DashboardView() {
     if (plan.finishBeforeKill) {
       // AUTOMATIC CLOSE OF A RELEASED LANE (a dispatch retiring it, or the lifecycle). It is idle,
       // so there are no git operations to kill first: its tasks are finished while the directory
-      // still exists, and only then does the pty end and main remove the directory. Killing first
-      // let main delete it under the diff capture and the verification gate.
+      // still exists, and only then does the pty end and main remove the directory.
       await finish().catch(() => { /* the close goes on; the task record says what it could */ })
       // It may have taken work while that ran. Then it is not finished, and it is left running.
       // An unreadable answer is not "took work" (review round 2, R2-4): it is reported as
@@ -5441,8 +5305,8 @@ export function DashboardView() {
       const prev = lastTaskPhaseRef.current[tab.id]
       lastTaskPhaseRef.current[tab.id] = session.phase
       if (!finishedTurn(prev, session.phase)) continue
-      // Only if this lane actually holds running work — `completeTerminalTasks` captures a diff
-      // and runs the project's check command, which must not fire on every idle arrival.
+      // Only if this lane actually holds running work — `completeTerminalTasks` rewrites the
+      // project store, which must not happen on every idle arrival.
       const hasRunning = projectsRef.current.some((p) => (p.tasks ?? []).some((t) => (
         t.status === 'running' && (t.terminalId === tab.id || (!!tab.roleId && t.roleId === tab.roleId))
       )))
@@ -5461,8 +5325,7 @@ export function DashboardView() {
   // `delivered_at` is written by the same pass, which is what stops a report being announced on
   // every subsequent idle. The mark is the memory; there is no in-renderer seen-set to lose on a
   // respawn (which is how the delivery brakes lost theirs — see the audit's loss #5).
-  // THE REPORT FETCH. One poll, app-wide, feeding both surfaces that read a report: the board
-  // (a result on its own task card) and the project's Comms log. It is hoisted because it used
+  // THE REPORT FETCH. One poll, app-wide, feeding the project's Comms log. It is hoisted because it used
   // to live inside the panel that showed it, so nothing outside that panel could know a report
   // had landed — the mount was the fetch.
   const [reports, setReports] = useState<ArtifactReport[]>([])
@@ -5909,7 +5772,7 @@ export function DashboardView() {
     // otherwise render neither the terminal container (needs terminals.length>0)
     // nor the gallery, i.e. a blank screen.
     if (activeTerminalId && terminals.some((t) => t.id === activeTerminalId)) return 'localTerminal'
-    // Inside a project with no session focused → Project Home, which is the board.
+    // Inside a project with no session focused → Project Home, on Team.
     if (activeProjectId && projects.some((p) => p.id === activeProjectId)) return 'project'
     return 'gallery'
   }, [prefsViewActive, agentsViewActive, tuningViewActive, globalPrefsActive, activeFolderPrefs, activeTerminalId, terminals, activeProjectId, projects])
@@ -6876,7 +6739,6 @@ export function DashboardView() {
           // the draft at once while the text waited (review F7).
           void submitQueue.submit(session.terminalId!, text, { images })
         } : undefined}
-        onSendToTasks={projId && projects.some((p) => p.id === projId) ? (text) => addProjectTask(projId, text) : undefined}
         annotate={previewAnnotate}
         onAnnotateChange={setPreviewAnnotate}
         panelW={panelPlace.width}
@@ -7156,25 +7018,14 @@ export function DashboardView() {
           for (const t of terminals) if (t.projectId === proj.id && t.roleId) live[t.roleId] = t.id
           // The tab `live` picked for each role, when that tab is suspended while idle (QA O1).
           const suspendedRoles = new Set(terminals.filter((t) => t.idleSuspendedAt && t.roleId && live[t.roleId] === t.id).map((t) => t.roleId!))
-          // Live runtime per lane, from the transcript observer. ONE map, read by two consumers
-          // with narrower views of it: RosterPanel's `LaneSession` (phase + usage, for the Team
-          // card's mission-control read) and TaskBoard's `LaneSignal` (status/phase/lastToolName/
-          // activeSubagents, for the running card's activity line and its child-threads row).
-          // A superset satisfies both structurally, so there is one loop and one source — two
-          // loops over `sessions` is how the board and the roster start disagreeing about which
-          // lane is busy.
+          // Live runtime per lane, from the transcript observer: RosterPanel's `LaneSession`
+          // (phase + usage, for the Team card's mission-control read).
           const laneRuntime: Record<string, {
-            status: AgentSession['status']; phase: AgentSession['phase']
-            lastToolName: string | null; activeSubagents: number
-            usage?: AgentSession['usage']; lastActivityAt?: string
+            phase: AgentSession['phase']; usage?: AgentSession['usage']; lastActivityAt?: string
           }> = {}
           for (const [roleId, tid] of Object.entries(live)) {
             const s = sessions.find((x) => x.terminalId === tid)
-            if (s) laneRuntime[roleId] = {
-              status: s.status, phase: s.phase,
-              lastToolName: s.lastToolName, activeSubagents: s.activeSubagents,
-              usage: s.usage, lastActivityAt: s.lastActivityAt,
-            }
+            if (s) laneRuntime[roleId] = { phase: s.phase, usage: s.usage, lastActivityAt: s.lastActivityAt }
           }
           return (
             <ProjectView
@@ -7195,10 +7046,9 @@ export function DashboardView() {
               liveRoles={live}
               suspendedRoles={suspendedRoles}
               laneSessions={laneRuntime}
-              laneSignals={laneRuntime}
               onFocusTerminal={focusTerminal}
               // Closing a lane's session from its card goes through the SAME path as closing it
-              // from the sidebar — pty kill, running tasks completed with their diff + check,
+              // from the sidebar — pty kill, running tasks completed,
               // worktree chained behind. A second close route must not become a second lifecycle.
               // The rail's sessions, not the observer's: a suspended lane has no observed session,
               // so the observer lookup found nothing and the card's ■ did nothing on it.
@@ -7206,19 +7056,13 @@ export function DashboardView() {
                 const s = allSidebarSessions.find((x) => x.terminalId === tid)
                 if (s) void handleCloseSession(s)
               }}
-              onAddTask={(text, roleId) => addProjectTask(proj.id, text, roleId)}
-              onAssignTask={(taskId, roleId) => assignProjectTask(proj.id, taskId, roleId)}
               onRemoveTask={(taskId) => removeProjectTasks(proj.id, [taskId])}
-              onSendTask={(task) => sendProjectTask(proj, task)}
-              onStartAll={() => startProjectTasks(proj)}
-              onSetTaskStatus={(taskId, status) => setTaskStatus(proj.id, taskId, status)}
               // A dispatch from a non-coordinator lane is HELD (`pending-approval`) and can only
               // be delivered from here. Without these two wires the hold is a silent drop:
               // The Comms log would render the pending row with nothing able to act on it.
               onApproveDispatch={approveDispatch}
               onRejectDispatch={rejectDispatch}
               onRetryDispatch={retryDispatch}
-              onOpenLaneTerminal={openLaneTerminal}
               onAssignDispatch={assignDispatch}
               // The delivery kill switch, rehomed from the channel header onto Team.
               chatterPaused={chatterPaused}

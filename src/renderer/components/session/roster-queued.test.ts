@@ -106,3 +106,42 @@ it('a lane with nothing queued has no chip', async () => {
   await act(async () => { root.render(h(RosterPanel, { project: empty, liveRoles: {} })) })
   expect(q('[data-queued-toggle]')).toBeNull()
 })
+
+// A queued task that names no lane of the roster (filed unassigned, its lane removed, or handed
+// back by Start all) had the Board's backlog as its only surface. It gets one row on Team.
+describe('queued tasks for no lane', () => {
+  const orphaned: Project = {
+    ...project,
+    tasks: [
+      ...(project.tasks ?? []),
+      task('o1', undefined, 'queued', '2026-12-01T10:00:00Z'),
+      task('o2', 'archaeology', 'queued', '2026-12-02T10:00:00Z'),
+      task('o3', 'archaeology', 'done', '2026-12-02T11:00:00Z'),
+    ],
+  }
+  const renderOrphaned = async () => {
+    await act(async () => {
+      root.render(h(RosterPanel, { project: orphaned, liveRoles: {}, onRemoveTask: (id: string) => { removed.push(id) } }))
+    })
+  }
+
+  it('are counted on one row and listed, oldest first, on press', async () => {
+    await renderOrphaned()
+    expect(q('[data-queued-no-lane]')!.textContent).toContain('2 queued')
+    await click('[data-queued-toggle="__no-lane__"]')
+    expect(listed('__no-lane__')).toEqual(['o1', 'o2'])
+  })
+
+  it('can be deleted', async () => {
+    await renderOrphaned()
+    await click('[data-queued-toggle="__no-lane__"]')
+    await click('[data-queued-delete="o2"]')
+    await click('[data-queued-delete="o2"]')
+    expect(removed).toEqual(['o2'])
+  })
+
+  it('draw nothing when every queued task has a lane', async () => {
+    await render()
+    expect(q('[data-queued-no-lane]')).toBeNull()
+  })
+})
