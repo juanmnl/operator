@@ -40,8 +40,7 @@ Updates are automatic — the app checks on launch and offers a one-click **Inst
 
 ```bash
 npm install
-cd electron && npm install && npm run dev   # the Electron shell (0.17+)
-npm run tauri dev                           # the Tauri shell (0.16.x); `npm run dev` = renderer alone
+cd electron && npm install && npm run dev   # the Electron shell
 ```
 
 ## First five minutes
@@ -127,16 +126,15 @@ Only these chords are Operator's; everything else — including plain `Cmd+O` an
 ```bash
 npm test                                        # renderer unit tests (vitest)
 (cd electron && npm test)                       # Electron shell tests
-cargo test --manifest-path src-tauri/Cargo.toml # Tauri shell tests (while it ships)
-npm run build                                   # tsc + vite
+npm run build                                   # root typecheck (tsc)
+(cd electron && npm run typecheck)              # shell + renderer typecheck
 ```
 
-**Stack:** a React 19 + Vite + Tailwind 4 renderer (`src/renderer`) behind one seam, `window.operator` (`src/renderer/env.d.ts`), and two shells that implement it during the transition:
+**Stack:** a React 19 + Vite + Tailwind 4 renderer (`src/renderer`) behind one seam, `window.operator` (`src/renderer/env.d.ts`), implemented by the Electron shell:
 
-- **`electron/` — Electron (0.17+).** `node-pty` for the embedded terminals, xterm.js with the WebGL renderer, `better-sqlite3` for the chat and artifact stores, a Node transcript tailer that matches the Rust one row-for-row (`dev/briefs/2026-08-20-electron-s1-transcript-tailer-RESULT.md`). The typed IPC contract is derived from `env.d.ts` and refuses to compile if a renderer method goes unhandled. ~150 MB download.
-- **`src-tauri/` — Tauri 2 (Rust), what 0.16.x ships.** `portable-pty`, xterm.js DOM renderer, `rusqlite`, `serde`/`serde_yaml`. ~15 MB. Stays in the tree until the Electron build is the stable download.
+- **`electron/` — Electron.** `node-pty` for the embedded terminals, xterm.js with the WebGL renderer, `better-sqlite3` for the chat and artifact stores, a Node transcript tailer that matches the Rust one row-for-row (`dev/briefs/2026-08-20-electron-s1-transcript-tailer-RESULT.md`). The typed IPC contract is derived from `env.d.ts` and refuses to compile if a renderer method goes unhandled. ~150 MB download.
 
-On-disk state (`~/.operator/*`, `chat.db`, the agent library) is byte-compatible between the two; either shell opens what the other wrote.
+The Tauri shell (0.16.x and earlier) was removed from the tree on 2026-12-07. `src-tauri/` keeps only the four files the Electron build and release still read; `src-tauri/README.md` lists them.
 
 ### Terminal harnesses
 
@@ -150,7 +148,7 @@ The terminal is the hard part of this app, so it has its own harnesses. Each boo
 | `npm run verify:visual` | What do the symbol/emoji fallback paths actually render? |
 | `npm run verify:input` | Do keystrokes reach the pty in order? |
 
-`dev/` holds a mock `window.operator` bridge that boots the real renderer against fixtures in a plain browser, so the UI can be driven and screenshotted without either shell (the Electron shell layers its native handlers over this same mock, which is what made the port incremental). Start a dev server (`npx vite --port 1440`) and run any `dev/drive-*.mjs` script against it. It's development-only — the production build declares its entry points explicitly, so `dev/` is never bundled.
+`dev/` holds a mock `window.operator` bridge that boots the real renderer against fixtures in a plain browser, so the UI can be driven and screenshotted without the shell (the Electron shell layers its native handlers over this same mock, which is what made the port incremental). Start a dev server (`npx vite --port 1440`) and run any `dev/drive-*.mjs` script against it. It's development-only — the production build declares its entry points explicitly, so `dev/` is never bundled.
 
 ### Two house rules
 
@@ -161,22 +159,9 @@ Both learned the expensive way, and the drivers exist to enforce them:
 
 ### Releases (maintainer)
 
-Two pipelines while both shells exist:
+Tagging `electron-vX.Y.Z` runs `.github/workflows/electron.yml`: tests, then `electron/scripts/release.mjs` (build, package, sign, notarize, staple, `.dmg`, `.zip`, `latest-mac.yml`, `SHA256SUMS.txt`), then a release on this repo. A stable tag also publishes to operator-releases, marked Latest: `latest-mac.yml` + `.zip` for `electron-updater`, and `latest.json` + a minisign-signed `Operator.app.tar.gz` for copies still running the Tauri build. A tag with a prerelease suffix (`-rc.1`) builds the same assets and publishes nothing to operator-releases. Release notes come from `electron/release-notes/<version>.md`.
 
-- **Electron** — tagging `electron-vX.Y.Z` runs `.github/workflows/electron.yml`: tests, build, sign, notarize, staple, then a **pre-release on this repo** with the `.dmg`, a `.zip` + `latest-mac.yml` (the `electron-updater` feed) and `SHA256SUMS.txt`. It never writes `latest.json` or touches operator-releases — installed Tauri users are not moved until that hand-off is deliberately shipped (`dev/briefs/2026-08-20-tauri-updater-crossshell-handoff-RESULT.md` proves the updater can swap the shell in place; `…-s4-packaging-handoff-RESULT.md` has the recipe).
-- **Tauri** — tagging `vX.Y.Z` builds, signs, notarizes and publishes automatically to operator-releases.
-
-For the Tauri build: Locally, the build signs with the `Developer ID Application` identity in `src-tauri/tauri.conf.json` (hardened runtime + `entitlements.plist`); notarization runs too if Apple credentials are present:
-
-```bash
-export APPLE_ID="you@example.com"
-export APPLE_PASSWORD="xxxx-xxxx-xxxx-xxxx"   # app-specific password
-export APPLE_TEAM_ID="YOURTEAMID"
-
-npm run tauri build                           # signs, notarizes, staples
-```
-
-Without those variables you still get a signed (un-notarized) `.app` + `.dmg` — fine locally, but Gatekeeper warns on other machines. App Store Connect API keys (`APPLE_API_KEY` / `APPLE_API_ISSUER` / `APPLE_API_KEY_PATH`) work as an alternative.
+Locally, `cd electron && SKIP_NOTARIZE=1 npm run release` builds and signs without notarizing.
 
 ## Contributing
 
@@ -218,7 +203,7 @@ All brand assets live under [`assets/`](assets/). The mark is a dot-matrix circl
         <img src="assets/logos/mark-light-64.png" width="22" alt="Operator tray icon" />
       </picture>
     </td>
-    <td><code>src-tauri/icons/tray.png</code> (the icon the app loads)</td>
+    <td><code>electron/src/main/tray-anim.ts</code> (drawn at runtime)</td>
   </tr>
   <tr>
     <td><strong>Status indicator</strong><br/>The six "thinking" shimmer frames behind the live session status.</td>

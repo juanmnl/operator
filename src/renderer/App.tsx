@@ -8,7 +8,7 @@ export default function App() {
     applyTheme(themes[resolveThemeKey(localStorage.getItem('operator.theme'))])
 
     // A file dropped outside the app's own drop targets would otherwise navigate the webview
-    // to file:///… and take the whole UI with it. Installed here (not in tauri-main) so the
+    // to file:///… and take the whole UI with it. Installed here (not in a shell's entry) so the
     // mock-bridge harness runs the real app WITH the guard in place.
     const removeDropGuard = installDropGuard()
     // Re-apply the saved dock-icon choice — setApplicationIconImage only affects

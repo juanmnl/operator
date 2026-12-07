@@ -4,7 +4,7 @@ declare module '*.png' {
 }
 
 import type { QuitRequest } from './lib/quit-guard'
-import { AgentSession, ManagedTerminal, FolderPreferences, ClaudeSettings, McpServersResult, RepoInfo, WorktreeCreateResult, WorktreeStatus, WorktreeDiff, ProjectIdentity, AgentDefinition, UsageStats, UsageInsights, GridUpdate, NarrationEntry, OperatorReply, ProjectReply, ArtifactReport, ArtifactStatusEvent, SkillsCatalog, ReapPlan, ReapRunResult, SessionPort, DevServerProc, TuningData, WorktreeQuickEntry, PreviewShot, PreviewShotRequest, GoneCheckout, MemoryPressure, LaneHoldOp, OwedSubmission } from '../shared/types'
+import { AgentSession, ManagedTerminal, FolderPreferences, ClaudeSettings, McpServersResult, RepoInfo, WorktreeCreateResult, WorktreeStatus, WorktreeDiff, ProjectIdentity, AgentDefinition, UsageStats, UsageInsights, NarrationEntry, OperatorReply, ProjectReply, ArtifactReport, ArtifactStatusEvent, SkillsCatalog, ReapPlan, ReapRunResult, SessionPort, DevServerProc, TuningData, WorktreeQuickEntry, PreviewShot, PreviewShotRequest, GoneCheckout, MemoryPressure, LaneHoldOp, OwedSubmission } from '../shared/types'
 
 interface PlanLimits {
   sessionPct?: number | null
@@ -52,10 +52,7 @@ declare global {
         replies: Array<{ to: string; projectId: string }>
         dropped: number
       }) => void) => () => void
-      /** `grid` echoes back which renderer this session was actually spawned with, so the
-       *  caller records what was SENT rather than re-reading the pref a second time (which a
-       *  mid-flight change could answer differently). See `getRendererMode`. */
-      terminalSpawn: (cwd?: string, launchOptions?: Record<string, unknown>) => Promise<{ terminalId: string; cwd: string; grid: boolean; claudeVersion?: string | null } | null>
+      terminalSpawn: (cwd?: string, launchOptions?: Record<string, unknown>) => Promise<{ terminalId: string; cwd: string; claudeVersion?: string | null } | null>
       /** Launch a deferred session's Claude process at the pane's fitted size (defer-launch). */
       terminalStart: (id: string, cols: number, rows: number) => void
       /** Spawn a plain interactive shell in `cwd` (toolbar scratch terminal); returns its id. */
@@ -102,18 +99,6 @@ declare global {
       noteSessionPort: (id: string, port: number) => void
       onTerminalData: (callback: (id: string, data: string) => void) => () => void
       onTerminalExit: (callback: (id: string, exitCode: number, signal: number, selfExit?: boolean) => void) => () => void
-      /** Grid terminal (our own, non-native): start streaming a themed cell snapshot
-       *  for `id` at the given size (pushes a full frame immediately). */
-      gridtermAttach: (id: string, cols: number, rows: number) => void
-      /** Resize the pty + alacritty grid together. */
-      gridtermResize: (id: string, cols: number, rows: number) => void
-      /** Scroll the grid viewport by `delta` lines into history (+) / toward bottom (−). */
-      gridtermScroll: (id: string, delta: number) => void
-      /** Update the colours the grid reports to Claude's colour queries (theme change). */
-      gridtermSetTheme: (id: string, bg: string, fg: string) => void
-      /** Stop streaming for `id` (keeps the Rust grid for a clean re-attach). */
-      gridtermDetach: (id: string) => void
-      onGridUpdate: (callback: (u: GridUpdate) => void) => () => void
       showMainWindow: () => void
       /** Begin dragging the OS window for the current mousedown gesture. */
       startWindowDrag: () => void

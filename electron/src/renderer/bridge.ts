@@ -1,14 +1,13 @@
 // `window.operator` for this shell: the mock bridge, with the real methods laid over it.
 //
-// This is the renderer-side counterpart of `src/operator-bridge.ts` — same job, same seam. It
-// composes rather than reimplements: `dev/mock-bridge.ts` already answers all 90 methods with
+// It composes rather than reimplements: `dev/mock-bridge.ts` already answers all 90 methods with
 // fixtures, so the shell only has to override the ones it actually owns. The layering is what
 // makes the port incremental: move a method from mock to native in `SPEC`, implement it in
 // main, and this file needs no change at all.
 import { installMockBridge } from '../../../dev/mock-bridge'
 import { base64ToBytes } from '../../../src/renderer/lib/base64'
 import { createWriteQueue, type WriteQueue } from '../../../src/renderer/lib/write-queue'
-import { spawnTerminalMode } from '../../../src/renderer/lib/terminal-options'
+import { getTuiMode } from '../../../src/renderer/lib/terminal-options'
 import { isLightBackground } from '../../../src/renderer/lib/terminal'
 
 type AnyFn = (...args: unknown[]) => unknown
@@ -51,17 +50,16 @@ export function installSpikeBridge(): void {
 
   // Methods this shell owns but that need renderer-only state before they cross the wire.
   const composed: Record<string, AnyFn> = {
-    // The tui/renderer pref lives in localStorage and the terminal's colours are CSS custom
+    // The tui pref lives in localStorage and the terminal's colours are CSS custom
     // properties — neither is readable from main. Resolve them here and pass them down inside
-    // `launchOptions`, which is already the opaque bag the Tauri bridge reads its own keys out
-    // of. Same division of labour as `operator-bridge.ts`, just a different transport.
+    // `launchOptions`, the opaque bag main reads its own keys out of.
     terminalSpawn: async (cwd?: unknown, launchOptions?: unknown) => {
       const readVar = (name: string) => {
         try { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() } catch { return '' }
       }
       const termBg = readVar('--bg-terminal') || '#0b0d10'
       const termFg = readVar('--fg') || '#e6e6e6'
-      const { tuiMode } = spawnTerminalMode()
+      const tuiMode = getTuiMode()
       return (native.terminalSpawn as AnyFn)(cwd, {
         ...(launchOptions as Record<string, unknown> ?? {}),
         tuiMode,
