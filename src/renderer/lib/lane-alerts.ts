@@ -19,8 +19,9 @@ import { COORDINATOR_ROLE_IDS } from './dispatch'
 //
 // WHEN IDENTITY IS UNCERTAIN, NOTHING IS SENT. A wrong "ended without reporting" makes a coordinator
 // redo finished work; a missing line costs a wait. So:
-// - A task is this lane's when its terminal id is one the lane has had in this run (or its Claude
-//   session id is the lane's).
+// - A task is this lane's only when its role is the lane's role, it started at or after the lane's
+//   first spawn in this run, and its terminal id is one the lane has had in this run (or its Claude
+//   session id is the lane's). Terminal ids restart at every launch, so `t3` alone names nothing.
 // - A report counts when it was filed under ANY terminal id the lane has had in this run (a resume
 //   in place gives the lane a new id; the report keeps the old one) or names the task, and it was
 //   filed since the task started. The store is asked (`stillOwed`), not the renderer's newest-200
@@ -51,6 +52,8 @@ export interface AlertLane {
   /** Every terminal id this lane has had in this run, `terminalId` included. A resume in place
    *  (DashboardView `spawnInPlace`) gives the lane a new id, and its earlier reports keep the old. */
   terminalIds?: readonly string[]
+  /** When this lane was first spawned in this run (ms). Unknown means no task is this lane's. */
+  firstSpawnedAt?: number
 }
 
 export interface AlertTab { id: string; key: string; projectId?: string; roleId?: string; ended?: boolean }
@@ -68,7 +71,7 @@ const isCoordinatorRole = (roleId: string | undefined | null): boolean =>
 
 const startedMs = (t: Pick<ProjectTask, 'startedAt' | 'createdAt'>): number => Date.parse(t.startedAt ?? t.createdAt)
 
-type OwedLane = Pick<AlertLane, 'terminalId' | 'projectId' | 'roleId' | 'claudeSessionId' | 'terminalIds'>
+type OwedLane = Pick<AlertLane, 'terminalId' | 'projectId' | 'roleId' | 'claudeSessionId' | 'terminalIds' | 'firstSpawnedAt'>
 
 const idsOf = (lane: Pick<AlertLane, 'terminalId' | 'terminalIds'>): readonly string[] =>
   lane.terminalIds?.includes(lane.terminalId) ? lane.terminalIds : [...(lane.terminalIds ?? []), lane.terminalId]
@@ -76,9 +79,12 @@ const idsOf = (lane: Pick<AlertLane, 'terminalId' | 'terminalIds'>): readonly st
 /** The task this lane may owe a coordinator a report on, or null: its newest task in this run, when
  *  a coordinator dispatched it. Whether a report came since is `stillOwed`'s question. */
 export function owedTask(lane: OwedLane, tasks: readonly ProjectTask[]): ProjectTask | null {
-  if (isCoordinatorRole(lane.roleId)) return null
+  if (isCoordinatorRole(lane.roleId) || !lane.roleId || lane.firstSpawnedAt === undefined) return null
   const ids = idsOf(lane)
+  const spawned = lane.firstSpawnedAt
   const mine = tasks.filter((t) => t.status !== 'queued'
+    && t.roleId === lane.roleId
+    && startedMs(t) >= spawned
     // Two different session ids are two conversations, whatever the terminal says.
     && (lane.claudeSessionId && t.claudeSessionId
       ? t.claudeSessionId === lane.claudeSessionId

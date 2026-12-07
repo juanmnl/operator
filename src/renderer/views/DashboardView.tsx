@@ -1682,7 +1682,9 @@ export function DashboardView() {
     const now = new Date().toISOString()
     setProjects((prev) => prev.map((p) => (p.id === projectId
       ? { ...p, tasks: (p.tasks ?? []).map((t) => (idset.has(t.id)
-        ? { ...t, status: 'running' as const, startedAt: t.startedAt ?? now, terminalId: terminalId ?? t.terminalId, claudeSessionId: claudeIdOf(terminalId) ?? t.claudeSessionId, ...(lane ?? {}) }
+        // A task claimed before its lane existed (a launch claims first) starts when it gets the lane:
+        // the lane alerts count only tasks started at or after their lane's spawn (lib/lane-alerts).
+        ? { ...t, status: 'running' as const, startedAt: terminalId && !t.terminalId ? now : (t.startedAt ?? now), terminalId: terminalId ?? t.terminalId, claudeSessionId: claudeIdOf(terminalId) ?? t.claudeSessionId, ...(lane ?? {}) }
         : t)) }
       : p)))
   }, [])
@@ -5458,9 +5460,10 @@ export function DashboardView() {
     const role = (project?.roster ?? []).find((r) => r.id === tab.roleId)
     const known = laneIdsRef.current.get(tab.key) ?? []
     const terminalIds = known.includes(tab.id) ? known : [tab.id]
+    const stamps = terminalIds.map((id) => spawnedAtRef.current.get(id)).filter((x): x is number => x !== undefined)
     return {
       terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId,
-      terminalIds,
+      terminalIds, firstSpawnedAt: stamps.length ? Math.min(...stamps) : undefined,
       laneName: session ? sessionLabel({ session, role, customName: customNamesRef.current[session.id] }) : (role?.name ?? tab.roleId ?? 'A lane'),
       claudeSessionId: session && !session.id.startsWith('local-') ? session.id : undefined,
       phase: session?.phase, status: tab.ended ? 'ended' : session?.status, question: session?.question,

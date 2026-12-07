@@ -10,7 +10,8 @@ const task = (over: Partial<ProjectTask> = {}): ProjectTask => ({
   id: 'task-1', text: 'Fix the badge\nwith details', roleId: 'code', status: 'running', terminalId: 't3',
   claudeSessionId: 'S3', fromRoleId: 'operator', createdAt: '2026-12-07T10:00:00Z', startedAt: '2026-12-07T10:00:00Z', ...over,
 })
-const lane = { terminalId: 't3', projectId: 'p1', roleId: 'code', claudeSessionId: 'S3', laneName: 'Code' }
+const SPAWNED = Date.parse('2026-12-07T09:59:00Z')
+const lane = { terminalId: 't3', projectId: 'p1', roleId: 'code', claudeSessionId: 'S3', laneName: 'Code', firstSpawnedAt: SPAWNED }
 
 describe('owedTask', () => {
   it('is the lane’s newest task when a coordinator dispatched it', () => {
@@ -42,6 +43,31 @@ describe('owedTask', () => {
 
   it('never for a coordinator’s own lane', () => {
     expect(owedTask({ ...lane, roleId: 'operator' }, [task()])).toBeNull()
+  })
+
+  // Review M2: yesterday Research ran as t3 and owed a report; today Design got t3.
+  it('regression: a recycled terminal id with another role inherits nothing', () => {
+    const design = { terminalId: 't3', projectId: 'p1', roleId: 'design', firstSpawnedAt: Date.parse('2026-12-08T09:00:00Z') }
+    const yesterday = task({ roleId: 'research', claudeSessionId: undefined, startedAt: '2026-12-07T10:00:00Z' })
+    expect(owedTask(design, [yesterday])).toBeNull()
+    // Not even the same role's: a task from before this lane's first spawn in this run is another run's.
+    expect(owedTask({ ...design, roleId: 'research' }, [yesterday])).toBeNull()
+  })
+
+  it('a task counts only from the lane’s first spawn in this run, and not at all when that is unknown', () => {
+    const t = task({ claudeSessionId: undefined })
+    expect(owedTask({ ...lane, claudeSessionId: undefined, firstSpawnedAt: Date.parse('2026-12-07T10:00:00Z') }, [t])?.id).toBe('task-1')
+    expect(owedTask({ ...lane, claudeSessionId: undefined, firstSpawnedAt: Date.parse('2026-12-07T10:00:01Z') }, [t])).toBeNull()
+    expect(owedTask({ ...lane, firstSpawnedAt: undefined }, [task()])).toBeNull()
+  })
+
+  it('a resumed lane’s first spawn is its first id’s, so a task from before the resume still counts', () => {
+    const resumed = { ...lane, terminalId: 't12', claudeSessionId: undefined, terminalIds: ['t3', 't12'], firstSpawnedAt: SPAWNED }
+    expect(owedTask(resumed, [task({ terminalId: 't12', claudeSessionId: undefined })])?.id).toBe('task-1')
+  })
+
+  it('never for a lane with no role', () => {
+    expect(owedTask({ ...lane, roleId: undefined }, [task()])).toBeNull()
   })
 })
 
