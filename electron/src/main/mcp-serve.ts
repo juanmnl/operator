@@ -13,9 +13,10 @@ import { createInterface } from 'node:readline'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
-import { ArtifactStore } from './chat-store'
+import { ArtifactStore, type ArtifactReport } from './chat-store'
 import { evaluateWorktreeDone } from './worktree-reap'
 import { COORDINATOR_ROLE_IDS } from '../../../src/renderer/lib/dispatch'
+import { headline } from '../../../src/renderer/lib/comms'
 import { hasControlChars } from '../../../src/shared/control-chars'
 
 const PROTOCOL_VERSION = '2024-11-05'
@@ -128,6 +129,74 @@ export function callerFromSessions(
 const textResult = (text: string) => ({ content: [{ type: 'text', text }] })
 const errorResult = (text: string) => ({ content: [{ type: 'text', text }], isError: true })
 
+/** How much artifact content `read_report` returns. Claude Code caps an MCP tool result at about
+ *  25,000 tokens by default and cuts or spills anything past it, so the whole answer has to stay
+ *  under that: 60,000 characters is roughly 15,000 tokens, which leaves room for the summary. One
+ *  artifact may use a third of it, so a long first file does not hide the ones after it. */
+export const ARTIFACT_MAX_CHARS = 20_000
+export const ARTIFACTS_MAX_CHARS = 60_000
+
+/** `list_reports`: default and largest page. */
+const LIST_REPORTS_DEFAULT = 10
+const LIST_REPORTS_MAX = 50
+
+/** A report's artifacts blob, read defensively: it is JSON another process wrote. */
+function parseReportArtifacts(raw: string): Array<{ name: string; content: string }> {
+  let list: unknown
+  try { list = JSON.parse(raw) } catch { return [] }
+  if (!Array.isArray(list)) return []
+  return list.map((a, i) => {
+    const item = (a ?? {}) as Record<string, unknown>
+    return {
+      name: typeof item.name === 'string' && item.name.trim() ? item.name : `artifact ${i + 1}`,
+      content: typeof item.content === 'string' ? item.content : JSON.stringify(item.content ?? ''),
+    }
+  })
+}
+
+/** The text `read_report` returns. Pure, so the caps are testable without a store.
+ *
+ *  The summary is returned whole. Artifacts are cut at the caps above, and every cut says how much
+ *  was shown, how long the artifact is, and its name — which for a result file is the path on the
+ *  reporting lane's branch, the one place the whole text can still be read. */
+export function formatReport(report: ArtifactReport, previouslyReadAt?: string | null): string {
+  const from = report.roleId || report.terminalId
+  const lines = [
+    `Report #${report.id} from ${from} (terminal ${report.terminalId}), filed ${report.at}`
+      + (report.taskId ? `, for task ${report.taskId}` : ', for no task') + '.',
+    previouslyReadAt ? `Already read at ${previouslyReadAt}.` : 'Marked as read now.',
+    '',
+    'Summary:',
+    report.summary,
+  ]
+  const artifacts = parseReportArtifacts(report.artifacts)
+  lines.push('', artifacts.length ? `Artifacts (${artifacts.length}):` : 'Artifacts: none.')
+  let budget = ARTIFACTS_MAX_CHARS
+  for (const a of artifacts) {
+    const size = a.content.length
+    const shown = Math.max(0, Math.min(size, ARTIFACT_MAX_CHARS, budget))
+    budget -= shown
+    lines.push('', `--- ${a.name} (${size} characters) ---`)
+    if (shown > 0) lines.push(a.content.slice(0, shown))
+    if (shown < size) {
+      lines.push(
+        `[TRUNCATED by Operator: showed ${shown} of ${size} characters of "${a.name}" `
+        + `(caps: ${ARTIFACT_MAX_CHARS} per artifact, ${ARTIFACTS_MAX_CHARS} for all of them). `
+        + `If "${a.name}" is a file path, the whole file is at that path on the reporting lane's branch; `
+        + `the whole report is also in this project's Comms log in Operator.]`,
+      )
+    }
+    lines.push(`--- end of ${a.name} ---`)
+  }
+  return lines.join('\n')
+}
+
+/** One `list_reports` row. */
+function listLine(r: ArtifactReport): string {
+  const from = r.roleId || r.terminalId
+  return `#${r.id}  ${r.at}  ${from}  ${r.ackedAt ? 'read' : 'unread'}  ${headline(r.summary, 100)}`
+}
+
 const TOOLS = [
   {
     name: 'report',
@@ -192,6 +261,30 @@ const TOOLS = [
       + 'your branch are fine: the branch is kept. The worktree is removed when this session ends '
       + '(never while you are still running in it). Call mcp__operator__report after.',
     inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'read_report',
+    description:
+      'Read one report from a lane in THIS project in full: who sent it, when, the task it names, its '
+      + 'whole summary and its artifacts. Use it on the id an `[Operator] report #<id>` line gives you. '
+      + `Each artifact is shown up to ${ARTIFACT_MAX_CHARS.toLocaleString('en-US')} characters and all `
+      + `of them together up to ${ARTIFACTS_MAX_CHARS.toLocaleString('en-US')}; `
+      + 'anything past that is cut with a marker that says so. Marks the report as read.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'number', description: 'The report id, e.g. 42 for report #42.' } },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'list_reports',
+    description:
+      'List the latest reports from lanes in THIS project, newest first: id, lane, time, first line '
+      + 'and whether it has been read. Read one in full with `read_report`.',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: 'How many, 1-50. Default 10.' } },
+    },
   },
   {
     name: 'task_status',
@@ -283,6 +376,40 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
         + `announcing it is typed into the coordinator the next time it is between turns, and the report `
         + `is marked delivered once that line has gone in. The full text stays in the project Comms log.`,
       )
+    }
+
+    if (name === 'read_report' || name === 'list_reports') {
+      // SCOPED TO THE CALLER'S PROJECT. A report is written for its project's coordinator, and a
+      // lane may address only lanes of its own project; reading follows the same boundary.
+      if (!caller.projectId) {
+        return errorResult('this lane has no project on record, so Operator cannot tell which reports it may read.')
+      }
+      if (name === 'list_reports') {
+        const n = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.floor(args.limit) : LIST_REPORTS_DEFAULT
+        const limit = Math.min(LIST_REPORTS_MAX, Math.max(1, n))
+        const rows = store.listProjectReports(caller.projectId, limit)
+        if (!rows.length) return textResult('No reports in this project yet.')
+        return textResult(
+          `The latest ${rows.length} reports in this project, newest first (id, filed, lane, read or unread, first line). `
+          + `Read one in full with mcp__operator__read_report(<id>).\n${rows.map(listLine).join('\n')}`,
+        )
+      }
+      const raw = typeof args.id === 'string' ? Number(args.id.trim().replace(/^#/, '')) : args.id
+      if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
+        return errorResult('`id` must be a report number, e.g. 42 for report #42.')
+      }
+      const report = store.getReport(raw)
+      if (!report) return errorResult(`There is no report #${raw}.`)
+      if (report.projectId !== caller.projectId) {
+        return errorResult(
+          report.projectId
+            ? `Report #${raw} belongs to another project. You can read only reports from your own project.`
+            : `Report #${raw} has no project on record, so it cannot be shown to any project's lanes.`,
+        )
+      }
+      // The first read is the one that counts, so a second read does not move the time.
+      if (!report.ackedAt) store.markReportAcked(report.id, at)
+      return textResult(formatReport(report, report.ackedAt))
     }
 
     if (name === 'task_status') {

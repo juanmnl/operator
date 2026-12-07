@@ -570,6 +570,24 @@ export class ArtifactStore {
     return rows.map(rowToReport)
   }
 
+  /** One report by id, from any project — the caller decides whether it may see it. */
+  getReport(id: number): ArtifactReport | undefined {
+    const row = this.db.prepare(
+      `SELECT id, at, terminal_id, project_id, role_id, task_id, summary, artifacts, to_role, delivered_at, acked_at
+         FROM reports WHERE id = ?`,
+    ).get(id) as Record<string, unknown> | undefined
+    return row ? rowToReport(row) : undefined
+  }
+
+  /** The latest `limit` reports of one project, newest first. */
+  listProjectReports(projectId: string, limit: number): ArtifactReport[] {
+    const rows = this.db.prepare(
+      `SELECT id, at, terminal_id, project_id, role_id, task_id, summary, artifacts, to_role, delivered_at, acked_at
+         FROM reports WHERE project_id = ? ORDER BY id DESC LIMIT ?`,
+    ).all(projectId, limit) as Array<Record<string, unknown>>
+    return rows.map(rowToReport)
+  }
+
   // ── dispatch over the bus ──────────────────────────────────────────────────────────────────
 
   /** Ask the app where a dispatch should go. Returns the row id to poll on. */

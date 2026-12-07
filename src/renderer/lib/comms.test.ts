@@ -211,13 +211,19 @@ describe('reportsForTask', () => {
 })
 
 describe('announcement — the one pty line, and it is NOT the report', () => {
-  it('names the id, the sender and where the text is', () => {
+  it('names the id, the sender and the tool that reads the whole report', () => {
     expect(announcement(report({ id: 42, roleId: 'research', summary: 'Found the cause' })))
-      .toBe('[Operator] report #42 from research: Found the cause — full text in the project Comms log')
+      .toBe('[Operator] report #42 from research: Found the cause — read it with mcp__operator__read_report(42)')
   })
 
-  it('points at the TASK when the lane named one — that is where the result now lives', () => {
-    expect(announcement(report({ id: 7, taskId: 'task-a' }))).toContain('full text on its task card')
+  // The coordinator cannot see a task card or the Comms log; the line must point at something it can call.
+  it('names the tool whether or not the report has a task, and points at no screen', () => {
+    for (const r of [report({ id: 7, taskId: 'task-a' }), report({ id: 8 })]) {
+      const line = announcement(r)
+      expect(line).toContain(`read it with mcp__operator__read_report(${r.id})`)
+      expect(line).not.toContain('task card')
+      expect(line).not.toContain('Comms log')
+    }
   })
 
   // Reports exist precisely BECAUSE typing a long paste into a live TUI races its composer.
@@ -302,20 +308,20 @@ describe('coordinatorsToAnnounce — every idle coordinator, each pass', () => {
 })
 
 describe('staleSummary — one line in place of reports too old to announce one by one', () => {
-  it('lists every id grouped by lane, oldest first, and points at the Comms log', () => {
+  it('lists every id grouped by lane, oldest first, and names the tool that reads them', () => {
     const line = staleSummary([
       report({ id: 1792, roleId: 'design' }),
       report({ id: 1788, roleId: 'review' }),
       report({ id: 1789, roleId: 'design' }),
     ])
     expect(line).toBe('[Operator] 3 reports older than 12 h were not announced while you were busy or away: '
-      + 'review #1788; design #1789 #1792 — full text in the Comms log')
+      + 'review #1788; design #1789 #1792 — read each with mcp__operator__read_report(<id>)')
     expect(line).not.toContain('\n')
   })
 
   it('reads in the singular for one report, and falls back to the terminal when the lane has no role', () => {
     expect(staleSummary([report({ id: 7, roleId: null, terminalId: 't4' })]))
-      .toBe('[Operator] 1 report older than 12 h was not announced while you were busy or away: t4 #7 — full text in the Comms log')
+      .toBe('[Operator] 1 report older than 12 h was not announced while you were busy or away: t4 #7 — read each with mcp__operator__read_report(<id>)')
   })
 
   it('caps the ids it lists and counts the rest, so a long backlog stays one short line', () => {

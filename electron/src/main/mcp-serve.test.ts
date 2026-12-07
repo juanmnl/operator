@@ -24,7 +24,7 @@ process.env.OPERATOR_TERMINAL_ID = 't7'
 process.env.OPERATOR_PROJECT_ID = 'p1'
 process.env.OPERATOR_ROLE_ID = 'operator'
 
-const { handle } = await import('./mcp-serve')
+const { handle, formatReport, ARTIFACT_MAX_CHARS, ARTIFACTS_MAX_CHARS } = await import('./mcp-serve')
 const { ArtifactStore } = await import('./chat-store')
 afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
 
@@ -78,6 +78,9 @@ describe('the tools are exposed under the names a prompt can call', () => {
     const names = res.result.tools.map((t) => t.name)
     expect(names).toContain('dispatch')
     expect(names).toContain('reply')
+    // The announcement line and the coordinator's launch note name these two.
+    expect(names).toContain('read_report')
+    expect(names).toContain('list_reports')
     expect(names.some((n) => n.startsWith('operator__'))).toBe(false)
   })
 })
@@ -183,6 +186,111 @@ describe('report — addressed to the project\'s coordinator', () => {
     } finally {
       process.env.OPERATOR_ROLE_ID = saved
     }
+  })
+})
+
+/** The text of a tool result, and whether it was an error. */
+function textOf(res: unknown): { text: string; isError: boolean } {
+  const r = res as { result: { content: Array<{ text: string }>; isError?: boolean } }
+  return { text: r.result.content[0].text, isError: r.result.isError === true }
+}
+
+const fileReport = (projectId: string | null, summary: string, artifacts: unknown[] = [], roleId = 'code', taskId: string | null = null) =>
+  store.insertReport('2026-12-07T10:00:00.000Z', 't3', projectId, roleId, taskId, summary, JSON.stringify(artifacts), 'operator')
+
+describe('read_report — the coordinator reads a report in full, from its own project only', () => {
+  it('returns the lane, time, task, the whole summary and every artifact', () => {
+    const long = `Line one\n${'detail '.repeat(200)}\nlast line`
+    const id = fileReport('p1', long, [{ name: 'dev/results/x.md', content: '# Result\nall good' }], 'code', 'task-9')
+    const { text, isError } = textOf(call('read_report', { id }))
+    expect(isError).toBe(false)
+    expect(text).toContain(`Report #${id} from code (terminal t3), filed 2026-12-07T10:00:00.000Z, for task task-9.`)
+    expect(text).toContain(long)
+    expect(text).toContain('--- dev/results/x.md (17 characters) ---\n# Result\nall good\n--- end of dev/results/x.md ---')
+    expect(text).not.toContain('TRUNCATED')
+  })
+
+  it('accepts the id as "#42" text as well as a number', () => {
+    const id = fileReport('p1', 'as text')
+    expect(textOf(call('read_report', { id: `#${id}` })).text).toContain('as text')
+  })
+
+  it('refuses a report from another project, says why, and does not mark it read', () => {
+    const id = fileReport('p2', 'secret elsewhere')
+    const { text, isError } = textOf(call('read_report', { id }))
+    expect(isError).toBe(true)
+    expect(text).toBe(`Report #${id} belongs to another project. You can read only reports from your own project.`)
+    expect(text).not.toContain('secret elsewhere')
+    expect(store.getReport(id)?.ackedAt).toBeUndefined()
+  })
+
+  it('refuses a report with no project on record', () => {
+    const id = fileReport(null, 'orphan')
+    const { text, isError } = textOf(call('read_report', { id }))
+    expect(isError).toBe(true)
+    expect(text).toContain('has no project on record')
+  })
+
+  it('says plainly when there is no such report, and refuses an id that is not a number', () => {
+    expect(textOf(call('read_report', { id: 999_999 }))).toEqual({ text: 'There is no report #999999.', isError: true })
+    expect(textOf(call('read_report', { id: 'abc' })).isError).toBe(true)
+    expect(textOf(call('read_report', {})).isError).toBe(true)
+  })
+
+  it('sets acked_at on the first read and leaves it on the second', () => {
+    const id = fileReport('p1', 'to be read')
+    expect(store.getReport(id)?.ackedAt).toBeUndefined()
+    expect(textOf(call('read_report', { id })).text).toContain('Marked as read now.')
+    const first = store.getReport(id)?.ackedAt
+    expect(first).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    expect(textOf(call('read_report', { id })).text).toContain(`Already read at ${first}.`)
+    expect(store.getReport(id)?.ackedAt).toBe(first)
+  })
+})
+
+describe('read_report — artifact caps', () => {
+  const rep = (artifacts: unknown[]) => ({
+    id: 5, at: '2026-12-07T10:00:00.000Z', terminalId: 't3', roleId: 'code', projectId: 'p1',
+    summary: 'S', artifacts: JSON.stringify(artifacts),
+  })
+
+  it('cuts one artifact past its cap with a marker naming the size and the path', () => {
+    const big = 'a'.repeat(ARTIFACT_MAX_CHARS + 500)
+    const text = formatReport(rep([{ name: 'dev/results/big.md', content: big }]))
+    expect(text).toContain('a'.repeat(ARTIFACT_MAX_CHARS) + '\n[TRUNCATED by Operator: showed '
+      + `${ARTIFACT_MAX_CHARS} of ${ARTIFACT_MAX_CHARS + 500} characters of "dev/results/big.md"`)
+    expect(text).toContain('the whole file is at that path on the reporting lane\'s branch')
+    expect(text).not.toContain('a'.repeat(ARTIFACT_MAX_CHARS + 1))
+  })
+
+  it('stops at the total cap: later artifacts are named with their size and marked, not dropped', () => {
+    const n = Math.ceil(ARTIFACTS_MAX_CHARS / ARTIFACT_MAX_CHARS) + 1
+    const arts = Array.from({ length: n }, (_, i) => ({ name: `f${i}.md`, content: 'b'.repeat(ARTIFACT_MAX_CHARS) }))
+    const text = formatReport(rep(arts))
+    const shownChars = (text.match(/b{100,}/g) ?? []).join('').length
+    expect(shownChars).toBe(ARTIFACTS_MAX_CHARS)
+    expect(text).toContain(`--- f${n - 1}.md (${ARTIFACT_MAX_CHARS} characters) ---\n[TRUNCATED by Operator: showed 0 of`)
+  })
+
+  it('survives a malformed artifacts blob', () => {
+    expect(formatReport({ ...rep([]), artifacts: 'not json' })).toContain('Artifacts: none.')
+  })
+})
+
+describe('list_reports — this project\'s latest reports', () => {
+  it('lists only the caller\'s project, newest first, with read state', () => {
+    const a = fileReport('p1', 'first report\nbody', [], 'research')
+    const b = fileReport('p1', 'second report')
+    fileReport('p2', 'other project report')
+    call('read_report', { id: a })
+    const { text, isError } = textOf(call('list_reports', { limit: 2 }))
+    expect(isError).toBe(false)
+    const rows = text.split('\n').slice(1)
+    expect(rows).toEqual([
+      `#${b}  2026-12-07T10:00:00.000Z  code  unread  second report`,
+      `#${a}  2026-12-07T10:00:00.000Z  research  read  first report`,
+    ])
+    expect(text).not.toContain('other project report')
   })
 })
 
