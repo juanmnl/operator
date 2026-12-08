@@ -17,7 +17,7 @@
 
 import { stripControlChars } from '../../shared/control-chars'
 import type { SubmitWriteResult } from '../../shared/types'
-import { hasUnsentInput, clearUnsentInput } from './lane-keystrokes'
+import { hasUnsentInput, clearUnsentInput, markStranded } from './lane-keystrokes'
 
 /** Wrap text as a bracketed paste + CR — the "submit this message" byte sequence.
  *
@@ -228,6 +228,12 @@ export interface SubmitQueueDeps {
    *  against a fake pty. Absent reads as "no draft", which is the queue's behaviour before
    *  2026-10-24. */
   hasUnsentInput?: (id: string) => boolean
+  /** A submission ended unconfirmed (its verdict, `onUndelivered`) and its paste may still be in the
+   *  composer (review 2 N3). The app flags the lane as holding a draft (lib/lane-keystrokes
+   *  `markStranded`), so `hasUnsentInput` holds what follows instead of pasting it after the stranded
+   *  text, where its Return would submit both as one turn. `at` is the write time. Not called when
+   *  main answered `gone`: there is no composer left. */
+  markUnsentInput?: (id: string, text: string, at: number) => void
   /** The draft was sent: a forced delivery (`deliverNow`) pasted into it and its CR submitted the
    *  whole composer. Called so the flag does not hold the next message for a draft that is gone. */
   clearUnsentInput?: (id: string) => void
@@ -501,11 +507,13 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   }
   // Terminals whose last write main refused, until one goes through — see `heldInMain`.
   const mainHeld = new Set<string>()
-  /** One write through main's gate. False when main refused it (`held`): nothing reached the pty. */
-  const put = async (id: string, data: string): Promise<boolean> => {
-    if ((await deps.write(id, data)) === 'held') return false
+  /** One write through main's gate. False when main refused it (`held`): nothing reached the pty.
+   *  `gone` when the pty had ended: nothing was written, and there is nothing to wait for. */
+  const put = async (id: string, data: string): Promise<false | 'written' | 'gone'> => {
+    const r = await deps.write(id, data)
+    if (r === 'held') return false
     if (mainHeld.delete(id)) dialogHoldChanged(id, false)
-    return true
+    return r === 'gone' ? 'gone' : 'written'
   }
   /** Main refused a write: the lane shows a prompt the session updates have not reported yet, or its
    *  state cannot be read. Wait one poll, counted as held on a dialog (`heldForDialog`) until a write
@@ -673,6 +681,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           let gen = 0
           let seen = 0
           let intoDraft = false
+          let wentNowhere = false
           // MAIN HAS THE LAST WORD (write-gate.ts): a write it refuses comes back here and waits
           // again, with every check above it asked afresh.
           for (;;) {
@@ -717,7 +726,8 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
             intoDraft = hasDraft(id)
             // ONE WRITE for the images and the text, so main's gate passes or holds them together.
             const images = opts?.images?.length ? `\x1b[200~${stripControlChars(opts.images.join(' '))}\x1b[201~` : ''
-            if (await put(id, images + submitSequence(text))) break
+            const put1 = await put(id, images + submitSequence(text))
+            if (put1) { wentNowhere = put1 === 'gone'; break }
             await heldInMain(id)
           }
           const cancelled = () => (nudgeGen.get(id) ?? 0) !== gen
@@ -739,6 +749,13 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           //    stronger guarantee against the original merge bug than the gap ever was;
           //  · and the rescue CR, which is itself a keystroke and the thing that halves a
           //    half-applied paste, is only ever sent once we know no turn started.
+          /** The paste may still be in the composer: flag it, so what follows is not appended to it
+           *  (review 2 N3). Only where a turn could have been seen: on a terminal nobody tails,
+           *  silence says nothing, and every message would hold the next. */
+          const strand = () => {
+            if (wentNowhere || !watched.has(id)) return
+            try { deps.markUnsentInput?.(id, text, writtenAt) } catch { /* never break the queue */ }
+          }
           const deadline = writtenAt + rescueDelayFor(text, nudgeMs, watched.has(id))
           while (!confirmed() && !cancelled() && now() < deadline) {
             await sleep(Math.min(CONFIRM_POLL_MS, deadline - now()))
@@ -777,7 +794,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
               // the same terminal owns the slot now, and dropping its entry would blind the
               // watcher.
               if (awaiting.get(id)?.at === writtenAt) awaiting.delete(id)
-              if (lost) deps.onUndelivered?.(id, text)
+              if (lost) { strand(); deps.onUndelivered?.(id, text) }
             })().catch(() => { /* reporting must never break the queue */ })
             watches.add(watch)
             void watch.finally(() => watches.delete(watch))
@@ -808,6 +825,12 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           // an MCP form. In every probe the paste was submitted, queued or consumed without it
           // (dev/results/typing-hold-probes-2026-12-07.md, section 2). A message that really is
           // stranded in the composer is reported undelivered below, and the person sends it.
+          //
+          // An idle lane that showed no turn for the whole wait most likely has the paste in its
+          // composer now, and the chain is about to move on to the next message: flag it here, not
+          // only at the verdict a few seconds later. A working lane may still take it into its queue,
+          // so it waits for the verdict.
+          if (!working.has(id)) strand()
           if (!deps.onUndelivered) { awaiting.delete(id); return true }
           watchDelivery()
           return true
@@ -922,6 +945,7 @@ export const submitQueue = createSubmitQueue({
   onSubmit: (id, text) => submitHandler?.(id, text),
   hasUnsentInput,
   clearUnsentInput,
+  markUnsentInput: markStranded,
   holdUntilKnown: true,
   ledger: {
     owe: (id, key, text, opts) => ledgerHandler?.owe(id, key, text, opts),

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { AgentSession } from '../../../shared/types'
 import { submitQueue } from '../../lib/submit-queue'
-import { draftUnknown, onDraftChange } from '../../lib/lane-keystrokes'
+import { draftUnknown, onDraftChange, strandedSubmission } from '../../lib/lane-keystrokes'
 import { heldWhy, holdsTyping } from '../../lib/comms'
 
 // One subscription for both stores: a hold change, or a draft change (an unknown draft becomes a
@@ -26,6 +26,9 @@ const subscribe = (fn: () => void) => {
  *  but the person may have sent or cleared the text since. The line says so; Enter, Ctrl+C, a
  *  double Esc or Deliver now settles it.
  *
+ *  After a message of Operator's ended unconfirmed (lib/lane-keystrokes `markStranded`, review 2 N3),
+ *  its paste may still be in the composer, and the line says that instead.
+ *
  *  HELD ON A PROMPT (review M3). The same line says when messages wait because the lane shows a
  *  permission prompt, a question or a dialog, or its state is not known yet. No button: nothing may
  *  force a message into a prompt. The way out of a prompt that never closes (a stuck descriptor) is
@@ -35,6 +38,7 @@ export function DraftHoldNotice({ terminalId, session }: { terminalId: string; s
   const held = useSyncExternalStore(subscribe, () => submitQueue.heldForDraft(terminalId))
   const onPrompt = useSyncExternalStore(subscribe, () => submitQueue.heldForDialog(terminalId))
   const unknown = useSyncExternalStore(subscribe, () => draftUnknown(terminalId))
+  const stranded = useSyncExternalStore(subscribe, () => !!strandedSubmission(terminalId))
   if (!held && !onPrompt) return null
   const n = held || onPrompt
   const count = n === 1 ? '1 message waits' : `${n} messages wait`
@@ -63,7 +67,9 @@ export function DraftHoldNotice({ terminalId, session }: { terminalId: string; s
         <span>
           {!held
             ? `${count}: this lane ${heldWhy(session)}. They\u00a0are typed in once it closes.${session && holdsTyping(session) ? ' If\u00a0no prompt shows here, restart the lane from its ⋯\u00a0menu.' : ''}`
-            : unknown
+            : stranded
+              ? `${count}: an earlier message from Operator may still be in this lane’s composer. Send\u00a0or clear it first`
+              : unknown
               ? `${count}: after the reload, Operator can’t tell if you left text here`
               : `${count} until you send or clear what you typed`}
         </span>

@@ -40,6 +40,10 @@ export function lastKeystrokeAt(terminalId: string): number | undefined {
 const drafts = new Set<string>()
 // Restored after a reload and not typed into since: the draft may or may not still be there.
 const unknown = new Set<string>()
+// Flagged because one of Operator's own submissions was never seen to become a turn (review 2 N3),
+// with that text and when it was written, and not typed into since. Its paste may still sit in the
+// composer, where the next paste would be appended to it and the two sent as one turn.
+const stranded = new Map<string, { text: string; at: number }>()
 // The previous keydown per lane, for the two-key sequences below. Modifier-only keydowns are not
 // recorded: Shift on its own changes nothing in the composer.
 const prevKey = new Map<string, { key: string; at: number }>()
@@ -186,8 +190,8 @@ export function noteDraftKey(terminalId: string, e: DraftKey, now = Date.now()):
     tail.set(terminalId, UNSEEN)
     if (e.key === 'Tab') { pickerMaybe.add(terminalId); triggerSeen.add(terminalId) }
   }
-  if (effect === 'draft') { unknown.delete(terminalId); setDraft(terminalId, true) }
-  else if (effect === 'clear') { unknown.delete(terminalId); setDraft(terminalId, false) }
+  if (effect === 'draft') { unknown.delete(terminalId); stranded.delete(terminalId); setDraft(terminalId, true) }
+  else if (effect === 'clear') { unknown.delete(terminalId); stranded.delete(terminalId); setDraft(terminalId, false) }
 }
 
 /** A paste lands in the composer too. `text` is what was pasted, when known: its last character is
@@ -195,6 +199,7 @@ export function noteDraftKey(terminalId: string, e: DraftKey, now = Date.now()):
 export function notePaste(terminalId: string, text?: string): void {
   prevKey.delete(terminalId)
   unknown.delete(terminalId)
+  stranded.delete(terminalId)
   if (text) {
     append(terminalId, text.replace(/\r\n?/g, '\n'))
     judgePicker(terminalId, text)
@@ -219,6 +224,7 @@ export function draftUnknown(terminalId: string): boolean {
  *  terminal id would hold them forever. Also the forced delivery's clear: its CR sent the draft. */
 export function clearUnsentInput(terminalId: string): void {
   unknown.delete(terminalId)
+  stranded.delete(terminalId)
   prevKey.delete(terminalId)
   tail.delete(terminalId)
   pickerMaybe.delete(terminalId)
@@ -231,12 +237,33 @@ export function clearUnsentInput(terminalId: string): void {
  *  list are unknown too, so a suggestion list is taken to be open. */
 export function restoreDrafts(terminalIds: Iterable<string>): void {
   for (const id of terminalIds) {
+    stranded.delete(id)
     unknown.add(id)
     tail.set(id, UNSEEN)
     pickerMaybe.add(id)
     triggerSeen.add(id)
     setDraft(id, true)
   }
+}
+
+/** One of Operator's submissions to this lane ended unconfirmed (lib/submit-queue `markUnsentInput`,
+ *  review 2 N3): its paste may still be in the composer. The lane is flagged as holding a draft, so
+ *  the next delivery waits for the person instead of being appended to it and submitted with it, and
+ *  the pane says why. A draft the person already has is left as theirs. Cleared by Enter, Ctrl+C,
+ *  a double Esc or Deliver now as any draft is; a key typed into it makes it the person's; and
+ *  `strandedSubmission` lets the transcript watcher clear it once the text shows as sent. */
+export function markStranded(terminalId: string, text: string, at: number): void {
+  if (drafts.has(terminalId) && !stranded.has(terminalId)) return
+  stranded.set(terminalId, { text, at })
+  // The keys cannot see what is in the composer now.
+  tail.set(terminalId, UNSEEN)
+  setDraft(terminalId, true)
+}
+
+/** The unconfirmed submission this lane's draft flag stands for (`markStranded`), while no key has
+ *  touched it since. */
+export function strandedSubmission(terminalId: string): { text: string; at: number } | undefined {
+  return stranded.get(terminalId)
 }
 
 /** Called on every draft change, with the lane and whether it now has one. Returns the unsubscribe. */

@@ -29,7 +29,7 @@ import { CardMenu, CONFIRM_MS, type CardMenuItem } from '../components/CardMenu'
 import { dispatchSender, resolveDispatch, readDeliveryResult, trackSend, takeSend, type SendBook } from '../lib/dispatch-bus'
 import { routeDispatch, liveLaneNames, reusableLane, pickSuspendedTab, dispatchNeedsApproval, orphanTabs, markReleased, isReleased, RETIRE_ACTIVITY_QUIET_MS, RETIRE_TYPING_QUIET_MS } from '../lib/dispatch'
 import { noteFinishing, clearWatch, dueSignals, signalLine, finishingDelivery, type WatchBook } from '../lib/retire-watch'
-import { typedWithin, lastKeystrokeAt, hasUnsentInput, clearUnsentInput, onDraftChange, restoreDrafts } from '../lib/lane-keystrokes'
+import { typedWithin, lastKeystrokeAt, hasUnsentInput, clearUnsentInput, onDraftChange, restoreDrafts, strandedSubmission } from '../lib/lane-keystrokes'
 import { planSuspends, suspendPlanned, suspendDecision, withCap, SUSPEND_STEP_CAP_MS, type IdleThreshold, quietFor, runSuspend, needsPortCheck, needsConversationCheck, servesDevServer, heldDeliveriesFor, laneReady, LaneWaker, LaneGate, GATE_WAIT_CAP_MS, closeUnderGate, rowAfterClose, typeHeldKeys, HeldKeys, spawnStampsFromList, isPlaceholderId, placeholderTab, failedResume, tookTurnSince, backToSuspended, offeredForResume, suspendedRowsToRestore, wakesOnFocus, type SuspendCandidate } from '../lib/idle-suspend'
 import { SuspendedOverlay } from '../components/terminal/SuspendedOverlay'
 import { DraftHoldNotice } from '../components/terminal/DraftHoldNotice'
@@ -724,6 +724,12 @@ export function DashboardView() {
         // `lastRecordAt`, not `lastActivityAt`: that one reads "now" before any record is read, so a
         // `--resume` that found nothing read as having come back (QA D2).
         if (resumed && tookTurnSince(s.lastRecordAt, resumed.spawnedAt)) resumeWatchRef.current.delete(s.terminalId)
+        // A lane flagged as holding a stranded paste (lib/lane-keystrokes `markStranded`, review 2 N3)
+        // whose transcript now shows that text as sent: the composer is empty again.
+        const stranded = strandedSubmission(s.terminalId)
+        if (stranded && matchSubmission(stranded.text, promptsSince([...(s.messages ?? []), ...(s.queued ?? [])], stranded.at)) === 'delivered') {
+          clearUnsentInput(s.terminalId)
+        }
         const waiting = submitQueue.pending(s.terminalId)
         if (!waiting) continue
         // Turns AND queued prompts: a message typed into a working lane is accepted into its
