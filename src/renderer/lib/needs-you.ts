@@ -8,13 +8,16 @@ import { COORDINATOR_ROLE_IDS } from './dispatch'
 //   asking       any lane with an open AskUserQuestion. Nothing moves until the user answers.
 //   approval     any lane with a permission prompt open (Claude Code's descriptor says so; see
 //                electron/src/main/session-bus `waitingState`). Nothing moves until it is decided.
+//   startup      any lane waiting at a startup screen (workspace trust, a `.mcp.json` server, a
+//                settings error): no descriptor 10 s after its spawn (review 2 N1). Its first prompt
+//                waits behind the dialog, and nothing else would say so.
 //   coordinator  a coordinator lane between turns. Workers finishing a turn are not here: their
 //                result goes to the coordinator, so the user is not what they wait on.
 
-export type NeedsYouKind = 'asking' | 'approval' | 'coordinator'
+export type NeedsYouKind = 'asking' | 'approval' | 'startup' | 'coordinator'
 
 /** The jump's order. */
-export const NEEDS_YOU_ORDER: readonly NeedsYouKind[] = ['asking', 'approval', 'coordinator']
+export const NEEDS_YOU_ORDER: readonly NeedsYouKind[] = ['asking', 'approval', 'startup', 'coordinator']
 
 /** How long a coordinator must stay between turns before it is announced. A turn that ends and
  *  starts again at once (a queued prompt, an announce line from Operator) is not a stall. */
@@ -35,6 +38,8 @@ export interface NeedsYouLane {
   question?: string
   /** While `phase` is `approval`: the tool waiting, when known. */
   approvalTool?: string
+  /** Waiting at a startup screen (`AgentSession.startupScreen`). */
+  startupScreen?: boolean
 }
 
 /** The tab fields `needsYouLanes` reads. */
@@ -65,6 +70,7 @@ export function needsYouLanes(
       phase: s.phase,
       question: s.question,
       approvalTool: s.approvalTool,
+      startupScreen: s.startupScreen || undefined,
     })
   }
   return out
@@ -74,10 +80,11 @@ export const isCoordinatorRole = (roleId: string | undefined): boolean =>
   COORDINATOR_ROLE_IDS.includes((roleId ?? '').toLowerCase())
 
 /** Why this lane needs the user right now, or null. An ended lane needs nobody. */
-export function needsYouKind(lane: Pick<NeedsYouLane, 'status' | 'phase' | 'roleId'>): NeedsYouKind | null {
+export function needsYouKind(lane: Pick<NeedsYouLane, 'status' | 'phase' | 'roleId' | 'startupScreen'>): NeedsYouKind | null {
   if (lane.status === 'ended') return null
   if (lane.phase === 'asking') return 'asking'
   if (lane.phase === 'approval') return 'approval'
+  if (lane.startupScreen) return 'startup'
   if (lane.phase === 'waiting' && isCoordinatorRole(lane.roleId)) return 'coordinator'
   return null
 }
@@ -163,6 +170,7 @@ export function noticeFor(lane: NeedsYouLane, kind: NeedsYouKind): Notice {
   const q = (lane.question ?? '').split('\n')[0].trim()
   const body = kind === 'asking' ? (q ? clip(q, 160) : 'Has a question for you')
     : kind === 'approval' ? (lane.approvalTool ? clip(`Waiting for you to approve ${approvalObject(lane.approvalTool)}`, 160) : 'Waiting for your approval')
+    : kind === 'startup' ? 'Waiting at a startup screen'
     : 'Finished its turn and is waiting on you'
   return { terminalId: lane.terminalId, laneKey: lane.laneKey, title: clip(title, 120), body }
 }
@@ -202,7 +210,8 @@ export function notifyStep(
   for (const lane of lanes) {
     const id = lane.terminalId
     const prev = book.phase[id]
-    phase[id] = lane.status === 'ended' ? 'ended' : lane.phase
+    // A startup screen is recorded as its own phase, so the move into it reads as a transition.
+    phase[id] = lane.status === 'ended' ? 'ended' : lane.startupScreen ? 'startup' : lane.phase
     const kind = needsYouKind(lane)
     if (!kind) continue
     const old = book.stalls[id]

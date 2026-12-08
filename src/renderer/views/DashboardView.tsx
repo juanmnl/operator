@@ -1357,9 +1357,9 @@ export function DashboardView() {
         suspended: !!t.idleSuspendedAt,
         lastActivityAt: session?.lastActivityAt,
         phase: session && session.status !== 'ended' ? session.phase : undefined,
-        // A dialog open in it: ending the lane would close the dialog under the person.
+        // A dialog open in it, or a startup screen: ending the lane would close it under the person.
         settling: typedWithin(t.id, RETIRE_TYPING_QUIET_MS, now)
-          || !!session?.dialogOpen
+          || !!session?.dialogOpen || !!session?.startupScreen
           || owesSubmission(submitQueue, t.id)
           || (!Number.isNaN(activeAt) && now - activeAt < RETIRE_ACTIVITY_QUIET_MS),
       }
@@ -4658,7 +4658,8 @@ export function DashboardView() {
       backgroundTasks: session?.backgroundTasks,
       activeSubagents: session?.activeSubagents,
       usageLimitAt: session?.usageLimitAt,
-      dialogOpen: session?.dialogOpen,
+      // A startup screen is a dialog too (review 2 N1): suspending the lane would end it unanswered.
+      dialogOpen: session?.dialogOpen || session?.startupScreen,
       released: !!tab.releasedWorktree || isReleased(tab, pendingReleasesRef.current),
       resumable: !!claudeIdOf(tab.id),
       // Read below for the lanes that pass every earlier rule; once a turn is seen it stays seen.
@@ -4948,7 +4949,7 @@ export function DashboardView() {
           roleId: tab.roleId,
           projectId: tab.projectId,
           phase: session?.status === 'ended' ? undefined : session?.phase,
-          dialogOpen: session?.status === 'ended' ? undefined : session?.dialogOpen,
+          dialogOpen: session?.status === 'ended' ? undefined : session?.dialogOpen || session?.startupScreen,
           ended: tab.ended || session?.status === 'ended',
           lastActivityAt: session?.lastActivityAt,
           reportedDoneAt: doneReportsRef.current[tab.id],
@@ -7047,7 +7048,8 @@ export function DashboardView() {
       canSuspend: !!live && canSuspendByHandRef.current(live),
       // A lane whose session shows a prompt, question or dialog: restartable by hand when it never
       // closes. Not for a hold the queue or main has while the lane works (review 2 N2).
-      restartHeld: !!live && holdsTyping(s),
+      // Not at a startup screen: a restart shows the same screen again.
+      restartHeld: !!live && holdsTyping(s) && !s.startupScreen,
       restartEndsTurn: !isBetweenTurns(s.phase),
     }).map(({ action, ...item }) => ({ ...item, onClick: run[action] }))
     // `sessions`: the suspend rules read the tracked phase through a ref, so a phase change must rebuild.

@@ -25,7 +25,11 @@ import { waitingState, KNOWN_WAITING_FOR, type BusSession } from './session-bus'
 
 /** How long after a lane's pty is spawned its missing descriptor is worth a log line. */
 const DESCRIPTOR_GRACE_MS = 30_000
-import type { GateLane } from './write-gate'
+/** How long a lane may go without its first descriptor before it reads as waiting at a startup
+ *  screen (review 2 N1). A normal start writes one within 0.14 to 0.68 s (probed on 2.1.340), so
+ *  10 s leaves room for a loaded machine. */
+export const STARTUP_SCREEN_MS = 10_000
+import { descriptorExpected, type GateLane } from './write-gate'
 // The RENDERER'S types, not a parallel set. The whole premise of this port is that the seam is
 // derived rather than restated, and that has to include the payload shapes: a session this
 // module builds must satisfy the same `AgentSession` the UI destructures.
@@ -43,7 +47,14 @@ const QUEUED_CAP = 20
  *  session, held in every payload, is the difference between a snappy store and a heavy one. */
 const TOOL_RESULT_CAP = 2000
 
-export interface NewTrack { claudeSessionId: string; cwd: string; permissionMode?: string | null; projectId: string }
+export interface NewTrack {
+  claudeSessionId: string; cwd: string; permissionMode?: string | null; projectId: string
+  /** The Claude Code version spawned, when known (terminals `SpawnOptions.claudeVersion`). */
+  claudeVersion?: string | null
+  /** Where this lane's descriptors are: absent for the default folder, a path when its project sets
+   *  `CLAUDE_CONFIG_DIR`, null when that value is not an absolute path and the folder cannot be told. */
+  sessionsDir?: string | null
+}
 
 
 export interface DispatchEvent { id: string; sessionId: string; terminalId: string; role: string; task: string }
@@ -380,6 +391,9 @@ export class Track {
   busPid: number | undefined = undefined
   /** A descriptor has matched this lane at least once (main write-gate `GateLane.descriptorSeen`). */
   descriptorSeen = false
+  /** No descriptor yet, `STARTUP_SCREEN_MS` after the spawn, on a CLI that writes one: Claude Code
+   *  is most likely showing a startup dialog, which it draws before writing the descriptor. */
+  startupScreen = false
   /** When the descriptor was last read as `waiting`, by a tick or by the write gate (write-gate
    *  `WAITING_SETTLE_MS`). */
   lastWaitingAt: number | undefined = undefined
@@ -1070,6 +1084,7 @@ export class Track {
       question: [...this.openQuestions.values()].pop() || undefined,
       approvalTool: this.approvalTool,
       dialogOpen: this.dialogOpen || undefined,
+      startupScreen: this.startupScreen || undefined,
       usageLimitAt: this.usageLimitAt || undefined,
     }
   }
@@ -1084,8 +1099,9 @@ export interface TickOptions {
    *  record is not in the transcript yet. Absent reads as no. See `tick`. */
   submittedRecently?: (id: string) => boolean
   /** Claude Code's session descriptors (session-bus `readBusSessions`), read once per tick. Absent,
-   *  or failing, reads as no descriptors: today's phases. */
-  busSessions?: () => Promise<Map<string, BusSession>>
+   *  or failing, reads as no descriptors: today's phases. `dir` names another folder than the
+   *  default, for a lane whose project sets `CLAUDE_CONFIG_DIR`. */
+  busSessions?: (dir?: string) => Promise<Map<string, BusSession>>
 }
 
 /** Registry + tailer. `terminalSpawn` registers; the loop reads.
@@ -1145,6 +1161,8 @@ export class Transcript extends EventEmitter {
       pidHint: t.busPid,
       descriptorSeen: t.descriptorSeen,
       lastWaitingAt: t.lastWaitingAt,
+      descriptorExpected: descriptorExpected(t.track.claudeVersion, t.track.sessionsDir),
+      sessionsDir: t.track.sessionsDir ?? undefined,
     }
   }
 
@@ -1178,6 +1196,18 @@ export class Transcript extends EventEmitter {
     // ONCE PER TICK, for every lane: one directory read, not one per track.
     let bus: Map<string, BusSession> | null = null
     try { bus = (await opts.busSessions?.()) ?? null } catch { bus = null }
+    // Lanes under another `CLAUDE_CONFIG_DIR` write their descriptors there: each such folder is read
+    // once per tick too, on first need.
+    const others = new Map<string, Map<string, BusSession> | null>()
+    const busFor = async (dir: string | null | undefined): Promise<Map<string, BusSession> | null> => {
+      if (!dir) return dir === null ? null : bus
+      if (!others.has(dir)) {
+        let m: Map<string, BusSession> | null = null
+        try { m = (await opts.busSessions?.(dir)) ?? null } catch { m = null }
+        others.set(dir, m)
+      }
+      return others.get(dir) ?? null
+    }
     for (const t of this.tracks.values()) {
       if (t.ended) continue
       const alive = opts.isAlive(t.terminalId)
@@ -1225,8 +1255,9 @@ export class Transcript extends EventEmitter {
       // leaves `waiting` within about 80 ms of an answer, so this clears on the next tick.
       // Either id (review M2): the one the tailer follows, else the one the lane was launched with,
       // which is what the descriptor carries until the tailer has followed a `continued-in`.
-      const desc = bus?.get(t.continuedIn ?? t.sessionId) ?? (t.continuedIn ? bus?.get(t.sessionId) : undefined)
-      if (bus && !t.ended) this.noteDescriptor(t, desc)
+      const laneBus = await busFor(t.track.sessionsDir)
+      const desc = laneBus?.get(t.continuedIn ?? t.sessionId) ?? (t.continuedIn ? laneBus?.get(t.sessionId) : undefined)
+      if (laneBus && !t.ended) this.noteDescriptor(t, desc)
       if (desc && !t.ended) {
         t.busPid = desc.pid
         t.descriptorSeen = true
@@ -1236,9 +1267,16 @@ export class Transcript extends EventEmitter {
       if (w?.phase) phase = w.phase
       const dialogOpen = !!w?.dialogOpen
       const approvalTool = phase === 'approval' ? t.approvalToolName() : undefined
-      if (t.dirty || t.lastPhase !== phase || t.dialogOpen !== dialogOpen || t.approvalTool !== approvalTool) {
+      // WAITING AT A STARTUP SCREEN (review 2 N1): no descriptor yet, well after the spawn, on a CLI
+      // that writes one. Main's gate holds every write to it meanwhile; this tells the person. Only
+      // from a folder that was read: a failed read says nothing either way, so the mark stays.
+      const startupScreen = t.ended || t.descriptorSeen ? false
+        : laneBus ? descriptorExpected(t.track.claudeVersion, t.track.sessionsDir) && Date.now() - t.spawnedAtMs >= STARTUP_SCREEN_MS
+        : t.startupScreen
+      if (t.dirty || t.lastPhase !== phase || t.dialogOpen !== dialogOpen || t.approvalTool !== approvalTool || t.startupScreen !== startupScreen) {
         t.lastPhase = phase
         t.dialogOpen = dialogOpen
+        t.startupScreen = startupScreen
         t.approvalTool = approvalTool
         t.dirty = false
         changed.push(t.toSession(phase))

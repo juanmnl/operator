@@ -29,17 +29,23 @@ const subscribe = (fn: () => void) => {
  *  After a message of Operator's ended unconfirmed (lib/lane-keystrokes `markStranded`, review 2 N3),
  *  its paste may still be in the composer, and the line says that instead.
  *
+ *  AT A STARTUP SCREEN (review 2 N1): the lane has written no session descriptor 10 s after its spawn,
+ *  so Claude Code is most likely showing a startup dialog. Main holds every write meanwhile.
+ *
  *  HELD ON A PROMPT (review M3). The same line says when messages wait because the lane shows a
  *  permission prompt, a question or a dialog, or its state is not known yet. No button: nothing may
  *  force a message into a prompt. The way out of a prompt that never closes (a stuck descriptor) is
  *  the lane menu's Restart, which is named only when the lane's session shows the prompt: the menu
  *  offers it only then (review 2 N2). */
-export function DraftHoldNotice({ terminalId, session }: { terminalId: string; session?: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'> }) {
+export function DraftHoldNotice({ terminalId, session }: { terminalId: string; session?: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'> }) {
   const held = useSyncExternalStore(subscribe, () => submitQueue.heldForDraft(terminalId))
   const onPrompt = useSyncExternalStore(subscribe, () => submitQueue.heldForDialog(terminalId))
   const unknown = useSyncExternalStore(subscribe, () => draftUnknown(terminalId))
   const stranded = useSyncExternalStore(subscribe, () => !!strandedSubmission(terminalId))
-  if (!held && !onPrompt) return null
+  // AT A STARTUP SCREEN (review 2 N1), shown with no message waiting too: the lane's first prompt rides
+  // on its command line and waits behind the dialog, and nothing else in the app says so.
+  const startup = !!session?.startupScreen && session.status !== 'ended'
+  if (!held && !onPrompt && !startup) return null
   const n = held || onPrompt
   const count = n === 1 ? '1 message waits' : `${n} messages wait`
   return (
@@ -65,8 +71,10 @@ export function DraftHoldNotice({ terminalId, session }: { terminalId: string; s
         }}
       >
         <span>
-          {!held
-            ? `${count}: this lane ${heldWhy(session)}. They\u00a0are typed in once it closes.${session && holdsTyping(session) ? ' If\u00a0no prompt shows here, restart the lane from its ⋯\u00a0menu.' : ''}`
+          {startup && !held
+            ? `This lane is waiting at a startup screen. Answer\u00a0it here: Operator types nothing into it until it is gone${n ? ` (${count})` : ''}.`
+            : !held
+            ? `${count}: this lane ${heldWhy(session)}. They\u00a0are typed in once it closes.${session && holdsTyping(session) && !session.startupScreen ? ' If\u00a0no prompt shows here, restart the lane from its ⋯\u00a0menu.' : ''}`
             : stranded
               ? `${count}: an earlier message from Operator may still be in this lane’s composer. Send\u00a0or clear it first`
               : unknown

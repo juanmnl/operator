@@ -152,7 +152,7 @@ describe('review 2 N2: the held restart', () => {
   const base: LaneActionsInput = { active: true, live: true, closable: true, canSuspend: false }
 
   it('is offered only when the lane\'s session holds typing, not for a hold only the queue or main has', () => {
-    expect(view).toMatch(/restartHeld: !!live && holdsTyping\(s\),/)
+    expect(view).toMatch(/restartHeld: !!live && holdsTyping\(s\)( && !s\.startupScreen)?,/)
     expect(view).toMatch(/const held = !!opts\?\.held && !!session && holdsTyping\(session\)\n/)
     expect(view).not.toMatch(/restartHeld:[^\n]*heldForDialog/)
   })

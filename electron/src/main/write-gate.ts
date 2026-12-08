@@ -33,10 +33,16 @@ export interface GateLane {
   descriptorSeen: boolean
   /** When the tailer or this gate last read the descriptor as `waiting`, ms since the epoch. */
   lastWaitingAt?: number
+  /** Whether this lane's CLI writes a descriptor Operator can read (`descriptorExpected`). Only an
+   *  explicit false lets a lane with no descriptor through; absent reads as expected, and holds. */
+  descriptorExpected?: boolean
+  /** The folder its descriptors are in, when its project sets `CLAUDE_CONFIG_DIR`. Absent: the
+   *  default `~/.claude/sessions`. */
+  sessionsDir?: string
 }
 
 /** Why a write was refused, for the log and the tests. */
-export type GateRefusal = 'waiting' | 'settling' | 'unknown-status' | 'no-descriptor' | 'read-failed'
+export type GateRefusal = 'waiting' | 'settling' | 'unknown-status' | 'no-descriptor' | 'not-started' | 'read-failed'
 
 export type GateVerdict =
   | { ok: true; bus?: BusSession }
@@ -56,11 +62,39 @@ export const WAITING_SETTLE_MS = 1500
 
 const sessionsDir = () => join(homedir(), '.claude', 'sessions')
 
+/** The oldest Claude Code Operator has seen write session descriptors (2.1.337; 2.1.340 too,
+ *  dev/results/startup-dialog-probe-2026-12-08.md). A lane on an older CLI never gets one, so it is
+ *  written to without one, as before. */
+export const DESCRIPTOR_MIN_CLI = '2.1.337'
+
+/** `a` < `b` as dotted numeric versions, or undefined when either does not parse. */
+function versionBelow(a: string, b: string): boolean | undefined {
+  const parse = (v: string) => /^\d+(\.\d+)*$/.test(v) ? v.split('.').map(Number) : null
+  const x = parse(a.trim().replace(/^v/, '').split(/[\s-]/)[0])
+  const y = parse(b)
+  if (!x || !y) return undefined
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0)
+    if (d) return d < 0
+  }
+  return false
+}
+
+/** Does a lane with this CLI and descriptor folder write a descriptor Operator can read? False only
+ *  when that is known: a CLI older than `DESCRIPTOR_MIN_CLI`, or a `CLAUDE_CONFIG_DIR` whose folder
+ *  cannot be told (`sessionsDir` null). An unknown version is expected to write one, so its lane is
+ *  held, not typed into (review 2 N1). */
+export function descriptorExpected(claudeVersion: string | null | undefined, sessionsDir?: string | null): boolean {
+  if (sessionsDir === null) return false
+  if (!claudeVersion) return true
+  return versionBelow(claudeVersion, DESCRIPTOR_MIN_CLI) !== true
+}
+
 /** The lane's descriptor, read now and synchronously: the hinted pid's file first, then the whole
  *  folder. `error` when the folder could not be read for a reason other than its absence. */
 export function readLaneDescriptorSync(
-  lane: Pick<GateLane, 'sessionIds' | 'pidHint' | 'spawnedAtMs'>,
-  dir: string = sessionsDir(),
+  lane: Pick<GateLane, 'sessionIds' | 'pidHint' | 'spawnedAtMs' | 'sessionsDir'>,
+  dir: string = lane.sessionsDir ?? sessionsDir(),
   alive: (pid: number) => boolean = pidAlive,
 ): { bus?: BusSession; error?: true } {
   const ids = lane.sessionIds.filter(Boolean)
@@ -106,7 +140,17 @@ export function gateVerdict(
   if (!lane) return { ok: true }
   if (read.error) return { ok: false, reason: 'read-failed' }
   const bus = read.bus
-  if (!bus) return lane.descriptorSeen ? { ok: false, reason: 'no-descriptor' } : { ok: true }
+  // NO DESCRIPTOR. One seen before and gone now cannot be read. One never seen means the CLI has not
+  // finished starting: a startup dialog (workspace trust, a `.mcp.json` server, a settings error, the
+  // bypass warning) is drawn before the descriptor is written, and a paste plus Return answers it:
+  // trust and bypass exit Claude Code, a settings error starts a turn (review 2 N1, probed on
+  // 2.1.340). Held with no age limit, since a dialog can stay open for hours; the tailer marks the
+  // lane `startupScreen` after 10 s so the person is told. Only a lane known not to write one is let
+  // through.
+  if (!bus) {
+    if (lane.descriptorSeen) return { ok: false, reason: 'no-descriptor' }
+    return lane.descriptorExpected === false ? { ok: true } : { ok: false, reason: 'not-started' }
+  }
   if (bus.status === 'waiting') return { ok: false, reason: 'waiting', bus }
   if (!TYPEABLE_STATUSES.has(bus.status)) return { ok: false, reason: 'unknown-status', bus }
   if (lane.lastWaitingAt !== undefined && nowMs - lane.lastWaitingAt < WAITING_SETTLE_MS) return { ok: false, reason: 'settling', bus }

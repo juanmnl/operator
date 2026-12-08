@@ -45,9 +45,9 @@ import type { NeedsYouNotifier } from './needs-you-notify'
 const launchTracker = createLaunchTracker()
 import { snapshotPs, sweepTagged, descendantsOf, reapTree, isPidAlive } from './reap'
 import { devServerInventory, ageSnapshot } from './dev-servers'
-import { readBusSessions } from './session-bus'
+import { readBusSessions, defaultSessionsDir } from './session-bus'
 import { createSubmitWriter } from './write-gate'
-import { readProjectConfig, laneProjectsDir, type ProjectLayers } from './project-config'
+import { readProjectConfig, laneProjectsDir, effectiveConfigDir, type ProjectLayers } from './project-config'
 import type { LastRunRecorder } from './last-run'
 import { laneInstructions } from './lane-instructions'
 import { projectMemory, readProjectDoc, writeProjectDoc, deleteProjectMemory } from './project-memory'
@@ -178,11 +178,17 @@ export function registerIpc(d: Deps): void {
       // Register BEFORE returning: the tailer must be watching before Claude's first line
       // lands, or the opening turn is read only on the next poll — or not at all if the pane
       // reloads first.
+      // Where its descriptors will be, and which CLI writes them, for the write gate's rule on a lane
+      // that has none yet (write-gate.ts `descriptorExpected`, review 2 N1).
+      const configDir = effectiveConfigDir(layers, process.env)
+      const descDir = configDir === null ? null : join(configDir, 'sessions')
       d.transcript.register(spawned.terminalId, {
         claudeSessionId: sessionId,
         cwd: target,
         permissionMode: (o.permissionMode as string) ?? null,
         projectId: (o.projectId as string) ?? '',
+        claudeVersion: spawned.claudeVersion,
+        sessionsDir: descDir === defaultSessionsDir() ? undefined : descDir,
       })
       return spawned
     },

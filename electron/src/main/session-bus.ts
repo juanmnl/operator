@@ -42,6 +42,9 @@ export interface BusSession {
 }
 
 const sessionsDir = () => join(homedir(), '.claude', 'sessions')
+/** Where Claude Code writes descriptors under the default config dir. A lane whose project sets
+ *  `CLAUDE_CONFIG_DIR` writes them under `<that dir>/sessions` instead. */
+export const defaultSessionsDir = sessionsDir
 
 /** Parse one descriptor. Returns null rather than throwing for anything malformed — this reads
  *  files another program owns and rewrites constantly, so a half-written one is expected, not
@@ -110,14 +113,14 @@ const duplicatesLogged = new Set<string>()
  *  are never touched — the peer token is not ours to hold, and Operator never sends on the socket
  *  itself. An unreadable directory reads as "no sessions", because a router that refuses to answer
  *  is worse than one that says it can reach nobody. */
-export async function readBusSessions(): Promise<Map<string, BusSession>> {
+export async function readBusSessions(dir: string = sessionsDir()): Promise<Map<string, BusSession>> {
   const out = new Map<string, BusSession>()
   let files: string[]
-  try { files = await readdir(sessionsDir()) } catch { return out }
+  try { files = await readdir(dir) } catch { return out }
   await Promise.all(files.map(async (f) => {
     if (!f.endsWith('.json')) return
     try {
-      const s = parseBusSession(await readFile(join(sessionsDir(), f), 'utf8'))
+      const s = parseBusSession(await readFile(join(dir, f), 'utf8'))
       if (!s) return
       // LIVENESS, because a descriptor outlives its process. A `claude` killed with SIGKILL never
       // gets to clean up, and the file it leaves behind makes a dead lane look addressable —

@@ -4,7 +4,7 @@ import { describe, it, expect, afterAll, beforeEach } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readLaneDescriptorSync, gateVerdict, createSubmitWriter, type GateLane } from './write-gate'
+import { readLaneDescriptorSync, gateVerdict, createSubmitWriter, descriptorExpected, type GateLane } from './write-gate'
 import { Transcript } from './transcript'
 import { LaneHolds } from './lane-holds'
 import type { BusSession } from './session-bus'
@@ -82,9 +82,39 @@ describe('gateVerdict', () => {
     expect(gateVerdict(lane({ descriptorSeen: true }), {})).toMatchObject({ ok: false, reason: 'no-descriptor' })
   })
 
-  it('lets through a lane that never had a descriptor (the tailer logs it), and an untracked terminal', () => {
-    expect(gateVerdict(lane({ descriptorSeen: false }), {}).ok).toBe(true)
+  it('holds a lane that never had a descriptor: a startup dialog is drawn before one is written (review 2 N1)', () => {
+    expect(gateVerdict(lane({ descriptorSeen: false }), {})).toMatchObject({ ok: false, reason: 'not-started' })
+    expect(gateVerdict(lane({ descriptorSeen: false, descriptorExpected: true }), {})).toMatchObject({ ok: false, reason: 'not-started' })
+    // No age limit: a dialog nobody has answered can stay open for hours.
+    expect(gateVerdict(lane({ descriptorSeen: false, spawnedAtMs: SPAWNED }), {}, SPAWNED + 6 * 3600_000)).toMatchObject({ ok: false, reason: 'not-started' })
+  })
+
+  it('lets through a lane known not to write one (an older CLI), and an untracked terminal', () => {
+    expect(gateVerdict(lane({ descriptorSeen: false, descriptorExpected: false }), {}).ok).toBe(true)
     expect(gateVerdict(null, {}).ok).toBe(true)
+  })
+
+  it('expects a descriptor from 2.1.337 on and from an unknown version; not from an older CLI or an unknown folder', () => {
+    expect(descriptorExpected('2.1.337')).toBe(true)
+    expect(descriptorExpected('2.1.340')).toBe(true)
+    expect(descriptorExpected('2.2.0')).toBe(true)
+    expect(descriptorExpected('3.0')).toBe(true)
+    expect(descriptorExpected('2.1.336')).toBe(false)
+    expect(descriptorExpected('2.0.99')).toBe(false)
+    expect(descriptorExpected('2.1.336 (Claude Code)')).toBe(false)
+    expect(descriptorExpected(null)).toBe(true)
+    expect(descriptorExpected(undefined)).toBe(true)
+    expect(descriptorExpected('nightly')).toBe(true)
+    expect(descriptorExpected('2.1.340', null)).toBe(false)
+    expect(descriptorExpected('2.1.340', '/x/sessions')).toBe(true)
+  })
+
+  it('reads the lane\'s own descriptor folder when its project sets CLAUDE_CONFIG_DIR', () => {
+    const other = join(SANDBOX, 'other-config', 'sessions')
+    mkdirSync(other, { recursive: true })
+    writeFileSync(join(other, '7.json'), JSON.stringify({ pid: 7, sessionId: SID, messagingSocketPath: '/s', startedAt: SPAWNED + 2000, status: 'idle' }))
+    expect(readLaneDescriptorSync(lane({ sessionsDir: other }), undefined, () => true).bus?.pid).toBe(7)
+    expect(readLaneDescriptorSync(lane(), DIR, () => true).bus).toBeUndefined()
   })
 
   it('holds when the folder cannot be read', () => {
