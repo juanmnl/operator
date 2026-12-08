@@ -47,7 +47,7 @@ export function isOutOfDate(spawned: string | null | undefined, installed: strin
  *  dialog open (`dialogOpen`). It also excludes a lane with a prompt still in the submit queue,
  *  which the restart would drop. */
 export function canRestartLane(
-  session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'> | undefined,
+  session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'> | undefined,
   pendingSubmission: boolean,
 ): boolean {
   return canAnnounceTo(session) && !pendingSubmission
@@ -57,7 +57,7 @@ export interface RestartCandidate {
   terminalId: string
   claudeVersion?: string | null
   ended?: boolean
-  session?: Pick<AgentSession, 'status' | 'phase' | 'usageLimitAt' | 'dialogOpen'>
+  session?: Pick<AgentSession, 'status' | 'phase' | 'usageLimitAt' | 'dialogOpen' | 'startupScreen'>
   pendingSubmission: boolean
   /** Has a Claude session id to `--resume`. A lane without one would restart into a blank session. */
   resumable: boolean

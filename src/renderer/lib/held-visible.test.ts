@@ -6,7 +6,7 @@
 // helpers' half; the pane, the dispatcher's note and the restart are wired in DashboardView, checked
 // by source below.
 import { describe, it, expect } from 'vitest'
-import { createSubmitQueue, type HoldReason } from './submit-queue'
+import { createSubmitQueue, droppedByDivert, DIALOG_POLL_MS, type HoldReason, type SubmitOptions } from './submit-queue'
 import { heldWhy } from './comms'
 import { laneActionItems, type LaneActionsInput } from './lane-actions'
 import { chipForOutcome } from './dispatch-outcome'
@@ -142,7 +142,172 @@ describe('DashboardView wiring (review M3)', () => {
   })
 
   it('the held restart moves what the old pty was owed to the resumed lane', () => {
-    expect(view).toMatch(/if \(held\) submitQueue\.divert\(terminalId, \(text\) => \{ moved\.push\(text\) \}\)/)
-    expect(view).toMatch(/if \(next\) void submitQueue\.submit\(next\.id, text\)/)
+    expect(view).toMatch(/if \(held\) submitQueue\.divert\(terminalId, \(text, o\) => \{ moved\.push\(\{ text, dropped: droppedByDivert\(o\) \}\) \}\)/)
+    expect(view).toMatch(/if \(!next\) \{ reportUndeliveredRef\.current\(terminalId, text, 'ended', tab\); continue \}\s+void submitQueue\.submit\(next\.id, text\)\s+if \(dropped\) noteDroppedRef\.current\(tab, text, dropped, 'restarted'\)/)
+  })
+})
+
+describe('review 2 N2: the held restart', () => {
+  const view = (import.meta.glob('../views/DashboardView.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../views/DashboardView.tsx']
+  const base: LaneActionsInput = { active: true, live: true, closable: true, canSuspend: false }
+
+  it('is offered only when the lane\'s session holds typing, not for a hold only the queue or main has', () => {
+    expect(view).toMatch(/restartHeld: !!live && holdsTyping\(s\)( && !s\.startupScreen)?,/)
+    expect(view).toMatch(/const held = !!opts\?\.held && !!session && holdsTyping\(session\)\n/)
+    expect(view).not.toMatch(/restartHeld:[^\n]*heldForDialog/)
+  })
+
+  it('says when it ends a turn in progress, once armed', () => {
+    const mid = laneActionItems({ ...base, restartHeld: true, restartEndsTurn: true }).find((i) => i.action === 'restartHeld')
+    expect(mid?.confirmLabel).toBe('Restart ends the turn in progress — click again')
+    const between = laneActionItems({ ...base, restartHeld: true, restartEndsTurn: false }).find((i) => i.action === 'restartHeld')
+    expect(between?.confirmLabel).toBeUndefined()
+    expect(view).toMatch(/restartEndsTurn: !isBetweenTurns\(s\.phase\),/)
+  })
+
+  function parked(opts: { refuse?: () => boolean } = {}) {
+    const c = clock()
+    const writes: string[] = []
+    const q = createSubmitQueue({
+      write: (_id, data) => { if (opts.refuse?.()) return 'held' as const; writes.push(data); return 'written' as const },
+      ...c,
+    })
+    return { q, writes, c }
+  }
+
+  it('the divert wakes messages parked on the prompt: all of them move at once and nothing is typed', async () => {
+    const { q, writes, c } = parked()
+    q.blocked('t1', true)
+    const a = q.submit('t1', 'first')
+    const b = q.submit('t1', 'second')
+    await turns()
+    expect(q.heldForDialog('t1')).toBe(2)
+    const moved: Array<{ text: string; at: number }> = []
+    const divertedAt = c.now()
+    q.divert('t1', (text) => moved.push({ text, at: c.now() }))
+    expect(await a).toBe(true)
+    expect(await b).toBe(true)
+    expect(moved.map((m) => m.text)).toEqual(['first', 'second'])
+    // Not after a poll or the settle that follows the old pty's exit: at once.
+    for (const m of moved) expect(m.at - divertedAt).toBeLessThan(DIALOG_POLL_MS)
+    expect(writes).toEqual([])
+    expect(q.unwritten('t1')).toBe(0)
+  })
+
+  it('a message parked in the settle after the prompt closed moves too (the old pty\'s exit clears `blocked`)', async () => {
+    const { q, writes } = parked()
+    q.blocked('t1', true)
+    const a = q.submit('t1', 'first')
+    await turns()
+    q.blocked('t1', false)
+    const moved: string[] = []
+    q.divert('t1', (text) => moved.push(text))
+    expect(await a).toBe(true)
+    expect(moved).toEqual(['first'])
+    expect(writes).toEqual([])
+  })
+
+  it('a message parked on main\'s refusal moves too', async () => {
+    const { q, writes } = parked({ refuse: () => true })
+    const a = q.submit('t1', 'first')
+    await turns()
+    expect(q.heldForDialog('t1')).toBe(1)
+    const moved: string[] = []
+    q.divert('t1', (text) => moved.push(text))
+    expect(await a).toBe(true)
+    expect(moved).toEqual(['first'])
+    expect(writes).toEqual([])
+  })
+
+  it('hands the new owner the options, and does not run the onlyIf of a moved message', async () => {
+    const { q } = parked()
+    q.blocked('t1', true)
+    let asked = 0
+    const a = q.submit('t1', 'look', { images: ['/a.png', '/b.png'], onlyIf: () => { asked++; return true } })
+    await turns()
+    let got: SubmitOptions | undefined
+    q.divert('t1', (_text, o) => { got = o })
+    await a
+    expect(got?.images).toEqual(['/a.png', '/b.png'])
+    expect(asked).toBe(0)
+    expect(droppedByDivert(got)).toBe('its 2 images and its idle-lane check')
+  })
+
+  it('names what a moved message loses, and nothing when it loses nothing', () => {
+    expect(droppedByDivert(undefined)).toBeUndefined()
+    expect(droppedByDivert({})).toBeUndefined()
+    expect(droppedByDivert({ images: ['/a.png'] })).toBe('its image')
+    expect(droppedByDivert({ onlyIf: () => true })).toBe('its idle-lane check')
+  })
+
+  it('does not wake a held attachImages, clear or draft: the divert takes only submissions', async () => {
+    const { q, writes } = parked()
+    q.blocked('t1', true)
+    void q.attachImages('t1', ['/a.png'])
+    await turns()
+    q.divert('t1', () => {})
+    await turns(10)
+    expect(writes).toEqual([])
+  })
+
+  it('the moved and resumed notes name what was left behind', () => {
+    expect(view).toMatch(/else if \(dropped\) noteDroppedRef\.current\(tab, text, dropped, 'resumed'\)/)
+    expect(view).toMatch(/text: `Moved to the \$\{how\} \$\{name\} without \$\{dropped\}`/)
+  })
+})
+
+describe('review 2 N4: the write carries the ledger key', () => {
+  it('a submission\'s write names its ledger entry, and only a submission\'s', async () => {
+    const owed: string[] = []
+    const carried: Array<string | undefined> = []
+    const q = createSubmitQueue({
+      write: (_id, _data, key) => { carried.push(key); return 'written' as const },
+      ledger: { owe: (_id, key) => owed.push(key), settle: () => {}, held: () => {} },
+      ...clock(),
+    })
+    await q.attachImages('t1', ['/a.png'])
+    await q.submit('t1', 'the task')
+    await q.draft('t1', 'keys')
+    expect(owed).toHaveLength(1)
+    expect(carried).toEqual([undefined, owed[0], undefined])
+  })
+
+  it('the app\'s queue hands it to main', () => {
+    const queueSrc = (import.meta.glob('./submit-queue.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['./submit-queue.ts']
+    expect(queueSrc).toMatch(/write: \(id, data, ledgerKey\) => window\.operator\.terminalSubmitWrite\(id, data, ledgerKey\)/)
+  })
+})
+
+describe('review 2 N5: a rejected write is reported', () => {
+  it('reports the message undelivered, settles it, and the next one still goes', async () => {
+    const lost: string[] = []
+    const settled: string[] = []
+    const writes: string[] = []
+    let fail = true
+    const q = createSubmitQueue({
+      write: async (_id, data) => {
+        if (fail) { fail = false; throw new Error('main threw') }
+        writes.push(data)
+        return 'written' as const
+      },
+      onUndelivered: (_id, text) => lost.push(text),
+      ledger: { owe: () => {}, settle: (_id, key) => settled.push(key), held: () => {} },
+      ...clock(),
+    })
+    expect(await q.submit('t1', 'first')).toBe(false)
+    expect(lost).toEqual(['first'])
+    expect(settled).toHaveLength(1)
+    expect(q.unwritten('t1')).toBe(0)
+    expect(await q.submit('t1', 'second')).toBe(true)
+    expect(writes).toHaveLength(1)
+    expect(lost).toEqual(['first'])
+  })
+
+  it('a message handed to a divert is not reported if the new owner throws', async () => {
+    const lost: string[] = []
+    const q = createSubmitQueue({ write: () => 'written' as const, onUndelivered: (_id, t) => lost.push(t), ...clock() })
+    q.divert('t1', () => { throw new Error('wake failed') })
+    await q.submit('t1', 'x')
+    expect(lost).toEqual([])
   })
 })

@@ -150,6 +150,11 @@ export interface AgentSession {
   /** Claude Code reports a dialog open in the lane (`waitingFor: "dialog open"`): the phase is kept,
    *  but nothing may be typed into the lane, since the dialog takes the keys. Absent when none. */
   dialogOpen?: boolean
+  /** No session descriptor 10 s after the spawn, on a CLI that writes one: Claude Code is most likely
+   *  showing a startup dialog (workspace trust, a `.mcp.json` server, a settings error), which it
+   *  draws before writing the descriptor. Nothing may be typed into it (main write-gate, review 2 N1).
+   *  Absent when not. */
+  startupScreen?: boolean
   /** Cumulative token usage parsed from the transcript (absent until the first turn). */
   usage?: TokenUsage
 }

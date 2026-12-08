@@ -13,6 +13,8 @@ export interface LaneActionItem {
   label: string
   hint?: string
   confirm?: boolean
+  /** What the item reads once armed, when `label — click again` would not say what the click does. */
+  confirmLabel?: string
   disabled?: boolean
   separator?: boolean
 }
@@ -28,9 +30,14 @@ export interface LaneActionsInput {
   restart?: { version: string; canRestart: boolean }
   /** The suspend rules allow it now (DashboardView `canSuspendByHand`). */
   canSuspend: boolean
-  /** It shows a prompt, question or dialog that holds Operator's messages (review M3). Restart is
-   *  then offered whatever the version, for a prompt that never closes; it arms first. */
+  /** Its session shows a prompt, question or dialog that holds Operator's messages (review M3). Restart
+   *  is then offered whatever the version, for a prompt that never closes; it arms first. Not for a
+   *  hold only the queue or main has (the settle after a prompt, an unreadable descriptor): the lane
+   *  is working then, and a restart would end its turn for nothing (review 2 N2). */
   restartHeld?: boolean
+  /** The lane is not between turns (a permission prompt, a question, or a dialog over a running
+   *  turn): the restart ends that turn, and the armed item says so. */
+  restartEndsTurn?: boolean
 }
 
 /** The items, in the audit's order: Close, Restart, Suspend, then Colour and Instructions under a
@@ -53,7 +60,10 @@ export function laneActionItems(l: LaneActionsInput): LaneActionItem[] {
     items.push({ id: 'lane-restart', action: 'restart', label: `Restart on Claude Code ${l.restart.version}`, disabled: !l.restart.canRestart })
   }
   if (l.restartHeld && !l.restart?.canRestart) {
-    items.push({ id: 'lane-restart-held', action: 'restartHeld', label: 'Restart — resume this conversation', confirm: true })
+    items.push({
+      id: 'lane-restart-held', action: 'restartHeld', label: 'Restart — resume this conversation', confirm: true,
+      confirmLabel: l.restartEndsTurn ? 'Restart ends the turn in progress — click again' : undefined,
+    })
   }
   if (l.canSuspend) items.push({ id: 'lane-suspend', action: 'suspend', label: 'Suspend — keep the conversation' })
   items.push({ id: 'lane-colour', action: 'colour', label: 'Lane colour…', separator: true })

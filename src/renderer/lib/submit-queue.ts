@@ -17,7 +17,7 @@
 
 import { stripControlChars } from '../../shared/control-chars'
 import type { SubmitWriteResult } from '../../shared/types'
-import { hasUnsentInput, clearUnsentInput } from './lane-keystrokes'
+import { hasUnsentInput, clearUnsentInput, markStranded } from './lane-keystrokes'
 
 /** Wrap text as a bracketed paste + CR — the "submit this message" byte sequence.
  *
@@ -210,8 +210,9 @@ export interface SubmitQueueDeps {
    *  (`terminalSubmitWrite`, electron/src/main/write-gate.ts), which answers `held` when the lane
    *  shows a prompt, question or dialog: nothing was written, and the queue keeps the write and asks
    *  again. Anything else, including no answer (a test's fake pty), counts as written: typed
-   *  `unknown` so a fake can return whatever its push returns. */
-  write: (id: string, data: string) => SubmitWriteResult | Promise<SubmitWriteResult> | unknown
+   *  `unknown` so a fake can return whatever its push returns. `ledgerKey` is the submission's ledger
+   *  key (`SubmissionLedger`), for main to settle at the write (review 2 N4). */
+  write: (id: string, data: string, ledgerKey?: string) => SubmitWriteResult | Promise<SubmitWriteResult> | unknown
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   /** The loop's last step: this submission was never seen to become a turn, even after the
@@ -228,6 +229,12 @@ export interface SubmitQueueDeps {
    *  against a fake pty. Absent reads as "no draft", which is the queue's behaviour before
    *  2026-10-24. */
   hasUnsentInput?: (id: string) => boolean
+  /** A submission ended unconfirmed (its verdict, `onUndelivered`) and its paste may still be in the
+   *  composer (review 2 N3). The app flags the lane as holding a draft (lib/lane-keystrokes
+   *  `markStranded`), so `hasUnsentInput` holds what follows instead of pasting it after the stranded
+   *  text, where its Return would submit both as one turn. `at` is the write time. Not called when
+   *  main answered `gone`: there is no composer left. */
+  markUnsentInput?: (id: string, text: string, at: number) => void
   /** The draft was sent: a forced delivery (`deliverNow`) pasted into it and its CR submitted the
    *  whole composer. Called so the flag does not hold the next message for a draft that is gone. */
   clearUnsentInput?: (id: string) => void
@@ -243,7 +250,9 @@ export interface SubmitQueueDeps {
 /** The submissions a lane is still owed, as the queue tells them to whoever keeps them outside the
  *  renderer. `key` is unique per submission across reloads.
  *
- *  `owe` at the enqueue, `settle` once it is written, handed to a divert, dropped by a failed
+ *  `owe` at the enqueue, `settle` once it is written (main also settles it at the write itself, from
+ *  the key the write carries, review 2 N4: a renderer that dies before its settle arrives does not
+ *  leave it owed, to be typed twice), handed to a divert, dropped by a failed
  *  write or refused by its `onlyIf`. `held` when the lane's draft starts holding it (`on`) and
  *  again at its settle (`off`), so a dispatch record can read `held` while it waits. */
 export interface SubmissionLedger {
@@ -323,8 +332,13 @@ export interface SubmitQueue {
    *  message queued for the old pty, or sent to it by a caller that read the tab a moment before it
    *  was suspended, is handed to the wake instead of being typed into a CLI that is being reaped.
    *  Checked right before the write, so a submission waiting out the gap is caught too. Only
-   *  `submit`: a slash command, a clear or a draft into a dying pty loses nothing worth carrying. */
-  divert(id: string, to: ((text: string) => void) | undefined): void
+   *  `submit`: a slash command, a clear or a draft into a dying pty loses nothing worth carrying.
+   *
+   *  Setting it wakes a submission parked on a prompt, a draft or main's refusal (review 2 N2): the
+   *  restart of a lane stuck at a prompt sets it, and a message left waiting for that prompt to
+   *  close would otherwise go to the old id once the divert is cleared. The new owner gets the
+   *  submission's options too; it says so when it cannot carry them (`droppedByDivert`). */
+  divert(id: string, to: ((text: string, opts?: SubmitOptions) => void) | undefined): void
   /** Disarm any watchdog CR still pending for THIS terminal.
    *
    *  Interrupting has to call this. Claude Code restores the draft text into the composer
@@ -455,6 +469,19 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   const known = new Set<string>()
   // When each terminal's last hold was lifted — see `DIALOG_SETTLE_MS`.
   const clearedAt = new Map<string, number>()
+  // Terminals whose submissions go elsewhere — see `divert`.
+  const diverted = new Map<string, (text: string, opts?: SubmitOptions) => void>()
+  // Waits in progress per terminal that a divert ends early — see `nap`.
+  const wakers = new Map<string, Set<() => void>>()
+  /** Sleep `ms`, or less if `divert` is set for `id` meanwhile. */
+  const nap = (id: string, ms: number) => new Promise<void>((resolve) => {
+    let set = wakers.get(id)
+    if (!set) { set = new Set(); wakers.set(id, set) }
+    const s = set
+    const done = () => { s.delete(done); if (!s.size && wakers.get(id) === s) wakers.delete(id); resolve() }
+    s.add(done)
+    void sleep(ms).then(done)
+  })
   /** Must Operator's writes to `id` wait? A prompt or dialog, a hold lifted less than
    *  `DIALOG_SETTLE_MS` ago, or (`holdUntilKnown`) no state yet. */
   const holds = (id: string) => {
@@ -470,35 +497,37 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   /** A dialog hold began or ended on `id`: its submissions read `held`, and the pane's notice redraws
    *  (review M3). Assigned below, once the ledger and listeners exist. */
   let dialogHoldChanged: (id: string, on: boolean) => void = () => {}
-  /** Wait, in the chain, until `id` no longer shows a prompt or dialog. */
-  const untilTypeable = async (id: string) => {
-    if (!holds(id)) return
+  /** Wait, in the chain, until `id` no longer shows a prompt or dialog. `divertable`: or until its
+   *  submissions are diverted (only `submit` passes it; the divert takes only submissions). */
+  const untilTypeable = async (id: string, divertable = false) => {
+    const waits = () => holds(id) && !(divertable && diverted.has(id))
+    if (!waits()) return
     dialogHeld.add(id)
     dialogHoldChanged(id, true)
-    try { while (holds(id)) await sleep(DIALOG_POLL_MS) } finally { dialogHeld.delete(id); dialogHoldChanged(id, false) }
+    try { while (waits()) await nap(id, DIALOG_POLL_MS) } finally { dialogHeld.delete(id); dialogHoldChanged(id, false) }
     // The person's answer is the last thing that touched the pane, so the gap runs from it.
     lastAt.set(id, now())
   }
   // Terminals whose last write main refused, until one goes through — see `heldInMain`.
   const mainHeld = new Set<string>()
-  /** One write through main's gate. False when main refused it (`held`): nothing reached the pty. */
-  const put = async (id: string, data: string): Promise<boolean> => {
-    if ((await deps.write(id, data)) === 'held') return false
+  /** One write through main's gate. False when main refused it (`held`): nothing reached the pty.
+   *  `gone` when the pty had ended: nothing was written, and there is nothing to wait for. */
+  const put = async (id: string, data: string, key?: string): Promise<false | 'written' | 'gone'> => {
+    const r = await deps.write(id, data, key)
+    if (r === 'held') return false
     if (mainHeld.delete(id)) dialogHoldChanged(id, false)
-    return true
+    return r === 'gone' ? 'gone' : 'written'
   }
   /** Main refused a write: the lane shows a prompt the session updates have not reported yet, or its
    *  state cannot be read. Wait one poll, counted as held on a dialog (`heldForDialog`) until a write
    *  goes through, then the caller asks again. */
   const heldInMain = async (id: string) => {
     if (!mainHeld.has(id)) { mainHeld.add(id); dialogHoldChanged(id, true) }
-    await sleep(DIALOG_POLL_MS)
+    await nap(id, DIALOG_POLL_MS)
     lastAt.set(id, now())
   }
   // Detached confirmation windows still in flight — see `idle`.
   const watches = new Set<Promise<void>>()
-  // Terminals whose submissions go elsewhere — see `divert`.
-  const diverted = new Map<string, (text: string) => void>()
   const hasDraft = deps.hasUnsentInput ?? (() => false)
   // Per terminal: how many `submit`s were enqueued (each takes the next number), how many of
   // those are not written yet, the highest number `deliverNow` released, and whether the chain is
@@ -586,8 +615,9 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       return next
     },
     divert(id, to) {
-      if (to) diverted.set(id, to)
-      else diverted.delete(id)
+      if (!to) { diverted.delete(id); return }
+      diverted.set(id, to)
+      for (const wake of [...(wakers.get(id) ?? [])]) wake()
     },
     submitTyped(id, text) {
       const prev = chains.get(id) ?? Promise.resolve()
@@ -646,6 +676,9 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       // HELD ON A PROMPT OR DIALOG (`blocked`). Not released by `deliverNow`: that forces past the
       // person's draft, and nothing may force past a prompt.
       const dialogHolds = () => !diverted.has(id) && holds(id)
+      // Set once the bytes are written (or handed to a divert): a failure after that is not a lost
+      // message, one before it is.
+      let delivered = false
       const prev = chains.get(id) ?? Promise.resolve()
       const next = prev
         .then(async () => {
@@ -654,6 +687,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           let gen = 0
           let seen = 0
           let intoDraft = false
+          let wentNowhere = false
           // MAIN HAS THE LAST WORD (write-gate.ts): a write it refuses comes back here and waits
           // again, with every check above it asked afresh.
           for (;;) {
@@ -664,12 +698,14 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
               if (draftHolds()) {
                 wasHeld = true
                 setHolding(id, true)
-                while (draftHolds()) await sleep(DRAFT_POLL_MS)
+                while (draftHolds()) await nap(id, DRAFT_POLL_MS)
                 setHolding(id, false)
                 // Their Enter is the last thing that touched the composer, so the gap runs from it.
                 lastAt.set(id, now())
               }
-              if (dialogHolds()) await untilTypeable(id)
+              if (dialogHolds()) await untilTypeable(id, true)
+              // Diverted: nothing is typed into this lane, so there is no gap to keep.
+              if (diverted.has(id)) break
               const last = lastAt.get(id)
               if (last !== undefined) {
                 const since = now() - last
@@ -687,8 +723,9 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
 
             const away = diverted.get(id)
             if (away) {
+              delivered = true
               written()
-              try { away(text) } catch { /* the new owner reports its own failures */ }
+              try { away(text, opts) } catch { /* the new owner reports its own failures */ }
               return true
             }
             if (opts?.onlyIf && !opts.onlyIf(wasHeld)) { written(); return false }
@@ -696,11 +733,13 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
             intoDraft = hasDraft(id)
             // ONE WRITE for the images and the text, so main's gate passes or holds them together.
             const images = opts?.images?.length ? `\x1b[200~${stripControlChars(opts.images.join(' '))}\x1b[201~` : ''
-            if (await put(id, images + submitSequence(text))) break
+            const put1 = await put(id, images + submitSequence(text), entry.key)
+            if (put1) { wentNowhere = put1 === 'gone'; break }
             await heldInMain(id)
           }
           const cancelled = () => (nudgeGen.get(id) ?? 0) !== gen
           const confirmed = () => (confirmGen.get(id) ?? 0) !== seen
+          delivered = true
           written()
           if (intoDraft) deps.clearUnsentInput?.(id)
           const writtenAt = now()
@@ -718,6 +757,13 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           //    stronger guarantee against the original merge bug than the gap ever was;
           //  · and the rescue CR, which is itself a keystroke and the thing that halves a
           //    half-applied paste, is only ever sent once we know no turn started.
+          /** The paste may still be in the composer: flag it, so what follows is not appended to it
+           *  (review 2 N3). Only where a turn could have been seen: on a terminal nobody tails,
+           *  silence says nothing, and every message would hold the next. */
+          const strand = () => {
+            if (wentNowhere || !watched.has(id)) return
+            try { deps.markUnsentInput?.(id, text, writtenAt) } catch { /* never break the queue */ }
+          }
           const deadline = writtenAt + rescueDelayFor(text, nudgeMs, watched.has(id))
           while (!confirmed() && !cancelled() && now() < deadline) {
             await sleep(Math.min(CONFIRM_POLL_MS, deadline - now()))
@@ -756,7 +802,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
               // the same terminal owns the slot now, and dropping its entry would blind the
               // watcher.
               if (awaiting.get(id)?.at === writtenAt) awaiting.delete(id)
-              if (lost) deps.onUndelivered?.(id, text)
+              if (lost) { strand(); deps.onUndelivered?.(id, text) }
             })().catch(() => { /* reporting must never break the queue */ })
             watches.add(watch)
             void watch.finally(() => watches.delete(watch))
@@ -787,12 +833,25 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           // an MCP form. In every probe the paste was submitted, queued or consumed without it
           // (dev/results/typing-hold-probes-2026-12-07.md, section 2). A message that really is
           // stranded in the composer is reported undelivered below, and the person sends it.
+          //
+          // An idle lane that showed no turn for the whole wait most likely has the paste in its
+          // composer now, and the chain is about to move on to the next message: flag it here, not
+          // only at the verdict a few seconds later. A working lane may still take it into its queue,
+          // so it waits for the verdict.
+          if (!working.has(id)) strand()
           if (!deps.onUndelivered) { awaiting.delete(id); return true }
           watchDelivery()
           return true
         })
-        // A failed write must not break ordering for everything queued behind it.
-        .catch(() => { written(); awaiting.delete(id); return false /* dropped submission */ })
+        // A failed write must not break ordering for everything queued behind it. It is reported
+        // (review 2 N5): a rejected `terminalSubmitWrite` (main threw) wrote nothing, and settling it
+        // without a word made the message vanish.
+        .catch(() => {
+          written()
+          awaiting.delete(id)
+          if (!delivered) { try { deps.onUndelivered?.(id, text) } catch { /* reporting must never break the queue */ } }
+          return false
+        })
       chains.set(id, next)
       return next
     },
@@ -849,6 +908,18 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   }
 }
 
+/** What a diverted submission loses when its new owner takes only its text: a restart's resumed lane
+ *  is sent the text alone, and a wake starts the CLI with it as the opening prompt (review 2 N2).
+ *  A phrase for the note that says so ("2 images and its idle-lane check"), or undefined when
+ *  nothing is lost. */
+export function droppedByDivert(opts: SubmitOptions | undefined): string | undefined {
+  const parts: string[] = []
+  const n = opts?.images?.length ?? 0
+  if (n) parts.push(n === 1 ? 'its image' : `its ${n} images`)
+  if (opts?.onlyIf) parts.push('its idle-lane check')
+  return parts.length ? parts.join(' and ') : undefined
+}
+
 /** Whether `id` is still owed a message: written and not yet confirmed (`pending`), or queued and
  *  not written yet (`unwritten`, which includes a message held on the person's draft). Retire,
  *  restart and suspend read this, so a lane is not ended with a message still on its way. */
@@ -884,11 +955,12 @@ export function onSubmissionLedger(l: SubmissionLedger) {
  *  queue in the bridge (byte ordering); this adds the SUBMISSION spacing on top. */
 export const submitQueue = createSubmitQueue({
   // Through main's gate, never `terminalWrite`: that one is the person's keys and is not checked.
-  write: (id, data) => window.operator.terminalSubmitWrite(id, data),
+  write: (id, data, ledgerKey) => window.operator.terminalSubmitWrite(id, data, ledgerKey),
   onUndelivered: (id, text) => undeliveredHandler?.(id, text),
   onSubmit: (id, text) => submitHandler?.(id, text),
   hasUnsentInput,
   clearUnsentInput,
+  markUnsentInput: markStranded,
   holdUntilKnown: true,
   ledger: {
     owe: (id, key, text, opts) => ledgerHandler?.owe(id, key, text, opts),

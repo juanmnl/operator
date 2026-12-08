@@ -29,7 +29,7 @@ import { CardMenu, CONFIRM_MS, type CardMenuItem } from '../components/CardMenu'
 import { dispatchSender, resolveDispatch, readDeliveryResult, trackSend, takeSend, type SendBook } from '../lib/dispatch-bus'
 import { routeDispatch, liveLaneNames, reusableLane, pickSuspendedTab, dispatchNeedsApproval, orphanTabs, markReleased, isReleased, RETIRE_ACTIVITY_QUIET_MS, RETIRE_TYPING_QUIET_MS } from '../lib/dispatch'
 import { noteFinishing, clearWatch, dueSignals, signalLine, finishingDelivery, type WatchBook } from '../lib/retire-watch'
-import { typedWithin, lastKeystrokeAt, hasUnsentInput, clearUnsentInput, onDraftChange, restoreDrafts } from '../lib/lane-keystrokes'
+import { typedWithin, lastKeystrokeAt, hasUnsentInput, clearUnsentInput, onDraftChange, restoreDrafts, strandedSubmission } from '../lib/lane-keystrokes'
 import { planSuspends, suspendPlanned, suspendDecision, withCap, SUSPEND_STEP_CAP_MS, type IdleThreshold, quietFor, runSuspend, needsPortCheck, needsConversationCheck, servesDevServer, heldDeliveriesFor, laneReady, LaneWaker, LaneGate, GATE_WAIT_CAP_MS, closeUnderGate, rowAfterClose, typeHeldKeys, HeldKeys, spawnStampsFromList, isPlaceholderId, placeholderTab, failedResume, tookTurnSince, backToSuspended, offeredForResume, suspendedRowsToRestore, wakesOnFocus, type SuspendCandidate } from '../lib/idle-suspend'
 import { SuspendedOverlay } from '../components/terminal/SuspendedOverlay'
 import { DraftHoldNotice } from '../components/terminal/DraftHoldNotice'
@@ -47,7 +47,7 @@ import { mergeSessionUpdate, mergeSnapshot } from '../lib/session-merge'
 import { laneBusName, projectSlug } from '../lib/bus-name'
 import { useRefocusOnActivate, type ActivationView } from '../lib/use-refocus-on-activate'
 import { checkoutGoneDetail, checkoutGoneLabel, newlyGone } from '../lib/checkout-gone'
-import { submitQueue, onUndeliveredSubmission, onSubmission, onSubmissionLedger, composerLines, owesSubmission } from '../lib/submit-queue'
+import { submitQueue, onUndeliveredSubmission, onSubmission, onSubmissionLedger, composerLines, owesSubmission, droppedByDivert } from '../lib/submit-queue'
 import { matchSubmission, promptsSince } from '../lib/delivery-confirm'
 import { ProjectRail, RAIL_W, RAIL_W_OPEN } from '../components/sidebar/ProjectRail'
 import { AppShell } from '../components/AppShell'
@@ -55,7 +55,7 @@ import { TerminalSurface } from '../components/terminal/TerminalSurface'
 import { getTerminal } from '../lib/terminal-registry'
 import { ShellSheet } from '../components/terminal/ShellSheet'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
-import { announcement, announceSkip, canAnnounceTo, holdsTyping, heldWhy, isMidTurnForDelivery, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
+import { announcement, announceSkip, canAnnounceTo, holdsTyping, heldWhy, isBetweenTurns, isMidTurnForDelivery, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
 import { SessionToolbar } from '../components/session/SessionToolbar'
 import { FooterReading } from '../components/session/FooterReading'
 import { usePlanLimits } from '../lib/plan-limits'
@@ -97,7 +97,7 @@ import { laneIsLive, restoreOnce, restoreCwdPlan, type RestoreOutcome } from '..
 import { describeOrigin, isPageMode, originKey, originLabel, pushOrigin, type LaneRef, type NavOrigin } from '../lib/nav-origin'
 import { PageBackProvider } from '../components/settings/PageShell'
 import { splitStale, describeSkipped } from '../lib/task-staleness'
-import { planTaskSend } from '../lib/task-send'
+import { planTaskSend, laneSendKind, laneStateOfTab } from '../lib/task-send'
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
@@ -724,6 +724,12 @@ export function DashboardView() {
         // `lastRecordAt`, not `lastActivityAt`: that one reads "now" before any record is read, so a
         // `--resume` that found nothing read as having come back (QA D2).
         if (resumed && tookTurnSince(s.lastRecordAt, resumed.spawnedAt)) resumeWatchRef.current.delete(s.terminalId)
+        // A lane flagged as holding a stranded paste (lib/lane-keystrokes `markStranded`, review 2 N3)
+        // whose transcript now shows that text as sent: the composer is empty again.
+        const stranded = strandedSubmission(s.terminalId)
+        if (stranded && matchSubmission(stranded.text, promptsSince([...(s.messages ?? []), ...(s.queued ?? [])], stranded.at)) === 'delivered') {
+          clearUnsentInput(s.terminalId)
+        }
         const waiting = submitQueue.pending(s.terminalId)
         if (!waiting) continue
         // Turns AND queued prompts: a message typed into a working lane is accepted into its
@@ -1351,9 +1357,9 @@ export function DashboardView() {
         suspended: !!t.idleSuspendedAt,
         lastActivityAt: session?.lastActivityAt,
         phase: session && session.status !== 'ended' ? session.phase : undefined,
-        // A dialog open in it: ending the lane would close the dialog under the person.
+        // A dialog open in it, or a startup screen: ending the lane would close it under the person.
         settling: typedWithin(t.id, RETIRE_TYPING_QUIET_MS, now)
-          || !!session?.dialogOpen
+          || !!session?.dialogOpen || !!session?.startupScreen
           || owesSubmission(submitQueue, t.id)
           || (!Number.isNaN(activeAt) && now - activeAt < RETIRE_ACTIVITY_QUIET_MS),
       }
@@ -1948,6 +1954,14 @@ export function DashboardView() {
   // For the mount-time reply subscriptions, which are declared above it.
   const reportUndeliveredRef = useRef(reportUndelivered)
   reportUndeliveredRef.current = reportUndelivered
+
+  /** A message moved to a restarted or resumed lane without part of it (lib/submit-queue
+   *  `droppedByDivert`, review 2 N2): its text arrived, its images or its idle-lane check did not. */
+  const noteDroppedRef = useRef<(lane: Pick<TerminalTab, 'projectId' | 'roleId'>, text: string, dropped: string, how: 'restarted' | 'resumed') => void>(() => {})
+  noteDroppedRef.current = (lane, text, dropped, how) => {
+    const name = projectsRef.current.find((p) => p.id === lane.projectId)?.roster?.find((r) => r.id === lane.roleId)?.name ?? lane.roleId ?? 'The lane'
+    pushToast({ kind: 'info', text: `Moved to the ${how} ${name} without ${dropped}`, detail: text.slice(0, 60) })
+  }
 
   const logDispatch = useCallback((projectId: string, rec: DispatchRecord) => {
     setProjects((prev) => prev.map((p) => (p.id === projectId
@@ -3719,10 +3733,17 @@ export function DashboardView() {
     }
   }, [handleLaunchRole])
 
+  /** Queued tasks whose suspended lane is being resumed with them: still queued until it is back, so
+   *  a second send would join the same wake and deliver them twice. Ignored until it settles. */
+  const wakingTasksRef = useRef(new Set<string>())
+
   // "Start all": dispatch every ASSIGNED, still-QUEUED task, grouped per lane — live lanes get
-  // the combined message (→ running), idle lanes launch and pick up their queue.
+  // the combined message (→ running), suspended lanes resume with it as their opening prompt, idle
+  // lanes launch and pick up their queue. The lane's state is read as Team's `send` reads it
+  // (lib/task-send `laneSendKind`): a suspended lane keeps its tab, and pasting into it typed into a
+  // CLI that is not running.
   const startProjectTasks = useCallback((project: Project, opts?: { force?: boolean }) => {
-    const queued = (project.tasks ?? []).filter((t) => t.roleId && (t.status ?? 'queued') === 'queued')
+    const queued = (project.tasks ?? []).filter((t) => t.roleId && (t.status ?? 'queued') === 'queued' && !wakingTasksRef.current.has(t.id))
     // Same gate as the per-task send, applied before anything is grouped or marked. NO SILENT
     // CAPS: whatever is held back is named, with a way to send it anyway — a skip the user
     // cannot see is how a "Start all" quietly becomes "start some".
@@ -3758,18 +3779,29 @@ export function DashboardView() {
           continue
         }
       }
-      const liveTab = terminalsRef.current.find((t) => t.projectId === project.id && t.roleId === roleId)
-      if (liveTab) {
-        const text = tasks.map((t, i) => `${i + 1}. ${t.text}`).join('\n')
-        dispatchToRole(project, role, `Please work through these tasks:\n${text}`)
-        markTasksRunning(project.id, tasks.map((t) => t.id), liveTab.id, laneOf(liveTab))
+      const tab = terminalsRef.current.find((t) => t.projectId === project.id && t.roleId === roleId)
+      const kind = laneSendKind(laneStateOfTab(tab))
+      const message = `Please work through these tasks:\n${tasks.map((t, i) => `${i + 1}. ${t.text}`).join('\n')}`
+      const ids = tasks.map((t) => t.id)
+      if (kind === 'deliver' && tab) {
+        dispatchToRole(project, role, message)
+        markTasksRunning(project.id, ids, tab.id, laneOf(tab))
+      } else if (kind === 'wake') {
+        // Resumed with the tasks as its opening prompt, and marked running only once it is back, as
+        // Team's `send` does: a wake that fails leaves them queued instead of running on nothing.
+        const lane = role
+        for (const id of ids) wakingTasksRef.current.add(id)
+        deliveryStateRef.current = resetChainFor(deliveryStateRef.current, laneKey(project.id, lane.id))
+        void handleLaunchRole(project, lane, message, false, { focus: false }).then((back) => {
+          if (back) markTasksRunning(project.id, ids, back.id, laneOf(back))
+          else pushToast({ text: `${lane.name} did not resume`, kind: 'error', detail: `${ids.length === 1 ? 'Its task is' : `Its ${ids.length} tasks are`} still queued.` })
+        }).finally(() => { for (const id of ids) wakingTasksRef.current.delete(id) })
       } else {
         void handleLaunchRole(project, role, undefined, false, { focus: false }) // picks up its queue
       }
     }
   }, [dispatchToRole, handleLaunchRole, markTasksRunning, updateProject, assignProjectTask, pushToast])
 
-  const wakingTasksRef = useRef(new Set<string>())
   // Send ONE queued task, the `send` in a lane's queued list on Team: to a live lane's pty, or
   // (if the lane isn't up) launch it, which picks up the whole queue for that lane, this task
   // included. The order of the checks lives in lib/task-send; this only carries them out.
@@ -3777,10 +3809,7 @@ export function DashboardView() {
     const project = projectsRef.current.find((p) => p.id === projectId)
     if (!project || wakingTasksRef.current.has(taskId)) return
     const tabFor = (roleId: string) => terminalsRef.current.find((t) => t.projectId === projectId && t.roleId === roleId)
-    const plan = planTaskSend(project, taskId, (roleId) => {
-      const tab = tabFor(roleId)
-      return !tab ? 'idle' : tab.idleSuspendedAt ? 'asleep' : 'live'
-    }, Date.now(), opts)
+    const plan = planTaskSend(project, taskId, (roleId) => laneStateOfTab(tabFor(roleId)), Date.now(), opts)
     const task = project.tasks?.find((t) => t.id === taskId)
     if (plan.kind === 'none' || !task) return
     if (plan.kind === 'held') {
@@ -4307,13 +4336,17 @@ export function DashboardView() {
   // `held` (review M3): the person restarts a lane that holds Operator's writes, from the lane menu,
   // because its prompt never closes (a descriptor stuck at `waiting`). The between-turns rule is
   // waived for it, and what is queued for the old pty is moved to the resumed one instead of being
-  // dropped; it is held there too until that lane's state is known and typeable.
+  // dropped; it is held there too until that lane's state is known and typeable. Only while the
+  // lane's session itself holds typing (review 2 N2): a hold only the queue or main has comes with a
+  // lane that is working, and the restart would end its turn. The divert wakes messages parked on
+  // the prompt, so they move too; the resumed lane gets their text only, and a note names what was
+  // left behind.
   const handleRestartLane = useCallback(async (terminalId: string, opts?: { held?: boolean }) => {
     const tab = terminalsRef.current.find((t) => t.id === terminalId)
     if (!tab || tab.ended || restartingRef.current.has(terminalId)) return
     const session = sessionsRef.current.find((s) => s.terminalId === terminalId)
     // Re-checked at the moment of acting: a turn can start between drawing the button and the click.
-    const held = !!opts?.held && (!session || holdsTyping(session) || submitQueue.heldForDialog(terminalId) > 0)
+    const held = !!opts?.held && !!session && holdsTyping(session)
     if (!held && !canRestartLane(session, owesSubmission(submitQueue, terminalId))) return
     const claudeSessionId = claudeIdOf(terminalId) ?? savedSessionsRef.current.find((s) => s.key === tab.key)?.claudeSessionId
     if (!claudeSessionId) return // nothing to resume; a restart would open a blank session
@@ -4323,8 +4356,8 @@ export function DashboardView() {
     restartingRef.current.add(terminalId)
     restartedFromRef.current.add(terminalId)
     // Messages owed to the old pty, taken out of its held chain before the kill.
-    const moved: string[] = []
-    if (held) submitQueue.divert(terminalId, (text) => { moved.push(text) })
+    const moved: Array<{ text: string; dropped?: string }> = []
+    if (held) submitQueue.divert(terminalId, (text, o) => { moved.push({ text, dropped: droppedByDivert(o) }) })
     try {
       await window.operator.terminalKill(terminalId)
       // The resumed CLI starts with an empty composer. Also cleared on the exit event; done here
@@ -4333,9 +4366,10 @@ export function DashboardView() {
       const next = await spawnInPlace(tab, claudeSessionId, { effort })
       if (held) {
         submitQueue.divert(terminalId, undefined)
-        for (const text of moved.splice(0)) {
-          if (next) void submitQueue.submit(next.id, text)
-          else reportUndeliveredRef.current(terminalId, text, 'ended', tab)
+        for (const { text, dropped } of moved.splice(0)) {
+          if (!next) { reportUndeliveredRef.current(terminalId, text, 'ended', tab); continue }
+          void submitQueue.submit(next.id, text)
+          if (dropped) noteDroppedRef.current(tab, text, dropped, 'restarted')
         }
       }
       if (!next) {
@@ -4351,7 +4385,7 @@ export function DashboardView() {
       pushToast({ kind: 'error', text: 'Restart failed', detail: String(e) })
       if (held) {
         submitQueue.divert(terminalId, undefined)
-        for (const text of moved.splice(0)) reportUndeliveredRef.current(terminalId, text, 'ended', tab)
+        for (const { text } of moved.splice(0)) reportUndeliveredRef.current(terminalId, text, 'ended', tab)
       }
     } finally {
       restartingRef.current.delete(terminalId)
@@ -4434,9 +4468,13 @@ export function DashboardView() {
           release = laneGateRef.current.hold(tab.key)
           submitQueue.busy(terminalId, false)
           // Owed to the old pty and not typed yet: it wakes the lane instead (review N1).
-          submitQueue.divert(terminalId, (text) => {
+          submitQueue.divert(terminalId, (text, o) => {
+            const dropped = droppedByDivert(o)
             void wakeLaneRef.current({ id: terminalId, key: tab.key }, text)
-              .then((next) => { if (!next || next === 'timed-out') reportUndeliveredRef.current(terminalId, text, next ? 'waited' : 'resume', tab) })
+              .then((next) => {
+                if (!next || next === 'timed-out') reportUndeliveredRef.current(terminalId, text, next ? 'waited' : 'resume', tab)
+                else if (dropped) noteDroppedRef.current(tab, text, dropped, 'resumed')
+              })
           })
           // Suspended by hand, it stays suspended while it is on screen (review T1).
           if (opts?.byHand) suspendedByHandRef.current.add(tab.key)
@@ -4620,7 +4658,8 @@ export function DashboardView() {
       backgroundTasks: session?.backgroundTasks,
       activeSubagents: session?.activeSubagents,
       usageLimitAt: session?.usageLimitAt,
-      dialogOpen: session?.dialogOpen,
+      // A startup screen is a dialog too (review 2 N1): suspending the lane would end it unanswered.
+      dialogOpen: session?.dialogOpen || session?.startupScreen,
       released: !!tab.releasedWorktree || isReleased(tab, pendingReleasesRef.current),
       resumable: !!claudeIdOf(tab.id),
       // Read below for the lanes that pass every earlier rule; once a turn is seen it stays seen.
@@ -4910,7 +4949,7 @@ export function DashboardView() {
           roleId: tab.roleId,
           projectId: tab.projectId,
           phase: session?.status === 'ended' ? undefined : session?.phase,
-          dialogOpen: session?.status === 'ended' ? undefined : session?.dialogOpen,
+          dialogOpen: session?.status === 'ended' ? undefined : session?.dialogOpen || session?.startupScreen,
           ended: tab.ended || session?.status === 'ended',
           lastActivityAt: session?.lastActivityAt,
           reportedDoneAt: doneReportsRef.current[tab.id],
@@ -7007,8 +7046,11 @@ export function DashboardView() {
         ? { version: installedClaudeVersion, canRestart: restartable(restartCandidateOf(live), installedClaudeVersion) }
         : undefined,
       canSuspend: !!live && canSuspendByHandRef.current(live),
-      // A lane that holds Operator's writes: restartable by hand when its prompt never closes.
-      restartHeld: !!live && (holdsTyping(s) || submitQueue.heldForDialog(live.id) > 0),
+      // A lane whose session shows a prompt, question or dialog: restartable by hand when it never
+      // closes. Not for a hold the queue or main has while the lane works (review 2 N2).
+      // Not at a startup screen: a restart shows the same screen again.
+      restartHeld: !!live && holdsTyping(s) && !s.startupScreen,
+      restartEndsTurn: !isBetweenTurns(s.phase),
     }).map(({ action, ...item }) => ({ ...item, onClick: run[action] }))
     // `sessions`: the suspend rules read the tracked phase through a ref, so a phase change must rebuild.
     // eslint-disable-next-line react-hooks/exhaustive-deps

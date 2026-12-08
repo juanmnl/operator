@@ -242,10 +242,10 @@ export function isBetweenTurns(phase: string | null | undefined): boolean {
   return phase === 'idle' || phase === 'waiting'
 }
 
-// A DIALOG OPEN IN THE LANE (`dialogOpen`) is not between turns either, whatever the phase says: the
-// dialog takes the keys.
-export function canAnnounceTo(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'> | undefined): boolean {
-  if (!session || session.status === 'ended' || session.dialogOpen) return false
+// A DIALOG OPEN IN THE LANE (`dialogOpen`), or a startup screen (`startupScreen`), is not between turns
+// either, whatever the phase says: the dialog takes the keys.
+export function canAnnounceTo(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'> | undefined): boolean {
+  if (!session || session.status === 'ended' || session.dialogOpen || session.startupScreen) return false
   return isBetweenTurns(session.phase)
 }
 
@@ -261,17 +261,19 @@ export function canAnnounceTo(session: Pick<AgentSession, 'status' | 'phase' | '
 const TYPEABLE_PHASES: ReadonlySet<string> = new Set(['idle', 'waiting', 'running', 'compacting'])
 
 /** Must every write Operator makes to this lane wait (lib/submit-queue `blocked`)? True while it
- *  shows a permission prompt (`approval`), a dialog (`dialogOpen`), or a phase not in
- *  `TYPEABLE_PHASES`. An ended lane is never held: there is nothing to type into. */
-export function holdsTyping(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'>): boolean {
+ *  shows a permission prompt (`approval`), a dialog (`dialogOpen`), a startup screen
+ *  (`startupScreen`, review 2 N1), or a phase not in `TYPEABLE_PHASES`. An ended lane is never held:
+ *  there is nothing to type into. */
+export function holdsTyping(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'>): boolean {
   if (session.status === 'ended') return false
-  return !!session.dialogOpen || !TYPEABLE_PHASES.has(session.phase)
+  return !!session.dialogOpen || !!session.startupScreen || !TYPEABLE_PHASES.has(session.phase)
 }
 
 /** Why a lane holds Operator's writes, as a phrase after its name ("Code is waiting for the user to
  *  approve a permission prompt"). For the dispatcher's note and the pane's held notice (review M3). */
-export function heldWhy(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'> | undefined): string {
+export function heldWhy(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'> | undefined): string {
   if (!session) return 'has not reported its state yet'
+  if (session.startupScreen && session.status !== 'ended') return 'is waiting at a startup screen'
   if (session.phase === 'approval') return 'is waiting for the user to approve a permission prompt'
   if (session.phase === 'asking') return 'is waiting on a question only the user can answer'
   if (session.dialogOpen) return 'has a dialog open'
