@@ -97,7 +97,7 @@ import { laneIsLive, restoreOnce, restoreCwdPlan, type RestoreOutcome } from '..
 import { describeOrigin, isPageMode, originKey, originLabel, pushOrigin, type LaneRef, type NavOrigin } from '../lib/nav-origin'
 import { PageBackProvider } from '../components/settings/PageShell'
 import { splitStale, describeSkipped } from '../lib/task-staleness'
-import { planTaskSend } from '../lib/task-send'
+import { planTaskSend, laneSendKind, laneStateOfTab } from '../lib/task-send'
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
@@ -3733,10 +3733,17 @@ export function DashboardView() {
     }
   }, [handleLaunchRole])
 
+  /** Queued tasks whose suspended lane is being resumed with them: still queued until it is back, so
+   *  a second send would join the same wake and deliver them twice. Ignored until it settles. */
+  const wakingTasksRef = useRef(new Set<string>())
+
   // "Start all": dispatch every ASSIGNED, still-QUEUED task, grouped per lane — live lanes get
-  // the combined message (→ running), idle lanes launch and pick up their queue.
+  // the combined message (→ running), suspended lanes resume with it as their opening prompt, idle
+  // lanes launch and pick up their queue. The lane's state is read as Team's `send` reads it
+  // (lib/task-send `laneSendKind`): a suspended lane keeps its tab, and pasting into it typed into a
+  // CLI that is not running.
   const startProjectTasks = useCallback((project: Project, opts?: { force?: boolean }) => {
-    const queued = (project.tasks ?? []).filter((t) => t.roleId && (t.status ?? 'queued') === 'queued')
+    const queued = (project.tasks ?? []).filter((t) => t.roleId && (t.status ?? 'queued') === 'queued' && !wakingTasksRef.current.has(t.id))
     // Same gate as the per-task send, applied before anything is grouped or marked. NO SILENT
     // CAPS: whatever is held back is named, with a way to send it anyway — a skip the user
     // cannot see is how a "Start all" quietly becomes "start some".
@@ -3772,18 +3779,29 @@ export function DashboardView() {
           continue
         }
       }
-      const liveTab = terminalsRef.current.find((t) => t.projectId === project.id && t.roleId === roleId)
-      if (liveTab) {
-        const text = tasks.map((t, i) => `${i + 1}. ${t.text}`).join('\n')
-        dispatchToRole(project, role, `Please work through these tasks:\n${text}`)
-        markTasksRunning(project.id, tasks.map((t) => t.id), liveTab.id, laneOf(liveTab))
+      const tab = terminalsRef.current.find((t) => t.projectId === project.id && t.roleId === roleId)
+      const kind = laneSendKind(laneStateOfTab(tab))
+      const message = `Please work through these tasks:\n${tasks.map((t, i) => `${i + 1}. ${t.text}`).join('\n')}`
+      const ids = tasks.map((t) => t.id)
+      if (kind === 'deliver' && tab) {
+        dispatchToRole(project, role, message)
+        markTasksRunning(project.id, ids, tab.id, laneOf(tab))
+      } else if (kind === 'wake') {
+        // Resumed with the tasks as its opening prompt, and marked running only once it is back, as
+        // Team's `send` does: a wake that fails leaves them queued instead of running on nothing.
+        const lane = role
+        for (const id of ids) wakingTasksRef.current.add(id)
+        deliveryStateRef.current = resetChainFor(deliveryStateRef.current, laneKey(project.id, lane.id))
+        void handleLaunchRole(project, lane, message, false, { focus: false }).then((back) => {
+          if (back) markTasksRunning(project.id, ids, back.id, laneOf(back))
+          else pushToast({ text: `${lane.name} did not resume`, kind: 'error', detail: `${ids.length === 1 ? 'Its task is' : `Its ${ids.length} tasks are`} still queued.` })
+        }).finally(() => { for (const id of ids) wakingTasksRef.current.delete(id) })
       } else {
         void handleLaunchRole(project, role, undefined, false, { focus: false }) // picks up its queue
       }
     }
   }, [dispatchToRole, handleLaunchRole, markTasksRunning, updateProject, assignProjectTask, pushToast])
 
-  const wakingTasksRef = useRef(new Set<string>())
   // Send ONE queued task, the `send` in a lane's queued list on Team: to a live lane's pty, or
   // (if the lane isn't up) launch it, which picks up the whole queue for that lane, this task
   // included. The order of the checks lives in lib/task-send; this only carries them out.
@@ -3791,10 +3809,7 @@ export function DashboardView() {
     const project = projectsRef.current.find((p) => p.id === projectId)
     if (!project || wakingTasksRef.current.has(taskId)) return
     const tabFor = (roleId: string) => terminalsRef.current.find((t) => t.projectId === projectId && t.roleId === roleId)
-    const plan = planTaskSend(project, taskId, (roleId) => {
-      const tab = tabFor(roleId)
-      return !tab ? 'idle' : tab.idleSuspendedAt ? 'asleep' : 'live'
-    }, Date.now(), opts)
+    const plan = planTaskSend(project, taskId, (roleId) => laneStateOfTab(tabFor(roleId)), Date.now(), opts)
     const task = project.tasks?.find((t) => t.id === taskId)
     if (plan.kind === 'none' || !task) return
     if (plan.kind === 'held') {

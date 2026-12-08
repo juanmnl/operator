@@ -27,6 +27,20 @@ export type TaskSend =
 /** What a lane is right now, as the caller's terminal list says. */
 export type LaneState = 'live' | 'asleep' | 'idle'
 
+/** A lane's state from its tab: none is idle, one suspended while idle (lib/idle-suspend) is asleep,
+ *  any other is live. The one reading for every path that sends queued tasks. */
+export function laneStateOfTab(tab: { idleSuspendedAt?: string } | undefined): LaneState {
+  return !tab ? 'idle' : tab.idleSuspendedAt ? 'asleep' : 'live'
+}
+
+/** What sending queued work to a lane in `state` does: paste it into a live lane, resume a suspended
+ *  one with it as the opening prompt, or launch an idle one, which picks up its queue. Shared by
+ *  Team's `send` (`planTaskSend`) and ⌘K's "Start N queued tasks" (DashboardView
+ *  `startProjectTasks`), which used to paste into a suspended lane's stopped CLI. */
+export function laneSendKind(state: LaneState): 'deliver' | 'wake' | 'launch' {
+  return state === 'live' ? 'deliver' : state === 'asleep' ? 'wake' : 'launch'
+}
+
 export function planTaskSend(
   project: Pick<Project, 'roster' | 'tasks'>,
   taskId: string,
@@ -41,6 +55,5 @@ export function planTaskSend(
   const role = project.roster?.find((r) => r.id === task.roleId)
   if (!role) return { kind: 'none' }
   if (!opts?.force && isStaleTask(task, now)) return { kind: 'held', days: taskAgeDays(task, now) }
-  const state = laneState(role.id)
-  return { kind: state === 'live' ? 'deliver' : state === 'asleep' ? 'wake' : 'launch', role }
+  return { kind: laneSendKind(laneState(role.id)), role }
 }
