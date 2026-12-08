@@ -119,6 +119,10 @@ export interface SubmitWriterDeps {
   write(id: string, data: string): void
   gateLane(id: string): GateLane | null
   noteGateRead(id: string, bus: BusSession | undefined): void
+  /** Settle the ledger entry `key` (lane-holds.ts) once its bytes are written (review 2 N4). The
+   *  renderer settles it too, after the invoke resolves; a renderer that dies between the two would
+   *  otherwise leave it owed, and the next renderer would type it a second time. */
+  settle?(key: string): void
   /** Injected for tests; the real one reads `~/.claude/sessions`. */
   read?: (lane: GateLane) => { bus?: BusSession; error?: true }
   log?: (line: string) => void
@@ -127,15 +131,16 @@ export interface SubmitWriterDeps {
 
 /** Operator's write path into a lane: `written` once the bytes went to the pty, `held` when the gate
  *  refused them (nothing was written; the renderer keeps the message and asks again), `gone` when the
- *  pty has ended (nothing to write into; the renderer's verdict reports the message).
+ *  pty has ended (nothing to write into; the renderer's verdict reports the message). `ledgerKey`
+ *  names the submission's ledger entry, settled here right after the write.
  *
  *  A refusal is logged once per lane and reason, then again only after a write went through, so a
  *  message held for an hour on a prompt is one line, not one every quarter second. */
-export function createSubmitWriter(d: SubmitWriterDeps): (id: string, data: string) => SubmitWriteResult {
+export function createSubmitWriter(d: SubmitWriterDeps): (id: string, data: string, ledgerKey?: string) => SubmitWriteResult {
   const read = d.read ?? ((lane: GateLane) => readLaneDescriptorSync(lane))
   const log = d.log ?? ((line: string) => console.warn(line))
   const logged = new Map<string, GateRefusal>()
-  return (id, data) => {
+  return (id, data, ledgerKey) => {
     if (!d.isAlive(id)) return 'gone'
     const lane = d.gateLane(id)
     const r = lane ? read(lane) : {}
@@ -152,6 +157,9 @@ export function createSubmitWriter(d: SubmitWriterDeps): (id: string, data: stri
     }
     logged.delete(id)
     d.write(id, data)
+    if (ledgerKey) {
+      try { d.settle?.(ledgerKey) } catch (e) { log(`[write-gate] could not settle ${ledgerKey}: ${String(e)}`) }
+    }
     return 'written'
   }
 }

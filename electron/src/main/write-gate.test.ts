@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readLaneDescriptorSync, gateVerdict, createSubmitWriter, type GateLane } from './write-gate'
 import { Transcript } from './transcript'
+import { LaneHolds } from './lane-holds'
 import type { BusSession } from './session-bus'
 
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-gate-'))
@@ -96,15 +97,18 @@ describe('createSubmitWriter', () => {
     const writes: string[] = []
     const logs: string[] = []
     const noted: Array<BusSession | undefined> = []
+    const settled: string[] = []
+    const order: string[] = []
     const w = createSubmitWriter({
       isAlive: () => live,
-      write: (_id, data) => { writes.push(data) },
+      write: (_id, data) => { writes.push(data); order.push(`write ${data}`) },
       gateLane: () => gl,
       noteGateRead: (_id, b) => { noted.push(b) },
+      settle: (key) => { settled.push(key); order.push(`settle ${key}`) },
       read: () => state,
       log: (l) => logs.push(l),
     })
-    return { w, writes, logs, noted, state }
+    return { w, writes, logs, noted, state, settled, order }
   }
   const bus = (status: string, waitingFor?: string): BusSession => ({ pid: 7, sessionId: SID, socketPath: '/s', status, waitingFor })
 
@@ -126,6 +130,43 @@ describe('createSubmitWriter', () => {
     const { w, writes } = writer({ bus: bus('waiting', 'permission prompt') }, lane(), false)
     expect(w('t1', 'x')).toBe('gone')
     expect(writes).toEqual([])
+  })
+
+  it('settles the ledger entry the write carries, right after writing it (review 2 N4)', () => {
+    const { w, settled, order } = writer({ bus: bus('idle') })
+    expect(w('t1', 'hello\r', 'abc-t1-1')).toBe('written')
+    expect(settled).toEqual(['abc-t1-1'])
+    expect(order).toEqual(['write hello\r', 'settle abc-t1-1'])
+    // A write with no entry (images, a draft, a clear) settles nothing.
+    w('t1', 'x')
+    expect(settled).toEqual(['abc-t1-1'])
+  })
+
+  it('settles nothing when it writes nothing: held or gone', () => {
+    const held = writer({ bus: bus('waiting', 'permission prompt') })
+    expect(held.w('t1', 'hello\r', 'k1')).toBe('held')
+    expect(held.settled).toEqual([])
+    const gone = writer({ bus: bus('idle') }, lane(), false)
+    expect(gone.w('t1', 'hello\r', 'k2')).toBe('gone')
+    expect(gone.settled).toEqual([])
+  })
+
+  it('a renderer that dies after the write leaves nothing owed for the next one to type again', () => {
+    const holds = new LaneHolds()
+    holds.apply({ kind: 'owe', entry: { key: 'k1', terminalId: 't1', text: 'the task', at: 1 } })
+    holds.apply({ kind: 'owe', entry: { key: 'k2', terminalId: 't1', text: 'not typed yet', at: 2 } })
+    const w = createSubmitWriter({
+      isAlive: () => true,
+      write: () => {},
+      gateLane: () => lane(),
+      noteGateRead: () => {},
+      settle: (key) => holds.apply({ kind: 'settle', key }),
+      read: () => ({ bus: bus('idle') }),
+      log: () => {},
+    })
+    w('t1', 'the task\r', 'k1')
+    // No renderer settle arrives. The next renderer takes only what was never written.
+    expect(holds.take().owed.map((o) => o.key)).toEqual(['k2'])
   })
 
   it('logs a refusal once per lane and reason, again after a write went through', () => {
@@ -162,7 +203,8 @@ describe('the IPC seam', () => {
     expect(SPEC.terminalWrite).toMatchObject({ delivery: 'send', impl: 'native' })
     const { readFileSync } = await import('node:fs')
     const ipc = readFileSync(join(__dirname, 'ipc.ts'), 'utf8')
-    expect(ipc).toMatch(/terminalSubmitWrite: async \(id, data\) => submitWrite\(/)
+    expect(ipc).toMatch(/terminalSubmitWrite: async \(id, data, ledgerKey\) => submitWrite\(String\(id\), String\(data\), typeof ledgerKey === 'string' \? ledgerKey : undefined\)/)
+    expect(ipc).toMatch(/createSubmitWriter\(\{[\s\S]{0,600}settle: \(key\) => laneHolds\.apply\(\{ kind: 'settle', key \}\)/)
     expect(ipc).toMatch(/terminalWrite: \(id, data\) => d\.terminals\.write\(id, data\)/)
   })
 })

@@ -124,10 +124,12 @@ export function registerIpc(d: Deps): void {
     write: (id, data) => d.terminals.write(id, data),
     gateLane: (id) => d.transcript.gateLane(id),
     noteGateRead: (id, bus) => d.transcript.noteGateRead(id, bus),
+    // The submission is typed: it is no longer owed, whether or not the renderer lives to say so.
+    settle: (key) => laneHolds.apply({ kind: 'settle', key }),
   })
   const invoke: InvokeHandlers = {
     laneHoldsTake: async () => laneHolds.take(),
-    terminalSubmitWrite: async (id, data) => submitWrite(String(id), String(data)),
+    terminalSubmitWrite: async (id, data, ledgerKey) => submitWrite(String(id), String(data), typeof ledgerKey === 'string' ? ledgerKey : undefined),
     // --- terminals ---------------------------------------------------------------------
     // The folder picker, the session uuid and `buildArgs` all run HERE. The renderer-only
     // inputs — the tui pref (localStorage) and the terminal's resolved theme colours (CSS

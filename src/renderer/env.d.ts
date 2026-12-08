@@ -61,8 +61,10 @@ declare global {
       terminalWrite: (id: string, data: string) => void
       /** OPERATOR'S OWN WRITES (lib/submit-queue): main reads the lane's session descriptor right
        *  before writing and refuses while it shows a prompt, question or dialog, or cannot be read
-       *  (electron/src/main/write-gate.ts). `held` means nothing was written. */
-      terminalSubmitWrite: (id: string, data: string) => Promise<SubmitWriteResult>
+       *  (electron/src/main/write-gate.ts). `held` means nothing was written. `ledgerKey`, when the
+       *  write is a submission the ledger holds (lib/submit-queue `SubmissionLedger`): main settles
+       *  that entry itself once the bytes are written (review 2 N4). */
+      terminalSubmitWrite: (id: string, data: string, ledgerKey?: string) => Promise<SubmitWriteResult>
       terminalResize: (id: string, cols: number, rows: number) => void
       terminalKill: (id: string) => Promise<void>
       /** Reports lanes handed to Operator via `operator__report` — newest first. */

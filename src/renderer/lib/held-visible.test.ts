@@ -255,3 +255,25 @@ describe('review 2 N2: the held restart', () => {
     expect(view).toMatch(/text: `Moved to the \$\{how\} \$\{name\} without \$\{dropped\}`/)
   })
 })
+
+describe('review 2 N4: the write carries the ledger key', () => {
+  it('a submission\'s write names its ledger entry, and only a submission\'s', async () => {
+    const owed: string[] = []
+    const carried: Array<string | undefined> = []
+    const q = createSubmitQueue({
+      write: (_id, _data, key) => { carried.push(key); return 'written' as const },
+      ledger: { owe: (_id, key) => owed.push(key), settle: () => {}, held: () => {} },
+      ...clock(),
+    })
+    await q.attachImages('t1', ['/a.png'])
+    await q.submit('t1', 'the task')
+    await q.draft('t1', 'keys')
+    expect(owed).toHaveLength(1)
+    expect(carried).toEqual([undefined, owed[0], undefined])
+  })
+
+  it('the app\'s queue hands it to main', () => {
+    const queueSrc = (import.meta.glob('./submit-queue.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['./submit-queue.ts']
+    expect(queueSrc).toMatch(/write: \(id, data, ledgerKey\) => window\.operator\.terminalSubmitWrite\(id, data, ledgerKey\)/)
+  })
+})

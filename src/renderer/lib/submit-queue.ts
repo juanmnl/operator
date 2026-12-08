@@ -210,8 +210,9 @@ export interface SubmitQueueDeps {
    *  (`terminalSubmitWrite`, electron/src/main/write-gate.ts), which answers `held` when the lane
    *  shows a prompt, question or dialog: nothing was written, and the queue keeps the write and asks
    *  again. Anything else, including no answer (a test's fake pty), counts as written: typed
-   *  `unknown` so a fake can return whatever its push returns. */
-  write: (id: string, data: string) => SubmitWriteResult | Promise<SubmitWriteResult> | unknown
+   *  `unknown` so a fake can return whatever its push returns. `ledgerKey` is the submission's ledger
+   *  key (`SubmissionLedger`), for main to settle at the write (review 2 N4). */
+  write: (id: string, data: string, ledgerKey?: string) => SubmitWriteResult | Promise<SubmitWriteResult> | unknown
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   /** The loop's last step: this submission was never seen to become a turn, even after the
@@ -249,7 +250,9 @@ export interface SubmitQueueDeps {
 /** The submissions a lane is still owed, as the queue tells them to whoever keeps them outside the
  *  renderer. `key` is unique per submission across reloads.
  *
- *  `owe` at the enqueue, `settle` once it is written, handed to a divert, dropped by a failed
+ *  `owe` at the enqueue, `settle` once it is written (main also settles it at the write itself, from
+ *  the key the write carries, review 2 N4: a renderer that dies before its settle arrives does not
+ *  leave it owed, to be typed twice), handed to a divert, dropped by a failed
  *  write or refused by its `onlyIf`. `held` when the lane's draft starts holding it (`on`) and
  *  again at its settle (`off`), so a dispatch record can read `held` while it waits. */
 export interface SubmissionLedger {
@@ -509,8 +512,8 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   const mainHeld = new Set<string>()
   /** One write through main's gate. False when main refused it (`held`): nothing reached the pty.
    *  `gone` when the pty had ended: nothing was written, and there is nothing to wait for. */
-  const put = async (id: string, data: string): Promise<false | 'written' | 'gone'> => {
-    const r = await deps.write(id, data)
+  const put = async (id: string, data: string, key?: string): Promise<false | 'written' | 'gone'> => {
+    const r = await deps.write(id, data, key)
     if (r === 'held') return false
     if (mainHeld.delete(id)) dialogHoldChanged(id, false)
     return r === 'gone' ? 'gone' : 'written'
@@ -726,7 +729,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
             intoDraft = hasDraft(id)
             // ONE WRITE for the images and the text, so main's gate passes or holds them together.
             const images = opts?.images?.length ? `\x1b[200~${stripControlChars(opts.images.join(' '))}\x1b[201~` : ''
-            const put1 = await put(id, images + submitSequence(text))
+            const put1 = await put(id, images + submitSequence(text), entry.key)
             if (put1) { wentNowhere = put1 === 'gone'; break }
             await heldInMain(id)
           }
@@ -940,7 +943,7 @@ export function onSubmissionLedger(l: SubmissionLedger) {
  *  queue in the bridge (byte ordering); this adds the SUBMISSION spacing on top. */
 export const submitQueue = createSubmitQueue({
   // Through main's gate, never `terminalWrite`: that one is the person's keys and is not checked.
-  write: (id, data) => window.operator.terminalSubmitWrite(id, data),
+  write: (id, data, ledgerKey) => window.operator.terminalSubmitWrite(id, data, ledgerKey),
   onUndelivered: (id, text) => undeliveredHandler?.(id, text),
   onSubmit: (id, text) => submitHandler?.(id, text),
   hasUnsentInput,
