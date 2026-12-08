@@ -39,6 +39,9 @@ export interface BusSession {
   /** Epoch ms the session started, from the descriptor. The tie-break when two descriptors claim
    *  the same session — see `preferSession`. */
   startedAt?: number
+  /** `interactive` for a CLI in a terminal, `bg` for a background session (`/fork`, `/background`).
+   *  Absent in a descriptor that does not carry it. */
+  kind?: string
 }
 
 const sessionsDir = () => join(homedir(), '.claude', 'sessions')
@@ -68,6 +71,7 @@ export function parseBusSession(raw: string): BusSession | null {
     startedAt: typeof d.startedAt === 'number' ? d.startedAt : undefined,
     name: typeof d.name === 'string' ? d.name : undefined,
     cwd: typeof d.cwd === 'string' ? d.cwd : undefined,
+    kind: typeof d.kind === 'string' ? d.kind : undefined,
   }
 }
 
@@ -114,9 +118,16 @@ const duplicatesLogged = new Set<string>()
  *  itself. An unreadable directory reads as "no sessions", because a router that refuses to answer
  *  is worse than one that says it can reach nobody. */
 export async function readBusSessions(dir: string = sessionsDir()): Promise<Map<string, BusSession>> {
-  const out = new Map<string, BusSession>()
+  return bySession(await readBusDescriptors(dir))
+}
+
+/** Every live descriptor in the folder, one per file, before any two for one session are reduced to
+ *  one: a lane is found by its process (`laneDescriptor`), and the descriptor of its pid may be the
+ *  one `bySession` drops. */
+export async function readBusDescriptors(dir: string = sessionsDir()): Promise<BusSession[]> {
   let files: string[]
-  try { files = await readdir(dir) } catch { return out }
+  try { files = await readdir(dir) } catch { return [] }
+  const out: BusSession[] = []
   await Promise.all(files.map(async (f) => {
     if (!f.endsWith('.json')) return
     try {
@@ -129,24 +140,90 @@ export async function readBusSessions(dir: string = sessionsDir()): Promise<Map<
       // (Measured on a healthy machine: 20 of 20 descriptors live, so this is the crash path
       // rather than routine hygiene.)
       if (!pidAlive(s.pid) || !existsSync(s.socketPath)) return
-      const prior = out.get(s.sessionId)
-      if (prior) {
-        const winner = preferSession(prior, s)
-        // Logged rather than silent: two descriptors for one session means a process died in a
-        // way that left its file, and that is worth being able to see afterwards. Once per pair:
-        // the tailer reads this every second (review L4).
-        const pair = `${s.sessionId}:${Math.min(prior.pid, s.pid)}:${Math.max(prior.pid, s.pid)}`
-        if (!duplicatesLogged.has(pair)) {
-          duplicatesLogged.add(pair)
-          console.warn(`[bus] two descriptors for session ${s.sessionId} (pid ${prior.pid} and ${s.pid}); using ${winner.pid}`)
-        }
-        out.set(s.sessionId, winner)
-        return
-      }
-      out.set(s.sessionId, s)
+      out.push(s)
     } catch { /* the file went away between readdir and read — ordinary here */ }
   }))
   return out
+}
+
+/** One descriptor per session id: of two for the same session, the one `preferSession` picks. */
+export function bySession(descriptors: Iterable<BusSession>): Map<string, BusSession> {
+  const out = new Map<string, BusSession>()
+  for (const s of descriptors) {
+    const prior = out.get(s.sessionId)
+    if (prior) {
+      const winner = preferSession(prior, s)
+      // Logged rather than silent: two descriptors for one session means a process died in a
+      // way that left its file, and that is worth being able to see afterwards. Once per pair:
+      // the tailer reads this every second (review L4).
+      const pair = `${s.sessionId}:${Math.min(prior.pid, s.pid)}:${Math.max(prior.pid, s.pid)}`
+      if (!duplicatesLogged.has(pair)) {
+        duplicatesLogged.add(pair)
+        console.warn(`[bus] two descriptors for session ${s.sessionId} (pid ${prior.pid} and ${s.pid}); using ${winner.pid}`)
+      }
+      out.set(s.sessionId, winner)
+      continue
+    }
+    out.set(s.sessionId, s)
+  }
+  return out
+}
+
+/** How much earlier than the lane's spawn its own process may say it started: both clocks are this
+ *  machine's, so this only absorbs rounding. */
+export const PID_START_SLACK_MS = 2_000
+
+/** What identifies a lane's CLI among the descriptors (review F1, 2026-12-08). */
+export interface LaneIdentity {
+  /** The session ids it is followed by, preferred first (Transcript `gateLane`). */
+  sessionIds: string[]
+  /** When its pty was spawned. */
+  spawnedAtMs: number
+  /** The pid of its pty, once the pty has started. */
+  ptyPid?: number
+  /** The descriptor matched by id when its pid was not the pty's: from then on only that process,
+   *  with that start time, is this lane. */
+  pinned?: { pid: number; startedAt?: number }
+}
+
+/** THE LANE IS ITS PROCESS, NOT ITS SESSION ID (review F1; dev/results/in-lane-clear-probe-2026-12-08.md).
+ *
+ *  `/clear`, `/resume`, `/branch` and plan approval with "clear context" give the same CLI a new
+ *  session id and write no `continued-in`. Matching by id lost the lane for good. On every live lane
+ *  probed the CLI is the pty's own process (the login shell execs `claude`), so:
+ *
+ *  1. `<pty pid>.json` is the lane's, whatever session id it carries, if its kind is `interactive`
+ *     (or absent) and it started no earlier than the spawn.
+ *  2. Otherwise today's match by id, and when the pty's pid is known and differs, `pin` names that
+ *     process and start time; a pinned lane accepts only that pid with that `startedAt`.
+ *  3. Never another pid by any other link (`/fork` and `/background` run as separate processes,
+ *     `forkedFrom`, `session_id`, a shared `--name` or cwd), and never `kind: "bg"`. */
+export function laneDescriptor(all: Iterable<BusSession>, lane: LaneIdentity): { bus?: BusSession; pin?: { pid: number; startedAt?: number } } {
+  const list = [...all]
+  const interactive = (s: BusSession) => s.kind === undefined || s.kind === 'interactive'
+  if (lane.pinned) {
+    const p = lane.pinned
+    const s = list.find((x) => x.pid === p.pid && x.startedAt === p.startedAt && interactive(x))
+    return s ? { bus: s } : {}
+  }
+  if (lane.ptyPid) {
+    const s = list.find((x) => x.pid === lane.ptyPid)
+    if (s && interactive(s) && !(s.startedAt !== undefined && s.startedAt < lane.spawnedAtMs - PID_START_SLACK_MS)) return { bus: s }
+  }
+  const ids = lane.sessionIds.filter(Boolean)
+  let best: BusSession | undefined
+  for (const s of list) {
+    if (!ids.includes(s.sessionId) || !interactive(s)) continue
+    // A process that started well before this pty is an earlier process on the same session.
+    if (s.startedAt !== undefined && s.startedAt < lane.spawnedAtMs - DESCRIPTOR_START_SLACK_MS) continue
+    if (!best) { best = s; continue }
+    // The id the tailer follows wins over the launch id; within one id, the newest process.
+    const rank = (x: BusSession) => ids.indexOf(x.sessionId)
+    if (rank(s) !== rank(best)) best = rank(s) < rank(best) ? s : best
+    else best = preferSession(best, s)
+  }
+  if (!best) return {}
+  return lane.ptyPid && best.pid !== lane.ptyPid ? { bus: best, pin: { pid: best.pid, startedAt: best.startedAt } } : { bus: best }
 }
 
 /** The address a lane's peer should be sent to, or null when that lane is not on the bus.

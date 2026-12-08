@@ -15,7 +15,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { SubmitWriteResult } from '../../../src/shared/types'
-import { parseBusSession, pidAlive, preferSession, DESCRIPTOR_START_SLACK_MS, type BusSession } from './session-bus'
+import { parseBusSession, pidAlive, laneDescriptor, type BusSession } from './session-bus'
 
 /** What main knows about a lane when one of Operator's writes arrives (Transcript `gateLane`). */
 export interface GateLane {
@@ -27,6 +27,11 @@ export interface GateLane {
   spawnedAtMs: number
   /** The pid of the descriptor matched last, so the common case reads one file. */
   pidHint?: number
+  /** The pid of the lane's pty, once it has started: its `<pid>.json` is the lane's whatever session
+   *  id it carries (session-bus `laneDescriptor`, review F1). */
+  ptyPid?: number
+  /** The process a match by id found when it was not the pty's; only it is the lane from then on. */
+  pinned?: { pid: number; startedAt?: number }
   /** A descriptor has matched this lane before. A lane that had one and has none now cannot be
    *  read, so it is held; a lane that never had one (an older CLI, a missing sessions folder) is
    *  not, and the tailer logs it (session-bus M2). */
@@ -90,44 +95,47 @@ export function descriptorExpected(claudeVersion: string | null | undefined, ses
   return versionBelow(claudeVersion, DESCRIPTOR_MIN_CLI) !== true
 }
 
-/** The lane's descriptor, read now and synchronously: the hinted pid's file first, then the whole
- *  folder. `error` when the folder could not be read for a reason other than its absence. */
+/** The lane's descriptor, read now and synchronously, by the rule the tailer uses
+ *  (session-bus `laneDescriptor`): its pinned process's file, else the pty's own `<pid>.json`, else
+ *  the hinted pid's file when it carries the followed id, else the whole folder. `pin` when the
+ *  match by id found a process other than the pty's. `error` when the folder could not be read for a
+ *  reason other than its absence. */
 export function readLaneDescriptorSync(
-  lane: Pick<GateLane, 'sessionIds' | 'pidHint' | 'spawnedAtMs' | 'sessionsDir'>,
+  lane: Pick<GateLane, 'sessionIds' | 'pidHint' | 'spawnedAtMs' | 'sessionsDir' | 'ptyPid' | 'pinned'>,
   dir: string = lane.sessionsDir ?? sessionsDir(),
   alive: (pid: number) => boolean = pidAlive,
-): { bus?: BusSession; error?: true } {
-  const ids = lane.sessionIds.filter(Boolean)
-  // A descriptor from a process that started well before this lane's pty is an earlier process on
-  // the same session id (session-bus `waitingState`).
-  const ours = (s: BusSession | null): s is BusSession => !!s
-    && ids.includes(s.sessionId)
-    && alive(s.pid)
-    && !(s.startedAt !== undefined && s.startedAt < lane.spawnedAtMs - DESCRIPTOR_START_SLACK_MS)
+): { bus?: BusSession; pin?: { pid: number; startedAt?: number }; error?: true } {
   const read = (f: string): BusSession | null => {
-    try { return parseBusSession(readFileSync(join(dir, f), 'utf8')) } catch { return null }
+    try {
+      const s = parseBusSession(readFileSync(join(dir, f), 'utf8'))
+      return s && alive(s.pid) ? s : null
+    } catch { return null }
   }
-  if (lane.pidHint) {
-    const s = read(`${lane.pidHint}.json`)
-    // The first id is the one the tailer follows now; a hit on it is final.
-    if (ours(s) && s.sessionId === ids[0]) return { bus: s }
+  const one = (pid: number | undefined) => {
+    const s = pid ? read(`${pid}.json`) : null
+    return s ? [s] : []
+  }
+  if (lane.pinned) return laneDescriptor(one(lane.pinned.pid), lane)
+  if (lane.ptyPid) {
+    const own = laneDescriptor(one(lane.ptyPid), { ...lane, sessionIds: [] })
+    if (own.bus) return own
+  }
+  // The first id is the one the tailer follows now; a hit on it is final.
+  if (lane.pidHint && lane.pidHint !== lane.ptyPid) {
+    const hinted = laneDescriptor(one(lane.pidHint), { ...lane, sessionIds: lane.sessionIds.slice(0, 1) })
+    if (hinted.bus) return hinted
   }
   let files: string[]
   try { files = readdirSync(dir) } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'ENOENT' ? {} : { error: true }
   }
-  let best: BusSession | undefined
+  const all: BusSession[] = []
   for (const f of files) {
     if (!f.endsWith('.json')) continue
     const s = read(f)
-    if (!ours(s)) continue
-    if (!best) { best = s; continue }
-    // The id the tailer follows wins over the launch id; within one id, the newest process.
-    const rank = (x: BusSession) => ids.indexOf(x.sessionId)
-    if (rank(s) !== rank(best)) best = rank(s) < rank(best) ? s : best
-    else best = preferSession(best, s)
+    if (s) all.push(s)
   }
-  return best ? { bus: best } : {}
+  return laneDescriptor(all, lane)
 }
 
 /** May one of Operator's writes go into this lane now? `lane` is null for a terminal the tailer does
@@ -162,13 +170,14 @@ export interface SubmitWriterDeps {
   isAlive(id: string): boolean
   write(id: string, data: string): void
   gateLane(id: string): GateLane | null
-  noteGateRead(id: string, bus: BusSession | undefined): void
+  /** `pin`: the match by id found a process other than the pty's (`readLaneDescriptorSync`). */
+  noteGateRead(id: string, bus: BusSession | undefined, pin?: { pid: number; startedAt?: number }): void
   /** Settle the ledger entry `key` (lane-holds.ts) once its bytes are written (review 2 N4). The
    *  renderer settles it too, after the invoke resolves; a renderer that dies between the two would
    *  otherwise leave it owed, and the next renderer would type it a second time. */
   settle?(key: string): void
   /** Injected for tests; the real one reads `~/.claude/sessions`. */
-  read?: (lane: GateLane) => { bus?: BusSession; error?: true }
+  read?: (lane: GateLane) => { bus?: BusSession; pin?: { pid: number; startedAt?: number }; error?: true }
   log?: (line: string) => void
   now?: () => number
 }
@@ -187,10 +196,10 @@ export function createSubmitWriter(d: SubmitWriterDeps): (id: string, data: stri
   return (id, data, ledgerKey) => {
     if (!d.isAlive(id)) return 'gone'
     const lane = d.gateLane(id)
-    const r = lane ? read(lane) : {}
+    const r: { bus?: BusSession; pin?: { pid: number; startedAt?: number }; error?: true } = lane ? read(lane) : {}
     const nowMs = (d.now ?? Date.now)()
     // Noted before the verdict: a `waiting` read now starts the settle period for the next write.
-    if (r.bus) d.noteGateRead(id, r.bus)
+    if (r.bus) d.noteGateRead(id, r.bus, r.pin)
     const v = gateVerdict(lane, r, nowMs)
     if (!v.ok) {
       if (logged.get(id) !== v.reason) {

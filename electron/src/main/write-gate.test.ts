@@ -61,6 +61,58 @@ describe('readLaneDescriptorSync', () => {
   })
 })
 
+// IDENTITY BY PROCESS (review F1; dev/results/in-lane-clear-probe-2026-12-08.md). `/clear`, `/resume`,
+// `/branch` and plan "clear context" give the same pid a new session id; `/fork` and `/background`
+// start another process that may share the name, the cwd and a `forkedFrom` link.
+describe('readLaneDescriptorSync: the lane is its process', () => {
+  const PTY = 21
+  const OTHER = '6f0c1d2a-0000-4000-8000-000000000002'
+
+  it('takes the pty\'s own descriptor whatever session id it carries (after /clear)', () => {
+    put(PTY, { sessionId: OTHER, kind: 'interactive', status: 'waiting', waitingFor: 'permission prompt' })
+    const r = read(lane({ ptyPid: PTY }))
+    expect(r.bus?.sessionId).toBe(OTHER)
+    expect(r.pin).toBeUndefined()
+  })
+
+  it('not when it is a background session, or started before the pty', () => {
+    put(PTY, { sessionId: OTHER, kind: 'bg' })
+    expect(read(lane({ ptyPid: PTY })).bus).toBeUndefined()
+    put(PTY, { sessionId: OTHER, startedAt: SPAWNED - 5000 })
+    expect(read(lane({ ptyPid: PTY })).bus).toBeUndefined()
+  })
+
+  it('never another process linked by forkedFrom, name, cwd or session_id', () => {
+    put(31, { sessionId: OTHER, kind: 'interactive', forkedFrom: SID, name: 'operator-a20b--code', cwd: '/w', session_id: SID })
+    expect(read(lane({ ptyPid: PTY })).bus).toBeUndefined()
+    expect(read(lane()).bus).toBeUndefined()
+  })
+
+  it('never a background session on the lane\'s own id', () => {
+    put(32, { kind: 'bg' })
+    expect(read(lane({ ptyPid: PTY })).bus).toBeUndefined()
+  })
+
+  it('a match by id on another pid is pinned: that pid and start time only, from then on', () => {
+    put(33, { startedAt: SPAWNED + 3000 })
+    const first = read(lane({ ptyPid: PTY }))
+    expect(first.bus?.pid).toBe(33)
+    expect(first.pin).toEqual({ pid: 33, startedAt: SPAWNED + 3000 })
+    // The pinned process runs /clear: a new id, same pid and start time.
+    put(33, { sessionId: OTHER, startedAt: SPAWNED + 3000 })
+    expect(read(lane({ ptyPid: PTY, pinned: first.pin })).bus?.sessionId).toBe(OTHER)
+    // Another process on the lane's id is not it, nor a reused pid with another start time.
+    put(34, {})
+    put(33, { startedAt: SPAWNED + 9000 })
+    expect(read(lane({ ptyPid: PTY, pinned: first.pin })).bus).toBeUndefined()
+  })
+
+  it('no pin when the match by id is the pty\'s own process', () => {
+    put(PTY, {})
+    expect(read(lane({ ptyPid: PTY })).pin).toBeUndefined()
+  })
+})
+
 describe('gateVerdict', () => {
   const bus = (status: string, waitingFor?: string): BusSession => ({ pid: 1, sessionId: SID, socketPath: '/s', status, waitingFor })
 

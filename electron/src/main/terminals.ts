@@ -716,6 +716,11 @@ export class TerminalManager {
     return out
   }
 
+  /** The pid of a terminal's pty, once it has started and until it exits. */
+  ptyPid(id: string): number | undefined {
+    return this.terminals.get(id)?.pty?.pid || undefined
+  }
+
   /** Is this pty's child actually running? The frontend once hardcoded `true` for this, which
    *  made the list a register of ptys that EXIST rather than ptys that WORK. */
   isAlive(id: string): boolean {

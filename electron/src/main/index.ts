@@ -12,7 +12,7 @@ import { Transcript, type DispatchEvent, type ReplyEvent, type DeliveryEvent, ty
 import type { AgentSession, NarrationEntry } from '../../../src/shared/types'
 import { ChatStore, ArtifactStore } from './chat-store'
 import { QuitGuard, isBusy } from './quit'
-import { readBusSessions } from './session-bus'
+import { readBusDescriptors } from './session-bus'
 import { registerIpc, broadcast } from './ipc'
 import { startBench } from './bench'
 import { serve as serveMcp } from './mcp-serve'
@@ -370,6 +370,7 @@ function boot(): void {
     () => { void lastRun?.sync() },
   )
   transcript = new Transcript()
+  transcript.ptyPidOf = (id) => terminals?.ptyPid(id)
   chat = new ChatStore()
   artifacts = new ArtifactStore()
 
@@ -438,7 +439,7 @@ function boot(): void {
     submittedRecently: (id) => terminals!.submittedWithin(id, 5000),
     // Claude Code's own descriptors say when a lane shows a permission prompt or a dialog
     // (session-bus `waitingState`); the transcript cannot.
-    busSessions: readBusSessions,
+    busDescriptors: readBusDescriptors,
   })
 
   const quit = new QuitGuard(

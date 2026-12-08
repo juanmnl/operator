@@ -21,7 +21,7 @@ import { operatorDir } from './store'
 import { summarize, firstLine } from './tool-summary'
 import { parseDispatches, parseReplies, directiveId } from './directives'
 import { isApiRequestLine } from './usage'
-import { waitingState, KNOWN_WAITING_FOR, type BusSession } from './session-bus'
+import { waitingState, laneDescriptor, KNOWN_WAITING_FOR, type BusSession } from './session-bus'
 
 /** How long after a lane's pty is spawned its missing descriptor is worth a log line. */
 const DESCRIPTOR_GRACE_MS = 30_000
@@ -389,6 +389,9 @@ export class Track {
   approvalTool: string | undefined = undefined
   /** The pid of the descriptor that matched this lane last, so the write gate reads one file. */
   busPid: number | undefined = undefined
+  /** The process a match by id found when it was not the pty's own (session-bus `laneDescriptor`):
+   *  only that pid with that start time is this lane from then on. */
+  pinned: { pid: number; startedAt?: number } | undefined = undefined
   /** A descriptor has matched this lane at least once (main write-gate `GateLane.descriptorSeen`). */
   descriptorSeen = false
   /** No descriptor yet, `STARTUP_SCREEN_MS` after the spawn, on a CLI that writes one: Claude Code
@@ -1102,6 +1105,9 @@ export interface TickOptions {
    *  or failing, reads as no descriptors: today's phases. `dir` names another folder than the
    *  default, for a lane whose project sets `CLAUDE_CONFIG_DIR`. */
   busSessions?: (dir?: string) => Promise<Map<string, BusSession>>
+  /** Every live descriptor, one per file (session-bus `readBusDescriptors`); used in place of
+   *  `busSessions` when given, since a lane is found by its process (`laneDescriptor`). */
+  busDescriptors?: (dir?: string) => Promise<BusSession[]>
 }
 
 /** Registry + tailer. `terminalSpawn` registers; the loop reads.
@@ -1111,6 +1117,9 @@ export interface TickOptions {
 export class Transcript extends EventEmitter {
   private readonly tracks = new Map<string, Track>()
   private timer: NodeJS.Timeout | null = null
+  /** The pid of a terminal's pty once it has started (Terminals `ptyPid`). A lane's CLI is that
+   *  process on every live lane probed, so its descriptor is `<pid>.json` (session-bus `laneDescriptor`). */
+  ptyPidOf: (terminalId: string) => number | undefined = () => undefined
 
   register(terminalId: string, t: NewTrack): void {
     if (!this.tracks.has(terminalId)) this.tracks.set(terminalId, new Track(terminalId, t))
@@ -1159,17 +1168,20 @@ export class Transcript extends EventEmitter {
       sessionIds: t.continuedIn && t.continuedIn !== t.sessionId ? [t.continuedIn, t.sessionId] : [t.sessionId],
       spawnedAtMs: t.spawnedAtMs,
       pidHint: t.busPid,
+      ptyPid: this.ptyPidOf(terminalId),
       descriptorSeen: t.descriptorSeen,
       lastWaitingAt: t.lastWaitingAt,
+      pinned: t.pinned,
       descriptorExpected: descriptorExpected(t.track.claudeVersion, t.track.sessionsDir),
       sessionsDir: t.track.sessionsDir ?? undefined,
     }
   }
 
-  /** The write gate read this lane's descriptor: remember where it was. */
-  noteGateRead(terminalId: string, bus: BusSession | undefined): void {
+  /** The write gate read this lane's descriptor: remember where it was, and the process it pinned. */
+  noteGateRead(terminalId: string, bus: BusSession | undefined, pin?: { pid: number; startedAt?: number }): void {
     const t = this.tracks.get(terminalId)
     if (!t || !bus) return
+    if (pin && !t.pinned) t.pinned = pin
     t.busPid = bus.pid
     t.descriptorSeen = true
     if (bus.status === 'waiting') t.lastWaitingAt = Date.now()
@@ -1194,18 +1206,20 @@ export class Transcript extends EventEmitter {
     // changes into its list (renderer lib/session-merge); `sessions()` still returns all of them.
     const changed: AgentSession[] = []
     // ONCE PER TICK, for every lane: one directory read, not one per track.
-    let bus: Map<string, BusSession> | null = null
-    try { bus = (await opts.busSessions?.()) ?? null } catch { bus = null }
+    const readDir = async (dir?: string): Promise<BusSession[] | null> => {
+      try {
+        if (opts.busDescriptors) return await opts.busDescriptors(dir)
+        const m = await opts.busSessions?.(dir)
+        return m ? [...m.values()] : null
+      } catch { return null }
+    }
+    const bus = await readDir()
     // Lanes under another `CLAUDE_CONFIG_DIR` write their descriptors there: each such folder is read
     // once per tick too, on first need.
-    const others = new Map<string, Map<string, BusSession> | null>()
-    const busFor = async (dir: string | null | undefined): Promise<Map<string, BusSession> | null> => {
+    const others = new Map<string, BusSession[] | null>()
+    const busFor = async (dir: string | null | undefined): Promise<BusSession[] | null> => {
       if (!dir) return dir === null ? null : bus
-      if (!others.has(dir)) {
-        let m: Map<string, BusSession> | null = null
-        try { m = (await opts.busSessions?.(dir)) ?? null } catch { m = null }
-        others.set(dir, m)
-      }
+      if (!others.has(dir)) others.set(dir, await readDir(dir))
       return others.get(dir) ?? null
     }
     for (const t of this.tracks.values()) {
@@ -1256,7 +1270,16 @@ export class Transcript extends EventEmitter {
       // Either id (review M2): the one the tailer follows, else the one the lane was launched with,
       // which is what the descriptor carries until the tailer has followed a `continued-in`.
       const laneBus = await busFor(t.track.sessionsDir)
-      const desc = laneBus?.get(t.continuedIn ?? t.sessionId) ?? (t.continuedIn ? laneBus?.get(t.sessionId) : undefined)
+      // The lane's own process (review F1): the pty's `<pid>.json` whatever session id it carries,
+      // else the match by id, pinned to that process.
+      const found = laneBus && !t.ended ? laneDescriptor(laneBus, {
+        sessionIds: t.continuedIn && t.continuedIn !== t.sessionId ? [t.continuedIn, t.sessionId] : [t.sessionId],
+        spawnedAtMs: t.spawnedAtMs,
+        ptyPid: this.ptyPidOf(t.terminalId),
+        pinned: t.pinned,
+      }) : {}
+      if (found.pin && !t.pinned) t.pinned = found.pin
+      const desc = found.bus
       if (laneBus && !t.ended) this.noteDescriptor(t, desc)
       if (desc && !t.ended) {
         t.busPid = desc.pid
