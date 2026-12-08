@@ -277,3 +277,37 @@ describe('review 2 N4: the write carries the ledger key', () => {
     expect(queueSrc).toMatch(/write: \(id, data, ledgerKey\) => window\.operator\.terminalSubmitWrite\(id, data, ledgerKey\)/)
   })
 })
+
+describe('review 2 N5: a rejected write is reported', () => {
+  it('reports the message undelivered, settles it, and the next one still goes', async () => {
+    const lost: string[] = []
+    const settled: string[] = []
+    const writes: string[] = []
+    let fail = true
+    const q = createSubmitQueue({
+      write: async (_id, data) => {
+        if (fail) { fail = false; throw new Error('main threw') }
+        writes.push(data)
+        return 'written' as const
+      },
+      onUndelivered: (_id, text) => lost.push(text),
+      ledger: { owe: () => {}, settle: (_id, key) => settled.push(key), held: () => {} },
+      ...clock(),
+    })
+    expect(await q.submit('t1', 'first')).toBe(false)
+    expect(lost).toEqual(['first'])
+    expect(settled).toHaveLength(1)
+    expect(q.unwritten('t1')).toBe(0)
+    expect(await q.submit('t1', 'second')).toBe(true)
+    expect(writes).toHaveLength(1)
+    expect(lost).toEqual(['first'])
+  })
+
+  it('a message handed to a divert is not reported if the new owner throws', async () => {
+    const lost: string[] = []
+    const q = createSubmitQueue({ write: () => 'written' as const, onUndelivered: (_id, t) => lost.push(t), ...clock() })
+    q.divert('t1', () => { throw new Error('wake failed') })
+    await q.submit('t1', 'x')
+    expect(lost).toEqual([])
+  })
+})

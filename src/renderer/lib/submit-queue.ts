@@ -676,6 +676,9 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       // HELD ON A PROMPT OR DIALOG (`blocked`). Not released by `deliverNow`: that forces past the
       // person's draft, and nothing may force past a prompt.
       const dialogHolds = () => !diverted.has(id) && holds(id)
+      // Set once the bytes are written (or handed to a divert): a failure after that is not a lost
+      // message, one before it is.
+      let delivered = false
       const prev = chains.get(id) ?? Promise.resolve()
       const next = prev
         .then(async () => {
@@ -720,6 +723,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
 
             const away = diverted.get(id)
             if (away) {
+              delivered = true
               written()
               try { away(text, opts) } catch { /* the new owner reports its own failures */ }
               return true
@@ -735,6 +739,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           }
           const cancelled = () => (nudgeGen.get(id) ?? 0) !== gen
           const confirmed = () => (confirmGen.get(id) ?? 0) !== seen
+          delivered = true
           written()
           if (intoDraft) deps.clearUnsentInput?.(id)
           const writtenAt = now()
@@ -838,8 +843,15 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
           watchDelivery()
           return true
         })
-        // A failed write must not break ordering for everything queued behind it.
-        .catch(() => { written(); awaiting.delete(id); return false /* dropped submission */ })
+        // A failed write must not break ordering for everything queued behind it. It is reported
+        // (review 2 N5): a rejected `terminalSubmitWrite` (main threw) wrote nothing, and settling it
+        // without a word made the message vanish.
+        .catch(() => {
+          written()
+          awaiting.delete(id)
+          if (!delivered) { try { deps.onUndelivered?.(id, text) } catch { /* reporting must never break the queue */ } }
+          return false
+        })
       chains.set(id, next)
       return next
     },
