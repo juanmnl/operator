@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 import type { AgentSession } from '../../../shared/types'
 import { submitQueue } from '../../lib/submit-queue'
 import { draftUnknown, onDraftChange } from '../../lib/lane-keystrokes'
-import { heldWhy } from '../../lib/comms'
+import { heldWhy, holdsTyping } from '../../lib/comms'
 
 // One subscription for both stores: a hold change, or a draft change (an unknown draft becomes a
 // known one at the first key typed into it, with the hold unchanged).
@@ -29,7 +29,8 @@ const subscribe = (fn: () => void) => {
  *  HELD ON A PROMPT (review M3). The same line says when messages wait because the lane shows a
  *  permission prompt, a question or a dialog, or its state is not known yet. No button: nothing may
  *  force a message into a prompt. The way out of a prompt that never closes (a stuck descriptor) is
- *  the lane menu's Restart. */
+ *  the lane menu's Restart, which is named only when the lane's session shows the prompt: the menu
+ *  offers it only then (review 2 N2). */
 export function DraftHoldNotice({ terminalId, session }: { terminalId: string; session?: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen'> }) {
   const held = useSyncExternalStore(subscribe, () => submitQueue.heldForDraft(terminalId))
   const onPrompt = useSyncExternalStore(subscribe, () => submitQueue.heldForDialog(terminalId))
@@ -61,7 +62,7 @@ export function DraftHoldNotice({ terminalId, session }: { terminalId: string; s
       >
         <span>
           {!held
-            ? `${count}: this lane ${heldWhy(session)}. They\u00a0are typed in once it closes. If\u00a0no prompt shows here, restart the lane from its ⋯\u00a0menu.`
+            ? `${count}: this lane ${heldWhy(session)}. They\u00a0are typed in once it closes.${session && holdsTyping(session) ? ' If\u00a0no prompt shows here, restart the lane from its ⋯\u00a0menu.' : ''}`
             : unknown
               ? `${count}: after the reload, Operator can’t tell if you left text here`
               : `${count} until you send or clear what you typed`}

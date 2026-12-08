@@ -6,7 +6,7 @@
 // helpers' half; the pane, the dispatcher's note and the restart are wired in DashboardView, checked
 // by source below.
 import { describe, it, expect } from 'vitest'
-import { createSubmitQueue, type HoldReason } from './submit-queue'
+import { createSubmitQueue, droppedByDivert, DIALOG_POLL_MS, type HoldReason, type SubmitOptions } from './submit-queue'
 import { heldWhy } from './comms'
 import { laneActionItems, type LaneActionsInput } from './lane-actions'
 import { chipForOutcome } from './dispatch-outcome'
@@ -142,7 +142,116 @@ describe('DashboardView wiring (review M3)', () => {
   })
 
   it('the held restart moves what the old pty was owed to the resumed lane', () => {
-    expect(view).toMatch(/if \(held\) submitQueue\.divert\(terminalId, \(text\) => \{ moved\.push\(text\) \}\)/)
-    expect(view).toMatch(/if \(next\) void submitQueue\.submit\(next\.id, text\)/)
+    expect(view).toMatch(/if \(held\) submitQueue\.divert\(terminalId, \(text, o\) => \{ moved\.push\(\{ text, dropped: droppedByDivert\(o\) \}\) \}\)/)
+    expect(view).toMatch(/if \(!next\) \{ reportUndeliveredRef\.current\(terminalId, text, 'ended', tab\); continue \}\s+void submitQueue\.submit\(next\.id, text\)\s+if \(dropped\) noteDroppedRef\.current\(tab, text, dropped, 'restarted'\)/)
+  })
+})
+
+describe('review 2 N2: the held restart', () => {
+  const view = (import.meta.glob('../views/DashboardView.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../views/DashboardView.tsx']
+  const base: LaneActionsInput = { active: true, live: true, closable: true, canSuspend: false }
+
+  it('is offered only when the lane\'s session holds typing, not for a hold only the queue or main has', () => {
+    expect(view).toMatch(/restartHeld: !!live && holdsTyping\(s\),/)
+    expect(view).toMatch(/const held = !!opts\?\.held && !!session && holdsTyping\(session\)\n/)
+    expect(view).not.toMatch(/restartHeld:[^\n]*heldForDialog/)
+  })
+
+  it('says when it ends a turn in progress, once armed', () => {
+    const mid = laneActionItems({ ...base, restartHeld: true, restartEndsTurn: true }).find((i) => i.action === 'restartHeld')
+    expect(mid?.confirmLabel).toBe('Restart ends the turn in progress — click again')
+    const between = laneActionItems({ ...base, restartHeld: true, restartEndsTurn: false }).find((i) => i.action === 'restartHeld')
+    expect(between?.confirmLabel).toBeUndefined()
+    expect(view).toMatch(/restartEndsTurn: !isBetweenTurns\(s\.phase\),/)
+  })
+
+  function parked(opts: { refuse?: () => boolean } = {}) {
+    const c = clock()
+    const writes: string[] = []
+    const q = createSubmitQueue({
+      write: (_id, data) => { if (opts.refuse?.()) return 'held' as const; writes.push(data); return 'written' as const },
+      ...c,
+    })
+    return { q, writes, c }
+  }
+
+  it('the divert wakes messages parked on the prompt: all of them move at once and nothing is typed', async () => {
+    const { q, writes, c } = parked()
+    q.blocked('t1', true)
+    const a = q.submit('t1', 'first')
+    const b = q.submit('t1', 'second')
+    await turns()
+    expect(q.heldForDialog('t1')).toBe(2)
+    const moved: Array<{ text: string; at: number }> = []
+    const divertedAt = c.now()
+    q.divert('t1', (text) => moved.push({ text, at: c.now() }))
+    expect(await a).toBe(true)
+    expect(await b).toBe(true)
+    expect(moved.map((m) => m.text)).toEqual(['first', 'second'])
+    // Not after a poll or the settle that follows the old pty's exit: at once.
+    for (const m of moved) expect(m.at - divertedAt).toBeLessThan(DIALOG_POLL_MS)
+    expect(writes).toEqual([])
+    expect(q.unwritten('t1')).toBe(0)
+  })
+
+  it('a message parked in the settle after the prompt closed moves too (the old pty\'s exit clears `blocked`)', async () => {
+    const { q, writes } = parked()
+    q.blocked('t1', true)
+    const a = q.submit('t1', 'first')
+    await turns()
+    q.blocked('t1', false)
+    const moved: string[] = []
+    q.divert('t1', (text) => moved.push(text))
+    expect(await a).toBe(true)
+    expect(moved).toEqual(['first'])
+    expect(writes).toEqual([])
+  })
+
+  it('a message parked on main\'s refusal moves too', async () => {
+    const { q, writes } = parked({ refuse: () => true })
+    const a = q.submit('t1', 'first')
+    await turns()
+    expect(q.heldForDialog('t1')).toBe(1)
+    const moved: string[] = []
+    q.divert('t1', (text) => moved.push(text))
+    expect(await a).toBe(true)
+    expect(moved).toEqual(['first'])
+    expect(writes).toEqual([])
+  })
+
+  it('hands the new owner the options, and does not run the onlyIf of a moved message', async () => {
+    const { q } = parked()
+    q.blocked('t1', true)
+    let asked = 0
+    const a = q.submit('t1', 'look', { images: ['/a.png', '/b.png'], onlyIf: () => { asked++; return true } })
+    await turns()
+    let got: SubmitOptions | undefined
+    q.divert('t1', (_text, o) => { got = o })
+    await a
+    expect(got?.images).toEqual(['/a.png', '/b.png'])
+    expect(asked).toBe(0)
+    expect(droppedByDivert(got)).toBe('its 2 images and its idle-lane check')
+  })
+
+  it('names what a moved message loses, and nothing when it loses nothing', () => {
+    expect(droppedByDivert(undefined)).toBeUndefined()
+    expect(droppedByDivert({})).toBeUndefined()
+    expect(droppedByDivert({ images: ['/a.png'] })).toBe('its image')
+    expect(droppedByDivert({ onlyIf: () => true })).toBe('its idle-lane check')
+  })
+
+  it('does not wake a held attachImages, clear or draft: the divert takes only submissions', async () => {
+    const { q, writes } = parked()
+    q.blocked('t1', true)
+    void q.attachImages('t1', ['/a.png'])
+    await turns()
+    q.divert('t1', () => {})
+    await turns(10)
+    expect(writes).toEqual([])
+  })
+
+  it('the moved and resumed notes name what was left behind', () => {
+    expect(view).toMatch(/else if \(dropped\) noteDroppedRef\.current\(tab, text, dropped, 'resumed'\)/)
+    expect(view).toMatch(/text: `Moved to the \$\{how\} \$\{name\} without \$\{dropped\}`/)
   })
 })

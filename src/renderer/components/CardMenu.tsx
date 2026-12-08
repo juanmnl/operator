@@ -40,6 +40,9 @@ export interface CardMenuItem {
   /** Requires a second click: the first arms it and relabels, the second fires. For an
    *  action that persists and can't be taken back by re-opening a folder. */
   confirm?: boolean
+  /** The armed label, in place of `<label> — click again`, for an item whose click has a
+   *  consequence the label does not name. */
+  confirmLabel?: string
   /** A shortcut shown at the right of the label, such as `⌘W`. Not drawn on a disabled item: its
    *  0.4 opacity would stack on `--fg-muted`. */
   hint?: string
@@ -154,7 +157,7 @@ export function CardMenu({ items, onClose, at, title }: {
             onMouseEnter={(e) => { if (!it.disabled) e.currentTarget.style.background = 'var(--overlay-subtle)' }}
             onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
           >
-            {armed === confirmKeyOf(it) ? `${it.label} — click again` : it.label}
+            {armed === confirmKeyOf(it) ? it.confirmLabel ?? `${it.label} — click again` : it.label}
             {it.hint && !it.disabled && (
               <span style={{ float: 'right', marginLeft: 18, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)' }}>
                 {it.hint}
