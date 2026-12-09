@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react'
+import { useEffect, useRef, useCallback, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -16,6 +16,9 @@ import { base64ToBytes } from '../../lib/base64'
 import { submitQueue } from '../../lib/submit-queue'
 import { noteKeystroke, noteDraftKey, notePaste } from '../../lib/lane-keystrokes'
 import { createHiddenOutputBuffer, type HiddenOutputBuffer } from '../../lib/hidden-output'
+import { paneFindKey, onFindRequest, type FindResults } from '../../lib/terminal-find'
+import { openFindSession, type FindSession } from '../../lib/terminal-find-session'
+import { TerminalFindBar } from './TerminalFindBar'
 
 // Claude Code's composer-divider ornaments (👀/👣 and newer cycled pictographs) are
 // decorative, not corruption. Strip them on EVERY path that writes to xterm — live
@@ -99,6 +102,47 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
   devServerCbRef.current = onDevServerDetected
   const outTailRef = useRef('')
   const lastDevPortRef = useRef<number | null>(null)
+
+  // FIND (⌘F, lib/terminal-find). The search addon is loaded only while the bar is open
+  // (`openFindSession`); closing the bar, hiding the pane and unmounting all dispose it.
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findCase, setFindCase] = useState(false)
+  const [findResults, setFindResults] = useState<FindResults | null>(null)
+  const [findFocusSeq, setFindFocusSeq] = useState(0)
+  const findSessionRef = useRef<FindSession | null>(null)
+  const findOpenRef = useRef(false)
+  findOpenRef.current = findOpen
+  const findStateRef = useRef({ query: findQuery, caseSensitive: findCase })
+  findStateRef.current = { query: findQuery, caseSensitive: findCase }
+  const themeRef = useRef(theme)
+  themeRef.current = theme
+  const openFind = useCallback(() => {
+    const term = termRef.current
+    // Only the pane on screen: a hidden pane's bar would be closed again at once.
+    if (!term || !activeRef.current) return
+    if (!findSessionRef.current) {
+      findSessionRef.current = openFindSession(term, themeRef.current, setFindResults)
+      const { query, caseSensitive } = findStateRef.current
+      if (query) findSessionRef.current.refresh(query, caseSensitive)
+    }
+    setFindOpen(true)
+    setFindFocusSeq((n) => n + 1)
+  }, [])
+  const closeFind = useCallback((refocus: boolean) => {
+    findSessionRef.current?.close()
+    findSessionRef.current = null
+    setFindResults(null)
+    setFindOpen(false)
+    if (refocus) termRef.current?.focus()
+  }, [])
+  const stepFind = useCallback((dir: 'next' | 'prev') => {
+    const { query, caseSensitive } = findStateRef.current
+    findSessionRef.current?.find(query, dir, caseSensitive)
+  }, [])
+  // Read by the terminal's key handler, which is attached once.
+  const findKeyRef = useRef<(a: 'open' | 'next' | 'prev') => void>(() => {})
+  findKeyRef.current = (a) => { if (a === 'open') openFind(); else stepFind(a) }
 
   // Renderer: xterm's built-in DOM renderer — TerminalSurface does NOT pass `webgl`.
   // WKWebView corrupts WebGL's texture atlas (tofu cells, garbled rows; xtermjs/xterm.js#5816).
@@ -244,6 +288,12 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
     }
     term.attachCustomKeyEventHandler((e) => {
       if (isComposingRef.current) return true
+      // ⌘F opens the find bar; ⌘G / ⇧⌘G step through matches while it is open. Cmd chords: xterm
+      // would send nothing for them, and Ctrl+F / Ctrl+G still reach the pty.
+      if (e.type === 'keydown') {
+        const find = paneFindKey(e, findOpenRef.current)
+        if (find) { e.preventDefault(); findKeyRef.current(find); return false }
+      }
       // App chords are declined below and emit no bytes, so they are not typing INTO the lane.
       if (e.type === 'keydown' && e.metaKey && isAppChord(e)) return false
       if (e.type === 'keydown') { disarmRescue(); noteKeystroke(terminalId); noteDraftKey(terminalId, e) }
@@ -646,6 +696,9 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
       textarea?.removeEventListener('paste', onPaste, { capture: true } as EventListenerOptions)
       disposeProbe?.()
       unregisterTerminal(terminalId)
+      // The search addon and its decorations go before the terminal does.
+      findSessionRef.current?.close()
+      findSessionRef.current = null
       term.dispose()
       termRef.current = null
       fitRef.current = null
@@ -663,7 +716,23 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
     if (!term) return
     term.options.theme = theme
     term.options.minimumContrastRatio = isLightBackground(theme.background) ? 4.5 : 1
+    // An open find bar takes the new theme's colours: a fresh session, the same query.
+    if (findSessionRef.current) {
+      findSessionRef.current.close()
+      findSessionRef.current = openFindSession(term, theme, setFindResults)
+      const { query, caseSensitive } = findStateRef.current
+      if (query) findSessionRef.current.refresh(query, caseSensitive)
+    }
   }, [theme])
+
+  // The bar closes when the pane leaves the screen: another lane, an overlay, a suspend (the lane
+  // becomes a placeholder and this pane unmounts) or its end.
+  useEffect(() => {
+    if (!active && findOpenRef.current) closeFind(false)
+  }, [active, closeFind])
+
+  // The ⌘K palette's "Find in this lane".
+  useEffect(() => onFindRequest(terminalId, openFind), [terminalId, openFind])
 
   // When a panel drag releases (suspendFit → false), fit once so the terminal
   // snaps to its final size in a single pass rather than reflowing every frame.
@@ -726,18 +795,33 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
 
   // Flush terminal — the content column already provides the rounded inset card,
   // so the terminal just fills it with a little breathing room (no second frame).
+  // The find bar is a sibling of xterm's container, not a child: its keys must not reach xterm.
   return (
-    <div
-      ref={containerRef}
-      onClick={() => termRef.current?.focus()}
-      onDrop={handleDrop}
-      onDragOver={handleDragOver}
-      style={{
-        width: '100%',
-        height: '100%',
-        overflow: 'hidden',
-        padding: 6,
-      }}
-    />
+    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+      <div
+        ref={containerRef}
+        onClick={() => termRef.current?.focus()}
+        onDrop={handleDrop}
+        onDragOver={handleDragOver}
+        style={{
+          width: '100%',
+          height: '100%',
+          overflow: 'hidden',
+          padding: 6,
+        }}
+      />
+      {findOpen && (
+        <TerminalFindBar
+          query={findQuery}
+          caseSensitive={findCase}
+          results={findResults}
+          focusSeq={findFocusSeq}
+          onQuery={(q) => { setFindQuery(q); findSessionRef.current?.refresh(q, findCase) }}
+          onCase={(on) => { setFindCase(on); findSessionRef.current?.refresh(findQuery, on) }}
+          onStep={stepFind}
+          onClose={() => closeFind(true)}
+        />
+      )}
+    </div>
   )
 }

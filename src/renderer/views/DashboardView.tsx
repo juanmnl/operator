@@ -88,6 +88,7 @@ import { alertLine, alertStillTrue, askingDue, stallKindOf, coordinatorTabFor, d
 import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
 import { isAppChord } from '../lib/key-routing'
+import { requestFind } from '../lib/terminal-find'
 import { loadForgottenProjects, rememberProjectForgotten, rememberProjectOpened } from '../lib/forgotten-projects'
 import { DragRegion } from '../components/DragRegion'
 import { planRestore, readWorkspace, describeRestore, resumeOnLaunchEnabled, launchLanding, continueLabel, carriedLaneKeys, snapshotLaneKeys, previousRunOffer, withLastRun, crashResumeLanes, describeCrashResume, NO_PENDING, type PendingLanes, WORKSPACE_KEY, WORKSPACE_VERSION, type Workspace, type ContinueTarget } from '../lib/workspace'
@@ -6056,6 +6057,8 @@ export function DashboardView() {
   useEffect(() => {
     if (!shellOpen) return
     const onEsc = (e: KeyboardEvent) => {
+      // Esc in a terminal's find bar closes the bar, not the hub (TerminalFindBar).
+      if (e.target instanceof Element && e.target.closest('[data-terminal-find]')) return
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
@@ -6861,6 +6864,18 @@ export function DashboardView() {
             ? [{ id: 'preview-redlines-clear', group: 'Preview', label: 'Preview: Clear measurement anchor', run: () => window.operator.previewInspectClearAnchor?.() }]
             : []),
         )
+      }
+    }
+    // Find in the lane on screen (⌘F in its pane). Not for a suspended lane (no pane is mounted for
+    // it) or with another view over the console.
+    {
+      const findTab = terminals.find((t) => t.id === activeTerminalId)
+      if (findTab && !findTab.ended && !isPlaceholderId(findTab.id) && mainView === 'terminal') {
+        actions.push({
+          id: 'find-in-lane', group: 'Session', label: 'Find in this lane',
+          detail: 'Searches this lane’s terminal scrollback', hint: '⌘F',
+          run: () => { requestFind(findTab.id) },
+        })
       }
     }
     actions.push(
