@@ -1972,6 +1972,13 @@ export function DashboardView() {
     const name = projectsRef.current.find((p) => p.id === lane.projectId)?.roster?.find((r) => r.id === lane.roleId)?.name ?? lane.roleId ?? 'The lane'
     pushToast({ kind: 'info', text: `Moved to the ${how} ${name} without ${dropped}`, detail: text.slice(0, 60) })
   }
+  /** A divert stopped the replay of what the person typed at the lane's suspended pane (review nit):
+   *  it is not typed into the new CLI, so the note says so. */
+  const noteDraftDroppedRef = useRef<(lane: Pick<TerminalTab, 'projectId' | 'roleId'>, text: string, how: 'restarted' | 'suspended') => void>(() => {})
+  noteDraftDroppedRef.current = (lane, text, how) => {
+    const name = projectsRef.current.find((p) => p.id === lane.projectId)?.roster?.find((r) => r.id === lane.roleId)?.name ?? lane.roleId ?? 'The lane'
+    pushToast({ kind: 'info', text: `What you typed in ${name} was not carried over when it ${how}`, detail: text.slice(0, 60) })
+  }
 
   const logDispatch = useCallback((projectId: string, rec: DispatchRecord) => {
     setProjects((prev) => prev.map((p) => (p.id === projectId
@@ -4375,7 +4382,13 @@ export function DashboardView() {
     restartedFromRef.current.add(terminalId)
     // Messages owed to the old pty, taken out of its held chain before the kill.
     const moved: Array<{ text: string; dropped?: string }> = []
-    if (held) submitQueue.divert(terminalId, (text, o) => { moved.push({ text, dropped: droppedByDivert(o) }) })
+    if (held) {
+      submitQueue.divert(
+        terminalId,
+        (text, o) => { moved.push({ text, dropped: droppedByDivert(o) }) },
+        (text) => noteDraftDroppedRef.current(tab, text, 'restarted'),
+      )
+    }
     try {
       await window.operator.terminalKill(terminalId)
       // The resumed CLI starts with an empty composer. Also cleared on the exit event; done here
@@ -4496,7 +4509,7 @@ export function DashboardView() {
                 if (!next || next === 'timed-out') reportUndeliveredRef.current(terminalId, text, next ? 'waited' : 'resume', tab)
                 else if (dropped) noteDroppedRef.current(tab, text, dropped, 'resumed')
               })
-          })
+          }, (text) => noteDraftDroppedRef.current(tab, text, 'suspended'))
           // Suspended by hand, it stays suspended while it is on screen (review T1).
           if (opts?.byHand) suspendedByHandRef.current.add(tab.key)
           terminalsRef.current = withSuspended(terminalsRef.current)

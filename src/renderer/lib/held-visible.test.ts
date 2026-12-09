@@ -142,7 +142,7 @@ describe('DashboardView wiring (review M3)', () => {
   })
 
   it('the held restart moves what the old pty was owed to the resumed lane', () => {
-    expect(view).toMatch(/if \(held\) submitQueue\.divert\(terminalId, \(text, o\) => \{ moved\.push\(\{ text, dropped: droppedByDivert\(o\) \}\) \}\)/)
+    expect(view).toMatch(/if \(held\) \{\s+submitQueue\.divert\(\s+terminalId,\s+\(text, o\) => \{ moved\.push\(\{ text, dropped: droppedByDivert\(o\) \}\) \},/)
     expect(view).toMatch(/if \(!next\) \{ reportUndeliveredRef\.current\(terminalId, text, 'ended', tab\); continue \}\s+void submitQueue\.submit\(next\.id, text\)\s+if \(dropped\) noteDroppedRef\.current\(tab, text, dropped, 'restarted'\)/)
   })
 })
@@ -290,6 +290,26 @@ describe('review 2 N2: the held restart', () => {
   it('the moved and resumed notes name what was left behind', () => {
     expect(view).toMatch(/else if \(dropped\) noteDroppedRef\.current\(tab, text, dropped, 'resumed'\)/)
     expect(view).toMatch(/text: `Moved to the \$\{how\} \$\{name\} without \$\{dropped\}`/)
+  })
+
+  // Review nit: a draft can be the person's own keys held at a suspended pane. A divert that stops it
+  // says so, and only for a draft.
+  it('a divert that stops a draft reports its text; a stopped clear or image paste does not', async () => {
+    const { q } = parked()
+    q.blocked('t1', true)
+    const parkedAll = [q.attachImages('t1', ['/a.png']), q.clearComposer('t1', 1), q.draft('t1', 'what I typed')]
+    await turns()
+    const dropped: string[] = []
+    q.divert('t1', () => {}, (text) => dropped.push(text))
+    await Promise.all(parkedAll)
+    expect(dropped).toEqual(['what I typed'])
+    q.divert('t1', undefined)
+  })
+
+  it('the restart and suspend paths say so', () => {
+    expect(view).toMatch(/\(text\) => noteDraftDroppedRef\.current\(tab, text, 'restarted'\)/)
+    expect(view).toMatch(/\(text\) => noteDraftDroppedRef\.current\(tab, text, 'suspended'\)\)/)
+    expect(view).toMatch(/text: `What you typed in \$\{name\} was not carried over when it \$\{how\}`/)
   })
 })
 

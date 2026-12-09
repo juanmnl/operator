@@ -341,8 +341,11 @@ export interface SubmitQueue {
    *  Setting it wakes a submission parked on a prompt, a draft or main's refusal (review 2 N2): the
    *  restart of a lane stuck at a prompt sets it, and a message left waiting for that prompt to
    *  close would otherwise go to the old id once the divert is cleared. The new owner gets the
-   *  submission's options too; it says so when it cannot carry them (`droppedByDivert`). */
-  divert(id: string, to: ((text: string, opts?: SubmitOptions) => void) | undefined): void
+   *  submission's options too; it says so when it cannot carry them (`droppedByDivert`).
+   *
+   *  A `draft` it wakes writes nothing. That can be the person's own keys held at a suspended pane
+   *  (lib/idle-suspend `typeHeldKeys`), so `onDraftDropped` is told its text, to say so. */
+  divert(id: string, to: ((text: string, opts?: SubmitOptions) => void) | undefined, onDraftDropped?: (text: string) => void): void
   /** Disarm any watchdog CR still pending for THIS terminal.
    *
    *  Interrupting has to call this. Claude Code restores the draft text into the composer
@@ -478,6 +481,8 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   const clearedAt = new Map<string, number>()
   // Terminals whose submissions go elsewhere — see `divert`.
   const diverted = new Map<string, (text: string, opts?: SubmitOptions) => void>()
+  // Told the text of a draft a divert stopped — see `divert`.
+  const draftDropped = new Map<string, (text: string) => void>()
   // Waits in progress per terminal that a divert ends early — see `nap`.
   const wakers = new Map<string, Set<() => void>>()
   /** Sleep `ms`, or less if `divert` is set for `id` meanwhile. */
@@ -624,7 +629,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
         if (!text) return
         for (;;) {
           await untilTypeable(id)
-          if (diverted.has(id)) return
+          if (diverted.has(id)) { draftDropped.get(id)?.(text); return }
           if (await put(id, `\x1b[200~${stripControlChars(text)}\x1b[201~`)) break
           await heldInMain(id)
         }
@@ -633,9 +638,11 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       chains.set(id, next.catch(() => {}))
       return next
     },
-    divert(id, to) {
-      if (!to) { diverted.delete(id); return }
+    divert(id, to, onDraftDropped) {
+      if (!to) { diverted.delete(id); draftDropped.delete(id); return }
       diverted.set(id, to)
+      if (onDraftDropped) draftDropped.set(id, onDraftDropped)
+      else draftDropped.delete(id)
       for (const wake of [...(wakers.get(id) ?? [])]) wake()
     },
     submitTyped(id, text) {
