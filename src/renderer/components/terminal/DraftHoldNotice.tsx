@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { AgentSession } from '../../../shared/types'
 import { submitQueue } from '../../lib/submit-queue'
 import { draftUnknown, onDraftChange, strandedSubmission } from '../../lib/lane-keystrokes'
-import { heldNotice, MAIN_HOLD_RESTART_MS } from '../../lib/comms'
+import { heldNotice, mainHoldRestartMs } from '../../lib/comms'
 
 // One subscription for both stores: a hold change, or a draft change (an unknown draft becomes a
 // known one at the first key typed into it, with the hold unchanged).
@@ -50,17 +50,17 @@ export function DraftHoldNotice({ terminalId, session }: { terminalId: string; s
   const unknown = useSyncExternalStore(subscribe, () => draftUnknown(terminalId))
   const stranded = useSyncExternalStore(subscribe, () => !!strandedSubmission(terminalId))
   // Main's refusal, and since when (review F1): the line is worded from its reason, and names the
-  // lane menu's Restart once it has lasted `MAIN_HOLD_RESTART_MS`, so it redraws then.
+  // lane menu's Restart once it has lasted `mainHoldRestartMs`, so it redraws then.
   const mainReason = useSyncExternalStore(subscribe, () => submitQueue.mainHold(terminalId)?.reason)
   const mainSince = useSyncExternalStore(subscribe, () => submitQueue.mainHold(terminalId)?.since)
   const [nowMs, setNowMs] = useState(() => Date.now())
   useEffect(() => {
     if (mainSince === undefined) return
-    const left = mainSince + MAIN_HOLD_RESTART_MS - Date.now()
+    const left = mainSince + mainHoldRestartMs({ reason: mainReason }) - Date.now()
     if (left <= 0) { setNowMs(Date.now()); return }
     const t = setTimeout(() => setNowMs(Date.now()), left + 50)
     return () => clearTimeout(t)
-  }, [mainSince])
+  }, [mainSince, mainReason])
   // AT A STARTUP SCREEN (review 2 N1), shown with no message waiting too: the lane's first prompt rides
   // on its command line and waits behind the dialog, and nothing else in the app says so.
   const startup = !!session?.startupScreen && session.status !== 'ended'

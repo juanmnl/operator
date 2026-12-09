@@ -286,6 +286,16 @@ export function heldWhy(session: Pick<AgentSession, 'status' | 'phase' | 'dialog
  *  session shows nothing that takes the keys (review F1). Long enough to outlast a prompt's settle
  *  period and the second before a session update shows a prompt main already saw. */
 export const MAIN_HOLD_RESTART_MS = 10_000
+/** Main marks a lane `startupScreen` `STARTUP_SCREEN_MS` (10 s, main/transcript) after its spawn, on
+ *  the next tick, and the session reaches the renderer after that. A `not-started` hold waits this
+ *  long before Restart is offered (review D5), so the mark has been set when the lane is at a startup
+ *  screen. Measured from the hold, which began after the spawn: at least this long after it too. */
+export const NOT_STARTED_RESTART_MS = 10_000 + 2_000
+
+/** How long main's hold must have lasted before the held Restart is offered. */
+export function mainHoldRestartMs(mainHold: { reason?: GateRefusal } | undefined): number {
+  return mainHold?.reason === 'not-started' ? NOT_STARTED_RESTART_MS : MAIN_HOLD_RESTART_MS
+}
 
 /** Is the lane menu's held Restart offered (review 2 N2, review F1)? When the lane's session holds
  *  typing (a prompt, a question, a dialog), or main has refused its writes for `MAIN_HOLD_RESTART_MS`
@@ -293,12 +303,12 @@ export const MAIN_HOLD_RESTART_MS = 10_000
  *  startup screen, where a restart shows the same screen again. */
 export function heldRestartOffered(
   session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen' | 'sharedConversation'> | undefined,
-  mainHold: { since: number } | undefined,
+  mainHold: { since: number; reason?: GateRefusal } | undefined,
   nowMs: number,
 ): boolean {
   if (!session || session.status === 'ended' || session.startupScreen) return false
   if (holdsTyping(session)) return true
-  return !!mainHold && nowMs - mainHold.since >= MAIN_HOLD_RESTART_MS
+  return !!mainHold && nowMs - mainHold.since >= mainHoldRestartMs(mainHold)
 }
 
 /** The pane's line for messages held on a prompt or by main's gate (`DraftHoldNotice`). Worded from

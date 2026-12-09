@@ -3,7 +3,7 @@
 // out was Close. Main now says why it held, and the queue keeps that with when the refusals began.
 import { describe, it, expect } from 'vitest'
 import { createSubmitQueue } from './submit-queue'
-import { heldNotice, heldRestartOffered, holdsTyping, heldWhy, canAnnounceTo, MAIN_HOLD_RESTART_MS } from './comms'
+import { heldNotice, heldRestartOffered, holdsTyping, heldWhy, canAnnounceTo, MAIN_HOLD_RESTART_MS, NOT_STARTED_RESTART_MS } from './comms'
 import type { GateRefusal, SubmitWriteResult } from '../../shared/types'
 
 function clock() {
@@ -117,5 +117,25 @@ describe('a lane in another lane\'s conversation', () => {
     const notice = (import.meta.glob('../components/terminal/DraftHoldNotice.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../components/terminal/DraftHoldNotice.tsx']
     expect(notice).toMatch(/const shared = !!session\?\.sharedConversation && session\.status !== 'ended'/)
     expect(notice).toMatch(/if \(!held && !onPrompt && !startup && !shared\) return null/)
+  })
+})
+
+// Review D5: a `not-started` hold reaches 10 s at about the moment main marks the lane `startupScreen`
+// (spawn + 10 s, then a tick, then the session's trip to the renderer). Restart waits past that.
+describe('a not-started hold offers Restart only after the startup-screen mark could be set', () => {
+  const idleLane = { status: 'active' as const, phase: 'waiting' as const }
+  it('not at 10 s; at 12 s, if no startup screen was marked by then', () => {
+    const since = 1_000
+    expect(heldRestartOffered(idleLane, { since, reason: 'not-started' }, since + MAIN_HOLD_RESTART_MS)).toBe(false)
+    expect(heldRestartOffered(idleLane, { since, reason: 'not-started' }, since + NOT_STARTED_RESTART_MS)).toBe(true)
+    expect(heldRestartOffered({ ...idleLane, startupScreen: true }, { since, reason: 'not-started' }, since + 60_000)).toBe(false)
+  })
+  it('other reasons keep the 10 s rule', () => {
+    expect(heldRestartOffered(idleLane, { since: 0, reason: 'no-descriptor' }, MAIN_HOLD_RESTART_MS)).toBe(true)
+  })
+  it('the wait covers main\'s mark time plus a tick and the trip', () => {
+    const transcript = (import.meta.glob('../../../electron/src/main/transcript.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../../../electron/src/main/transcript.ts']
+    const mark = Number(/export const STARTUP_SCREEN_MS = ([\d_]+)/.exec(transcript)![1].replace(/_/g, ''))
+    expect(NOT_STARTED_RESTART_MS).toBeGreaterThanOrEqual(mark + 1_000)
   })
 })
