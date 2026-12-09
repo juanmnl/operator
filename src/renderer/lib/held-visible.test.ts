@@ -151,9 +151,9 @@ describe('review 2 N2: the held restart', () => {
   const view = (import.meta.glob('../views/DashboardView.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../views/DashboardView.tsx']
   const base: LaneActionsInput = { active: true, live: true, closable: true, canSuspend: false }
 
-  it('is offered only when the lane\'s session holds typing, not for a hold only the queue or main has', () => {
-    expect(view).toMatch(/restartHeld: !!live && holdsTyping\(s\)( && !s\.startupScreen)?,/)
-    expect(view).toMatch(/const held = !!opts\?\.held && !!session && holdsTyping\(session\)\n/)
+  it('is offered when the lane\'s session holds typing, or main alone has held it 10 s (review F1); not for the queue\'s own hold', () => {
+    expect(view).toMatch(/restartHeld: !!live && heldRestartOffered\(s, submitQueue\.mainHold\(live\.id\), Date\.now\(\)\),/)
+    expect(view).toMatch(/const held = !!opts\?\.held && heldRestartOffered\(session, submitQueue\.mainHold\(terminalId\), Date\.now\(\)\)\n/)
     expect(view).not.toMatch(/restartHeld:[^\n]*heldForDialog/)
   })
 

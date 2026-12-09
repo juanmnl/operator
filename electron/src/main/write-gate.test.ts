@@ -203,8 +203,8 @@ describe('createSubmitWriter', () => {
 
   it('refuses at a permission prompt and writes nothing', () => {
     const { w, writes } = writer({ bus: bus('waiting', 'permission prompt') })
-    expect(w('t1', 'hello\r')).toBe('held')
-    expect(w('t1', '\r')).toBe('held')
+    expect(w('t1', 'hello\r')).toEqual({ held: 'waiting' })
+    expect(w('t1', '\r')).toEqual({ held: 'waiting' })
     expect(writes).toEqual([])
   })
 
@@ -224,9 +224,16 @@ describe('createSubmitWriter', () => {
     expect(settled).toEqual(['abc-t1-1'])
   })
 
+  it('says why it held, so the pane can say it (review F1)', () => {
+    expect(writer({}).w('t1', 'a\r')).toEqual({ held: 'no-descriptor' })
+    expect(writer({ error: true }).w('t1', 'a\r')).toEqual({ held: 'read-failed' })
+    expect(writer({}, lane({ descriptorSeen: false })).w('t1', 'a\r')).toEqual({ held: 'not-started' })
+    expect(writer({ bus: bus('compacting-ish') }).w('t1', 'a\r')).toEqual({ held: 'unknown-status' })
+  })
+
   it('settles nothing when it writes nothing: held or gone', () => {
     const held = writer({ bus: bus('waiting', 'permission prompt') })
-    expect(held.w('t1', 'hello\r', 'k1')).toBe('held')
+    expect(held.w('t1', 'hello\r', 'k1')).toEqual({ held: 'waiting' })
     expect(held.settled).toEqual([])
     const gone = writer({ bus: bus('idle') }, lane(), false)
     expect(gone.w('t1', 'hello\r', 'k2')).toBe('gone')
@@ -318,20 +325,20 @@ describe('two prompts in one turn: waiting → busy → waiting (review H2)', ()
         log: () => {},
         now: () => t,
       })
-      expect(w('t1', 'a\r')).toBe('held') // prompt 1 open
+      expect(w('t1', 'a\r')).toEqual({ held: 'waiting' }) // prompt 1 open
       t += 3000
       state.bus = bus('busy') // prompt 1 approved; prompt 2 opens 80 ms later
       expect(w('t1', 'a\r')).toBe('written') // 3 s since the last `waiting` read: nothing says otherwise
       writes.length = 0
       state.bus = bus('waiting', 'permission prompt')
       t += 250
-      expect(w('t1', 'a\r')).toBe('held') // prompt 2
+      expect(w('t1', 'a\r')).toEqual({ held: 'waiting' }) // prompt 2
       t += 80
       state.bus = bus('busy') // the gap between prompt 2 and prompt 3
-      expect(w('t1', 'a\r')).toBe('held')
+      expect(w('t1', 'a\r')).toEqual({ held: 'settling' })
       t += 250
       state.bus = bus('waiting', 'permission prompt') // prompt 3
-      expect(w('t1', 'a\r')).toBe('held')
+      expect(w('t1', 'a\r')).toEqual({ held: 'waiting' })
       expect(writes).toEqual([])
       t += 1600
       state.bus = bus('idle')

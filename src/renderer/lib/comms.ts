@@ -1,4 +1,4 @@
-import type { AgentSession, ArtifactReport, DispatchRecord } from '../../shared/types'
+import type { AgentSession, ArtifactReport, DispatchRecord, GateRefusal } from '../../shared/types'
 import { chipForOutcome, type OutcomeChip } from './dispatch-outcome'
 import { COORDINATOR_ROLE_IDS } from './dispatch'
 
@@ -278,6 +278,54 @@ export function heldWhy(session: Pick<AgentSession, 'status' | 'phase' | 'dialog
   if (session.phase === 'asking') return 'is waiting on a question only the user can answer'
   if (session.dialogOpen) return 'has a dialog open'
   return holdsTyping(session) ? `is in a state Operator does not know (${session.phase})` : 'has just closed a prompt'
+}
+
+/** How long main must have refused a lane's writes before the held Restart is offered when the lane's
+ *  session shows nothing that takes the keys (review F1). Long enough to outlast a prompt's settle
+ *  period and the second before a session update shows a prompt main already saw. */
+export const MAIN_HOLD_RESTART_MS = 10_000
+
+/** Is the lane menu's held Restart offered (review 2 N2, review F1)? When the lane's session holds
+ *  typing (a prompt, a question, a dialog), or main has refused its writes for `MAIN_HOLD_RESTART_MS`
+ *  with nothing in the session to say why: the only other way out of either is Close. Never at a
+ *  startup screen, where a restart shows the same screen again. */
+export function heldRestartOffered(
+  session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'> | undefined,
+  mainHold: { since: number } | undefined,
+  nowMs: number,
+): boolean {
+  if (!session || session.status === 'ended' || session.startupScreen) return false
+  if (holdsTyping(session)) return true
+  return !!mainHold && nowMs - mainHold.since >= MAIN_HOLD_RESTART_MS
+}
+
+/** The pane's line for messages held on a prompt or by main's gate (`DraftHoldNotice`). Worded from
+ *  the lane's session when it shows what holds them, else from the reason main gave (review F1): a
+ *  lane whose descriptor cannot be found or read is not "closing a prompt". */
+export function heldNotice(
+  count: string,
+  session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'> | undefined,
+  mainHold: { since: number; reason?: GateRefusal } | undefined,
+  nowMs: number,
+): string {
+  const restart = heldRestartOffered(session, mainHold, nowMs)
+  if (session && holdsTyping(session)) {
+    return `${count}: this lane ${heldWhy(session)}. They\u00a0are typed in once it closes.${restart ? ' If\u00a0no prompt shows here, restart the lane from its ⋯\u00a0menu.' : ''}`
+  }
+  const way = restart ? ' If\u00a0it does not clear, restart the lane from its ⋯\u00a0menu.' : ''
+  switch (mainHold?.reason) {
+    case 'no-descriptor':
+    case 'read-failed':
+      return `${count}: Operator can’t read this lane’s state. They\u00a0are typed in once it can.${way}`
+    case 'not-started':
+      return `${count}: this lane has not reported its state yet. They\u00a0are typed in once it does.${way}`
+    case 'unknown-status':
+      return `${count}: this lane is in a state Operator does not know. They\u00a0are typed in once it leaves it.${way}`
+    case 'waiting':
+      return `${count}: this lane shows a prompt. They\u00a0are typed in once it closes.${way}`
+    default:
+      return `${count}: this lane ${heldWhy(session)}. They\u00a0are typed in once it closes.${way}`
+  }
 }
 
 /** Is the lane mid-turn, for the submit queue's verdict (`busy`)? Anything not between turns,

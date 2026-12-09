@@ -14,7 +14,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { SubmitWriteResult } from '../../../src/shared/types'
+import type { GateRefusal, SubmitWriteResult } from '../../../src/shared/types'
 import { parseBusSession, pidAlive, laneDescriptor, type BusSession } from './session-bus'
 
 /** What main knows about a lane when one of Operator's writes arrives (Transcript `gateLane`). */
@@ -46,8 +46,8 @@ export interface GateLane {
   sessionsDir?: string
 }
 
-/** Why a write was refused, for the log and the tests. */
-export type GateRefusal = 'waiting' | 'settling' | 'unknown-status' | 'no-descriptor' | 'not-started' | 'read-failed'
+/** Why a write was refused: for the log, and returned to the renderer with `held` (review F1). */
+export type { GateRefusal }
 
 export type GateVerdict =
   | { ok: true; bus?: BusSession }
@@ -206,7 +206,7 @@ export function createSubmitWriter(d: SubmitWriterDeps): (id: string, data: stri
         logged.set(id, v.reason)
         log(`[write-gate] held a write to ${id}: ${v.reason}${v.bus ? ` (status ${v.bus.status}${v.bus.waitingFor ? `, ${v.bus.waitingFor}` : ''})` : ''}`)
       }
-      return 'held'
+      return { held: v.reason }
     }
     logged.delete(id)
     d.write(id, data)

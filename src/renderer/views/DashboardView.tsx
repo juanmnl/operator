@@ -55,7 +55,7 @@ import { TerminalSurface } from '../components/terminal/TerminalSurface'
 import { getTerminal } from '../lib/terminal-registry'
 import { ShellSheet } from '../components/terminal/ShellSheet'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
-import { announcement, announceSkip, canAnnounceTo, holdsTyping, heldWhy, isBetweenTurns, isMidTurnForDelivery, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
+import { announcement, announceSkip, canAnnounceTo, holdsTyping, heldWhy, heldRestartOffered, isBetweenTurns, isMidTurnForDelivery, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
 import { SessionToolbar } from '../components/session/SessionToolbar'
 import { FooterReading } from '../components/session/FooterReading'
 import { usePlanLimits } from '../lib/plan-limits'
@@ -4361,7 +4361,7 @@ export function DashboardView() {
     if (!tab || tab.ended || restartingRef.current.has(terminalId)) return
     const session = sessionsRef.current.find((s) => s.terminalId === terminalId)
     // Re-checked at the moment of acting: a turn can start between drawing the button and the click.
-    const held = !!opts?.held && !!session && holdsTyping(session)
+    const held = !!opts?.held && heldRestartOffered(session, submitQueue.mainHold(terminalId), Date.now())
     if (!held && !canRestartLane(session, owesSubmission(submitQueue, terminalId))) return
     const savedRow = savedSessionsRef.current.find((s) => s.key === tab.key)
     const claudeSessionId = claudeIdOf(terminalId) ?? savedRow?.claudeSessionId
@@ -7071,9 +7071,10 @@ export function DashboardView() {
         : undefined,
       canSuspend: !!live && canSuspendByHandRef.current(live),
       // A lane whose session shows a prompt, question or dialog: restartable by hand when it never
-      // closes. Not for a hold the queue or main has while the lane works (review 2 N2).
-      // Not at a startup screen: a restart shows the same screen again.
-      restartHeld: !!live && holdsTyping(s) && !s.startupScreen,
+      // closes. A hold main alone has, after 10 s: its state cannot be read, say, after an in-lane
+      // `/clear` the gate did not follow (review F1). Not for the queue's own hold while the lane
+      // works (review 2 N2). Not at a startup screen: a restart shows the same screen again.
+      restartHeld: !!live && heldRestartOffered(s, submitQueue.mainHold(live.id), Date.now()),
       restartEndsTurn: !isBetweenTurns(s.phase),
     }).map(({ action, ...item }) => ({ ...item, onClick: run[action] }))
     // `sessions`: the suspend rules read the tracked phase through a ref, so a phase change must rebuild.

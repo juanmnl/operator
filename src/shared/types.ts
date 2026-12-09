@@ -1348,10 +1348,16 @@ export interface OwedSubmission {
   held?: boolean
 }
 
+/** Why main's write gate refused one of Operator's writes (electron/src/main/write-gate.ts
+ *  `gateVerdict`): the lane shows a prompt (`waiting`) or closed one a moment ago (`settling`); its
+ *  descriptor has a status Operator does not know; it was seen and cannot be found now
+ *  (`no-descriptor`); it has not been written yet (`not-started`); the folder could not be read. */
+export type GateRefusal = 'waiting' | 'settling' | 'unknown-status' | 'no-descriptor' | 'not-started' | 'read-failed'
+
 /** What main did with one of Operator's writes to a lane (`terminalSubmitWrite`,
- *  electron/src/main/write-gate.ts): `written` to the pty; `held`, nothing written, because the lane
- *  shows a prompt, question or dialog or its state could not be read; `gone`, the pty has ended. */
-export type SubmitWriteResult = 'written' | 'held' | 'gone'
+ *  electron/src/main/write-gate.ts): `written` to the pty; `{ held }`, nothing written, and why
+ *  (review F1); `gone`, the pty has ended. A bare `held` is the same refusal with no reason given. */
+export type SubmitWriteResult = 'written' | 'held' | { held: GateRefusal } | 'gone'
 
 /** What the renderer tells main about a lane's composer and its owed messages. */
 export type LaneHoldOp =

@@ -16,7 +16,7 @@
 // Queues are PER TERMINAL: a dispatch to lane B never waits on lane A.
 
 import { stripControlChars } from '../../shared/control-chars'
-import type { SubmitWriteResult } from '../../shared/types'
+import type { GateRefusal, SubmitWriteResult } from '../../shared/types'
 import { hasUnsentInput, clearUnsentInput, markStranded } from './lane-keystrokes'
 
 /** Wrap text as a bracketed paste + CR — the "submit this message" byte sequence.
@@ -204,6 +204,10 @@ export const DIALOG_SETTLE_MS = 1500
 export function nudgeDelayFor(text: string, floorMs: number = SUBMIT_NUDGE_MS): number {
   return Math.min(SUBMIT_NUDGE_MAX_MS, floorMs + Math.round((text.length / 1000) * SUBMIT_NUDGE_PER_1K_MS))
 }
+
+/** Main's answer was a refusal carrying its reason (`SubmitWriteResult`). */
+const isHeld = (r: unknown): r is { held: GateRefusal } =>
+  !!r && typeof r === 'object' && typeof (r as { held?: unknown }).held === 'string'
 
 export interface SubmitQueueDeps {
   /** Write Operator's bytes into the lane. The app's queue goes through main's gate
@@ -418,6 +422,9 @@ export interface SubmitQueue {
    *  main refused the last write: `unwritten` while the chain is held on it, else 0. `onHoldChange`
    *  fires when it may have changed. */
   heldForDialog(id: string): number
+  /** Main is refusing this lane's writes (`put`): since when, and the reason it gave (review F1).
+   *  Undefined once a write goes through. `onHoldChange` fires when it changes. */
+  mainHold(id: string): { since: number; reason?: GateRefusal } | undefined
   pending(id: string): { text: string; at: number } | undefined
   /** How many `submit`s for `id` are queued and not written yet, held or not.
    *
@@ -508,21 +515,28 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
     // The person's answer is the last thing that touched the pane, so the gap runs from it.
     lastAt.set(id, now())
   }
-  // Terminals whose last write main refused, until one goes through — see `heldInMain`.
-  const mainHeld = new Set<string>()
+  // Terminals whose last write main refused, until one goes through — see `heldInMain`. With when
+  // the refusals began and the last reason main gave (review F1).
+  const mainHeld = new Map<string, { since: number; reason?: GateRefusal }>()
   /** One write through main's gate. False when main refused it (`held`): nothing reached the pty.
    *  `gone` when the pty had ended: nothing was written, and there is nothing to wait for. */
   const put = async (id: string, data: string, key?: string): Promise<false | 'written' | 'gone'> => {
     const r = await deps.write(id, data, key)
-    if (r === 'held') return false
+    if (r === 'held' || isHeld(r)) return refused(id, isHeld(r) ? r.held : undefined)
     if (mainHeld.delete(id)) dialogHoldChanged(id, false)
     return r === 'gone' ? 'gone' : 'written'
+  }
+  const refused = (id: string, reason?: GateRefusal): false => {
+    const was = mainHeld.get(id)
+    if (!was) { mainHeld.set(id, { since: now(), reason }); dialogHoldChanged(id, true) }
+    else if (was.reason !== reason) { mainHeld.set(id, { since: was.since, reason }); holdChanged() }
+    return false
   }
   /** Main refused a write: the lane shows a prompt the session updates have not reported yet, or its
    *  state cannot be read. Wait one poll, counted as held on a dialog (`heldForDialog`) until a write
    *  goes through, then the caller asks again. */
   const heldInMain = async (id: string) => {
-    if (!mainHeld.has(id)) { mainHeld.add(id); dialogHoldChanged(id, true) }
+    if (!mainHeld.has(id)) refused(id)
     await nap(id, DIALOG_POLL_MS)
     lastAt.set(id, now())
   }
@@ -884,6 +898,10 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
     },
     heldForDialog(id) {
       return dialogHeld.has(id) || mainHeld.has(id) ? unwrittenCount.get(id) ?? 0 : 0
+    },
+    mainHold(id) {
+      const h = mainHeld.get(id)
+      return h ? { ...h } : undefined
     },
     pending(id) {
       return awaiting.get(id)

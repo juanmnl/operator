@@ -5,7 +5,7 @@
 // the lane; these pin the renderer's half: it holds too, says why, and raises a needs-you signal.
 import { describe, it, expect } from 'vitest'
 import type { AgentSession } from '../../shared/types'
-import { holdsTyping, heldWhy, canAnnounceTo } from './comms'
+import { holdsTyping, heldWhy, canAnnounceTo, heldRestartOffered } from './comms'
 import { canRestartLane } from './cli-update'
 import { needsYouKind, needsYouQueue, notifyStep, noticeFor, emptyNotifyBook, needsYouLanes, NEEDS_YOU_ORDER, type NeedsYouLane } from './needs-you'
 
@@ -74,7 +74,8 @@ describe('wiring', () => {
   })
 
   it('the lane menu does not offer the held restart for it: a restart shows the same screen', () => {
-    expect(view).toMatch(/restartHeld: !!live && holdsTyping\(s\) && !s\.startupScreen,/)
+    expect(view).toMatch(/restartHeld: !!live && heldRestartOffered\(s, submitQueue\.mainHold\(live\.id\), Date\.now\(\)\),/)
+    expect(heldRestartOffered({ status: 'active', phase: 'waiting', startupScreen: true }, { since: 0 }, 60_000)).toBe(false)
   })
 
   it('idle suspend, auto-close and retire treat it as a dialog that is open', () => {
