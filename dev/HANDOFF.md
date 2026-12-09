@@ -1,3 +1,102 @@
+# Handoff — 2026-12-09
+
+`main` = `02417d1` (pushed), tagged `electron-v0.31.0`. Release run 48414836872 succeeded on the first
+attempt; v0.31.0 is published on `juanmnl/operator-releases` (not a draft, six assets), and both update
+feeds (`latest-mac.yml`, `latest.json` with a signature) serve 0.31.0. This was the first packaged build
+after the Tauri removal and the hand-edited lockfile. Not GUI-verified. The assets were not checked
+against `SHA256SUMS.txt`.
+
+Work ran 2026-12-07 to 12-09 through lanes: Code built on `operator/a96e00` (reused by fast-forward for
+every task), Review reviewed the typing-hold and follow-process work, Research ran the CLI probes. The
+coordinator read each diff and merged with `--no-ff`. Terminal find, the scratch shell change and the
+MCP restart were read by the coordinator only, not by the Review lane.
+
+## What shipped in 0.31.0 (release notes: `electron/release-notes/0.31.0.md`)
+
+- **Typing hold.** Releases up to 0.30.0 could type a dispatch, reply or report notice into a lane's
+  open permission prompt, question or dialog; on a question the text became the answer. The renderer's
+  submit queue now holds (`lib/comms` `holdsTyping`, 1.5 s settle), and main checks again at the write
+  (`electron/src/main/write-gate.ts`, reasons waiting / settling / unknown-status / no-descriptor /
+  not-started / read-failed / shared-conversation). Startup screens are held after 10 s with no
+  descriptor. Any new pty write path must go through the submit queue and the write gate.
+  Results: `approval-state-*`, `typing-hold-*`, `startup-dialog-probe-2026-12-08.md`.
+- **Lane followed by its process** (`session-bus.ts` `laneDescriptor`, `Track.follow`): `/clear`,
+  `/resume` and `/branch` change the session id in the same process; the lane keeps its launch id as
+  key and re-reads without re-firing old OPERATOR-DISPATCH lines (`Track.isReplay`).
+  Results: `in-lane-clear-probe-2026-12-08.md`, `follow-process-*`.
+- **Scale-back.** Plan tab, Diff tab, Board, Moodboard, Activity timeline, fleet tab and the Tauri-era
+  code are removed. Board actions moved to Team; the task store is kept. Design view is behind a
+  setting. Review compares against the base branch. Kept on purpose: `src-tauri/tauri.conf.json`,
+  icons and `@tauri-apps/cli`, which the release workflow's old-feed payload still uses.
+  Results: `scale-back-*`.
+- **Needs-you signals**: notification and Dock badge, ⌘J to the next lane that needs you, coordinator
+  stall line. **Usage-limit guard**: a lane waiting for a limit reset is not suspended or restarted.
+- **`read_report` / `list_reports`** MCP tools for coordinators.
+- **Terminal find** (⌘F, ⌘G, ⇧⌘G; `@xterm/addon-search` 0.16.0, `TerminalFindBar.tsx`).
+- **Scratch shell kept per lane** (`terminals.ts` `attachShell` / `releaseShellsExcept`,
+  `lib/scratch-shell.ts`): ends when the lane or project closes, on quit, or on `exit`. Shell ids are
+  `sh<n>`. User request: switching projects must not clear the terminal.
+- **Auto-restart on by default** (`lib/cli-update.ts`; a stored `'0'` turns it off) for a newer Claude
+  Code, and now for MCP changes: main fingerprints each lane's servers at spawn from files
+  (`electron/src/main/mcp-config.ts`), `lib/mcp-update.ts` decides. Added or edited server: offer and
+  auto-restart. Unapproved project `.mcp.json` server, or a removal: offer only.
+  Results: `mcp-change-probe-2026-12-09.md`, `mcp-change-restart-2026-12-09.md`.
+
+Tests on `main` @ dab62fb (the release commit adds only the version and notes): root 2537 passed,
+Electron 1196 passed, both typechecks clean, `build:main` clean. CI `build` runs only the root install,
+typecheck and renderer tests; the Electron tests run in the release workflow's `test` job.
+
+## Verification state
+
+- Nothing in 0.31.0 has been used in the real app. Each result file in `dev/results/` ends with a
+  "Needs the GUI" list.
+- First checks after installing:
+  1. A dispatch reaches a lane. A message shown as held on a lane that is plainly free means the hold
+     misread the lane; the pane states the reason.
+  2. A lane at a permission prompt is not typed into, and the message is sent once it is free.
+  3. `/clear` in a lane keeps it tracked.
+  4. The scratch terminal keeps its output across a project switch.
+  5. Adding an MCP server restarts an idle lane and the header names the server.
+- Lanes restart by themselves now when Claude Code updates or an MCP server changes. If that is
+  unwanted, the switch is in Preferences under "Claude Code and MCP updates".
+
+## Open
+
+1. Typing hold gaps: `/branch` renames the session so the lane loses its bus name; `CLAUDE_CONFIG_DIR`
+   from the shell profile is not seen; CLI offers on an idle screen report no dialog (only the
+   auto-mode default offer does); a stranded paste later shown as sent stays `undelivered`; the
+   coordinator gets no stall line for a lane at a startup screen.
+2. MCP restart, not built: adding servers through `/reload-plugins` without a restart; a lane still
+   running the old Operator MCP server after an Operator update; a badge for `failedMcpServers`.
+   Not detectable: claude.ai connector changes. Not covered: managed MCP files, policy entries by
+   command or URL.
+3. T3 review items not started: line comments in Review, a worktree setup step, a soak test
+   (`dev/results/t3-code-review-2026-12-07.md`).
+4. Code's `worktree_done` is refused ("Operator has no record of creating this worktree"), so its
+   worktree folder stays on disk and branch `operator/a96e00` is reused. The branch is fully merged.
+   Sixteen local `operator/*` branches remain (21 on origin). Twelve are merged. Four are not, each
+   one Design commit of proposals and mockups from 2026-12-07, parked with the Design work and not
+   to be deleted without Juan's word: `operator/19d880` (three game directions), `operator/3f53c0`
+   (whole-app proposals A and B), `operator/8c9c00` (Design view proposals), `operator/ba61c0`
+   (agents and roles as the game layer).
+5. Juan's decisions, not made: one scratch shell per project instead of per lane; pruning closed
+   tasks; stopping the old Tauri update feed; whether manual Restart stays disabled during a
+   usage-limit wait; whether coordinator turns started by Operator's own lines skip notifications;
+   whether `dev/results/scale-back-batch-2-review-2026-12-07.md` should drop the three other-project
+   names it lists (the repo already names them elsewhere).
+6. The 2026-12-05 open list below still stands, except item 4's Design view question, which is now
+   behind a setting.
+
+## Outside the repo this session
+
+- Prompt audit of the Claude Code configuration (2026-12-09). Three edits applied under `~/.claude`,
+  which affect every project: the `framer` skill description lost its "Mandatory precondition"
+  sentence; both `framer-project-<id>` skills had the compaction rule at line 68 rewritten;
+  `no-ai-slop/eval.md` lost one self-referential check. Framer's tool generates the Framer files and
+  may write the old text back. Flagged, not changed: a hardcoded temp folder in the Framer skills
+  that may not match this machine, and two stale generated project copies.
+- Research's lab left stale socket files in `/tmp/cc-socks/`; no lab process is running.
+
 # Handoff — 2026-12-05
 
 `main` = `4b8a72d` (pushed), tagged `electron-v0.30.0`. Release run 47541344380 succeeded on the first
