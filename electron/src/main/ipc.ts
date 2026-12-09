@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildArgs } from '../../../src/renderer/lib/launch-args'
+import { buildArgs, resumeIntoOf } from '../../../src/renderer/lib/launch-args'
 import { safeExt } from '../../../src/renderer/lib/paste-image'
 import { channel, eventChannel, SPEC, type ApiMethod } from '../shared/operator-api'
 import type { EventMethod, EventPayload, InvokeHandlers, SendHandlers } from '../shared/ipc-contract'
@@ -123,7 +123,7 @@ export function registerIpc(d: Deps): void {
     isAlive: (id) => d.terminals.isAlive(id),
     write: (id, data) => d.terminals.write(id, data),
     gateLane: (id) => d.transcript.gateLane(id),
-    noteGateRead: (id, bus) => d.transcript.noteGateRead(id, bus),
+    noteGateRead: (id, bus, pin, unpin) => d.transcript.noteGateRead(id, bus, pin, unpin),
     // The submission is typed: it is no longer owed, whether or not the renderer lives to say so.
     settle: (key) => laneHolds.apply({ kind: 'settle', key }),
   })
@@ -144,6 +144,9 @@ export function registerIpc(d: Deps): void {
       const o = launchOptions ?? {}
       const resumeId = o.resumeSessionId
       const sessionId = resumeId ? String(resumeId) : randomUUID()
+      // The conversation the lane's CLI was in at its suspend or restart, when it ran `/clear` or
+      // `/resume` (AgentSession `resumeId`). `--resume` opens it; the lane keeps `sessionId` as its key.
+      const resumeInto = resumeIntoOf(o)
       // S3 — the project altitude, resolved HERE rather than in the renderer.
       //
       // Both launch paths already stamp `projectId` (it rides to the tailer for reply scoping),
@@ -189,6 +192,7 @@ export function registerIpc(d: Deps): void {
         projectId: (o.projectId as string) ?? '',
         claudeVersion: spawned.claudeVersion,
         sessionsDir: descDir === defaultSessionsDir() ? undefined : descDir,
+        ...(resumeInto ? { resumeInto } : {}),
       })
       return spawned
     },

@@ -1,4 +1,4 @@
-import type { AgentSession, ArtifactReport, DispatchRecord } from '../../shared/types'
+import type { AgentSession, ArtifactReport, DispatchRecord, GateRefusal } from '../../shared/types'
 import { chipForOutcome, type OutcomeChip } from './dispatch-outcome'
 import { COORDINATOR_ROLE_IDS } from './dispatch'
 
@@ -244,8 +244,8 @@ export function isBetweenTurns(phase: string | null | undefined): boolean {
 
 // A DIALOG OPEN IN THE LANE (`dialogOpen`), or a startup screen (`startupScreen`), is not between turns
 // either, whatever the phase says: the dialog takes the keys.
-export function canAnnounceTo(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'> | undefined): boolean {
-  if (!session || session.status === 'ended' || session.dialogOpen || session.startupScreen) return false
+export function canAnnounceTo(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen' | 'sharedConversation'> | undefined): boolean {
+  if (!session || session.status === 'ended' || session.dialogOpen || session.startupScreen || session.sharedConversation) return false
   return isBetweenTurns(session.phase)
 }
 
@@ -264,20 +264,86 @@ const TYPEABLE_PHASES: ReadonlySet<string> = new Set(['idle', 'waiting', 'runnin
  *  shows a permission prompt (`approval`), a dialog (`dialogOpen`), a startup screen
  *  (`startupScreen`, review 2 N1), or a phase not in `TYPEABLE_PHASES`. An ended lane is never held:
  *  there is nothing to type into. */
-export function holdsTyping(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'>): boolean {
+export function holdsTyping(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen' | 'sharedConversation'>): boolean {
   if (session.status === 'ended') return false
-  return !!session.dialogOpen || !!session.startupScreen || !TYPEABLE_PHASES.has(session.phase)
+  // In another lane's conversation (review D1): a message would land where two lanes read it.
+  return !!session.dialogOpen || !!session.startupScreen || !!session.sharedConversation || !TYPEABLE_PHASES.has(session.phase)
 }
 
 /** Why a lane holds Operator's writes, as a phrase after its name ("Code is waiting for the user to
  *  approve a permission prompt"). For the dispatcher's note and the pane's held notice (review M3). */
-export function heldWhy(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'> | undefined): string {
+export function heldWhy(session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen' | 'sharedConversation'> | undefined): string {
   if (!session) return 'has not reported its state yet'
   if (session.startupScreen && session.status !== 'ended') return 'is waiting at a startup screen'
+  if (session.sharedConversation && session.status !== 'ended') return 'has opened a conversation another lane is using'
   if (session.phase === 'approval') return 'is waiting for the user to approve a permission prompt'
   if (session.phase === 'asking') return 'is waiting on a question only the user can answer'
   if (session.dialogOpen) return 'has a dialog open'
   return holdsTyping(session) ? `is in a state Operator does not know (${session.phase})` : 'has just closed a prompt'
+}
+
+/** How long main must have refused a lane's writes before the held Restart is offered when the lane's
+ *  session shows nothing that takes the keys (review F1). Long enough to outlast a prompt's settle
+ *  period and the second before a session update shows a prompt main already saw. */
+export const MAIN_HOLD_RESTART_MS = 10_000
+/** Main marks a lane `startupScreen` `STARTUP_SCREEN_MS` (10 s, main/transcript) after its spawn, on
+ *  the next tick, and the session reaches the renderer after that. A `not-started` hold waits this
+ *  long before Restart is offered (review D5), so the mark has been set when the lane is at a startup
+ *  screen. Measured from the hold, which began after the spawn: at least this long after it too. */
+export const NOT_STARTED_RESTART_MS = 10_000 + 2_000
+
+/** How long main's hold must have lasted before the held Restart is offered. */
+export function mainHoldRestartMs(mainHold: { reason?: GateRefusal } | undefined): number {
+  return mainHold?.reason === 'not-started' ? NOT_STARTED_RESTART_MS : MAIN_HOLD_RESTART_MS
+}
+
+/** Is the lane menu's held Restart offered (review 2 N2, review F1)? When the lane's session holds
+ *  typing (a prompt, a question, a dialog), or main has refused its writes for `MAIN_HOLD_RESTART_MS`
+ *  with nothing in the session to say why: the only other way out of either is Close. Never at a
+ *  startup screen, where a restart shows the same screen again. */
+export function heldRestartOffered(
+  session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen' | 'sharedConversation'> | undefined,
+  mainHold: { since: number; reason?: GateRefusal } | undefined,
+  nowMs: number,
+): boolean {
+  if (!session || session.status === 'ended' || session.startupScreen) return false
+  if (holdsTyping(session)) return true
+  return !!mainHold && nowMs - mainHold.since >= mainHoldRestartMs(mainHold)
+}
+
+/** The pane's line for messages held on a prompt or by main's gate (`DraftHoldNotice`). Worded from
+ *  the lane's session when it shows what holds them, else from the reason main gave (review F1): a
+ *  lane whose descriptor cannot be found or read is not "closing a prompt". */
+export function heldNotice(
+  count: string,
+  session: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen' | 'sharedConversation'> | undefined,
+  mainHold: { since: number; reason?: GateRefusal } | undefined,
+  nowMs: number,
+): string {
+  const restart = heldRestartOffered(session, mainHold, nowMs)
+  const shared = `${count}: this lane has opened a conversation another lane is using. They\u00a0are typed in once it leaves it.`
+  if (session?.sharedConversation && session.status !== 'ended') {
+    return `${shared}${restart ? ' Restart\u00a0it from its ⋯\u00a0menu to take it back to its own.' : ''}`
+  }
+  if (session && holdsTyping(session)) {
+    return `${count}: this lane ${heldWhy(session)}. They\u00a0are typed in once it closes.${restart ? ' If\u00a0no prompt shows here, restart the lane from its ⋯\u00a0menu.' : ''}`
+  }
+  const way = restart ? ' If\u00a0it does not clear, restart the lane from its ⋯\u00a0menu.' : ''
+  switch (mainHold?.reason) {
+    case 'no-descriptor':
+    case 'read-failed':
+      return `${count}: Operator can’t read this lane’s state. They\u00a0are typed in once it can.${way}`
+    case 'not-started':
+      return `${count}: this lane has not reported its state yet. They\u00a0are typed in once it does.${way}`
+    case 'unknown-status':
+      return `${count}: this lane is in a state Operator does not know. They\u00a0are typed in once it leaves it.${way}`
+    case 'waiting':
+      return `${count}: this lane shows a prompt. They\u00a0are typed in once it closes.${way}`
+    case 'shared-conversation':
+      return `${shared}${way}`
+    default:
+      return `${count}: this lane ${heldWhy(session)}. They\u00a0are typed in once it closes.${way}`
+  }
 }
 
 /** Is the lane mid-turn, for the submit queue's verdict (`busy`)? Anything not between turns,

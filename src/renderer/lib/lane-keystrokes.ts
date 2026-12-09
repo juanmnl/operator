@@ -106,6 +106,13 @@ export function draftEffect(e: DraftKey, state: DraftKeyState = {}, now = Date.n
 
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'])
 
+// Called when a lane's stranded flag (`markStranded`) is set or cleared (`onStrandedChange`).
+const strandedListeners = new Set<(terminalId: string) => void>()
+function unstrand(terminalId: string): void {
+  if (!stranded.delete(terminalId)) return
+  for (const fn of strandedListeners) { try { fn(terminalId) } catch { /* a listener must never break key tracking */ } }
+}
+
 function setDraft(terminalId: string, on: boolean): void {
   if (on === drafts.has(terminalId)) return
   if (on) drafts.add(terminalId)
@@ -190,8 +197,8 @@ export function noteDraftKey(terminalId: string, e: DraftKey, now = Date.now()):
     tail.set(terminalId, UNSEEN)
     if (e.key === 'Tab') { pickerMaybe.add(terminalId); triggerSeen.add(terminalId) }
   }
-  if (effect === 'draft') { unknown.delete(terminalId); stranded.delete(terminalId); setDraft(terminalId, true) }
-  else if (effect === 'clear') { unknown.delete(terminalId); stranded.delete(terminalId); setDraft(terminalId, false) }
+  if (effect === 'draft') { unknown.delete(terminalId); unstrand(terminalId); setDraft(terminalId, true) }
+  else if (effect === 'clear') { unknown.delete(terminalId); unstrand(terminalId); setDraft(terminalId, false) }
 }
 
 /** A paste lands in the composer too. `text` is what was pasted, when known: its last character is
@@ -199,7 +206,7 @@ export function noteDraftKey(terminalId: string, e: DraftKey, now = Date.now()):
 export function notePaste(terminalId: string, text?: string): void {
   prevKey.delete(terminalId)
   unknown.delete(terminalId)
-  stranded.delete(terminalId)
+  unstrand(terminalId)
   if (text) {
     append(terminalId, text.replace(/\r\n?/g, '\n'))
     judgePicker(terminalId, text)
@@ -224,7 +231,7 @@ export function draftUnknown(terminalId: string): boolean {
  *  terminal id would hold them forever. Also the forced delivery's clear: its CR sent the draft. */
 export function clearUnsentInput(terminalId: string): void {
   unknown.delete(terminalId)
-  stranded.delete(terminalId)
+  unstrand(terminalId)
   prevKey.delete(terminalId)
   tail.delete(terminalId)
   pickerMaybe.delete(terminalId)
@@ -237,7 +244,7 @@ export function clearUnsentInput(terminalId: string): void {
  *  list are unknown too, so a suggestion list is taken to be open. */
 export function restoreDrafts(terminalIds: Iterable<string>): void {
   for (const id of terminalIds) {
-    stranded.delete(id)
+    unstrand(id)
     unknown.add(id)
     tail.set(id, UNSEEN)
     pickerMaybe.add(id)
@@ -258,12 +265,21 @@ export function markStranded(terminalId: string, text: string, at: number): void
   // The keys cannot see what is in the composer now.
   tail.set(terminalId, UNSEEN)
   setDraft(terminalId, true)
+  for (const fn of strandedListeners) { try { fn(terminalId) } catch { /* a listener must never break key tracking */ } }
 }
 
 /** The unconfirmed submission this lane's draft flag stands for (`markStranded`), while no key has
  *  touched it since. */
 export function strandedSubmission(terminalId: string): { text: string; at: number } | undefined {
   return stranded.get(terminalId)
+}
+
+/** Called when a lane's stranded flag is set or cleared, however it clears (a key typed into it
+ *  makes the text the person's without a draft change). For the rail and the needs-you signal
+ *  (review F4). Returns the unsubscribe. */
+export function onStrandedChange(fn: (terminalId: string) => void): () => void {
+  strandedListeners.add(fn)
+  return () => { strandedListeners.delete(fn) }
 }
 
 /** Called on every draft change, with the lane and whether it now has one. Returns the unsubscribe. */

@@ -31,11 +31,20 @@ export function mcpConfigArg(execPath: string, appPath?: string, nodeScript?: st
   return JSON.stringify({ mcpServers: { operator: { command: execPath, args } } })
 }
 
+/** The conversation a resume opens when it is not the lane's key (`resumeSessionId`): the one the
+ *  lane's CLI moved to with `/clear` or `/resume` (AgentSession `resumeId`). Only for a resume, only a
+ *  session-id-shaped value, and not the key itself. */
+export function resumeIntoOf(o: Record<string, unknown>): string | undefined {
+  const key = o.resumeSessionId ? String(o.resumeSessionId) : ''
+  const into = o.resumeInto
+  return key && typeof into === 'string' && /^[0-9a-f-]{8,64}$/i.test(into) && into !== key ? into : undefined
+}
+
 export function buildArgs(o: Record<string, unknown> = {}, sessionId?: string): string[] {
   const args: string[] = []
   // Resume keeps the prior session id; a new session is pinned to a known uuid
   // so the backend can read exactly that transcript file.
-  if (o.resumeSessionId) args.push('--resume', String(o.resumeSessionId))
+  if (o.resumeSessionId) args.push('--resume', resumeIntoOf(o) ?? String(o.resumeSessionId))
   else if (sessionId) args.push('--session-id', sessionId)
   if (o.permissionMode && o.permissionMode !== 'default') {
     if (o.permissionMode === 'bypassPermissions') args.push('--dangerously-skip-permissions')

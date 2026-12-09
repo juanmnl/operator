@@ -142,7 +142,7 @@ describe('DashboardView wiring (review M3)', () => {
   })
 
   it('the held restart moves what the old pty was owed to the resumed lane', () => {
-    expect(view).toMatch(/if \(held\) submitQueue\.divert\(terminalId, \(text, o\) => \{ moved\.push\(\{ text, dropped: droppedByDivert\(o\) \}\) \}\)/)
+    expect(view).toMatch(/if \(held\) \{\s+submitQueue\.divert\(\s+terminalId,\s+\(text, o\) => \{ moved\.push\(\{ text, dropped: droppedByDivert\(o\) \}\) \},/)
     expect(view).toMatch(/if \(!next\) \{ reportUndeliveredRef\.current\(terminalId, text, 'ended', tab\); continue \}\s+void submitQueue\.submit\(next\.id, text\)\s+if \(dropped\) noteDroppedRef\.current\(tab, text, dropped, 'restarted'\)/)
   })
 })
@@ -151,9 +151,9 @@ describe('review 2 N2: the held restart', () => {
   const view = (import.meta.glob('../views/DashboardView.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../views/DashboardView.tsx']
   const base: LaneActionsInput = { active: true, live: true, closable: true, canSuspend: false }
 
-  it('is offered only when the lane\'s session holds typing, not for a hold only the queue or main has', () => {
-    expect(view).toMatch(/restartHeld: !!live && holdsTyping\(s\)( && !s\.startupScreen)?,/)
-    expect(view).toMatch(/const held = !!opts\?\.held && !!session && holdsTyping\(session\)\n/)
+  it('is offered when the lane\'s session holds typing, or main alone has held it 10 s (review F1); not for the queue\'s own hold', () => {
+    expect(view).toMatch(/restartHeld: !!live && heldRestartOffered\(s, submitQueue\.mainHold\(live\.id\), Date\.now\(\)\),/)
+    expect(view).toMatch(/const held = !!opts\?\.held && heldRestartOffered\(session, submitQueue\.mainHold\(terminalId\), Date\.now\(\)\)\n/)
     expect(view).not.toMatch(/restartHeld:[^\n]*heldForDialog/)
   })
 
@@ -240,19 +240,76 @@ describe('review 2 N2: the held restart', () => {
     expect(droppedByDivert({ onlyIf: () => true })).toBe('its idle-lane check')
   })
 
-  it('does not wake a held attachImages, clear or draft: the divert takes only submissions', async () => {
-    const { q, writes } = parked()
-    q.blocked('t1', true)
-    void q.attachImages('t1', ['/a.png'])
-    await turns()
-    q.divert('t1', () => {})
-    await turns(10)
-    expect(writes).toEqual([])
-  })
+  // Review F2 (2026-12-08): one of these parked at the head of the chain kept the submissions
+  // queued behind it from moving; they went to the old id after the kill and were reported lost.
+  for (const [name, park] of [
+    ['attachImages', (q: ReturnType<typeof createSubmitQueue>) => q.attachImages('t1', ['/a.png'])],
+    ['clearComposer', (q: ReturnType<typeof createSubmitQueue>) => q.clearComposer('t1', 2)],
+    ['draft', (q: ReturnType<typeof createSubmitQueue>) => q.draft('t1', 'keys')],
+  ] as const) {
+    it(`a divert wakes a ${name} parked at the head: it writes nothing, and the submissions behind it move at once`, async () => {
+      const { q, writes, c } = parked()
+      q.blocked('t1', true)
+      const head = park(q)
+      const a = q.submit('t1', 'first')
+      const b = q.submit('t1', 'second')
+      await turns()
+      const moved: Array<{ text: string; at: number }> = []
+      const divertedAt = c.now()
+      q.divert('t1', (text) => moved.push({ text, at: c.now() }))
+      await head
+      expect(await a).toBe(true)
+      expect(await b).toBe(true)
+      expect(moved.map((m) => m.text)).toEqual(['first', 'second'])
+      for (const m of moved) expect(m.at - divertedAt).toBeLessThan(DIALOG_POLL_MS)
+      // Dropped, not kept for later: they were for the composer that is going away.
+      q.divert('t1', undefined)
+      q.blocked('t1', false)
+      await turns(40)
+      expect(writes).toEqual([])
+    })
+
+    it(`a divert wakes a ${name} parked on main's refusal too`, async () => {
+      let refuse = true
+      const { q, writes } = parked({ refuse: () => refuse })
+      const head = park(q)
+      const a = q.submit('t1', 'first')
+      await turns()
+      const moved: string[] = []
+      q.divert('t1', (text) => moved.push(text))
+      await head
+      expect(await a).toBe(true)
+      expect(moved).toEqual(['first'])
+      refuse = false
+      q.divert('t1', undefined)
+      await turns(40)
+      expect(writes).toEqual([])
+    })
+  }
 
   it('the moved and resumed notes name what was left behind', () => {
     expect(view).toMatch(/else if \(dropped\) noteDroppedRef\.current\(tab, text, dropped, 'resumed'\)/)
     expect(view).toMatch(/text: `Moved to the \$\{how\} \$\{name\} without \$\{dropped\}`/)
+  })
+
+  // Review nit: a draft can be the person's own keys held at a suspended pane. A divert that stops it
+  // says so, and only for a draft.
+  it('a divert that stops a draft reports its text; a stopped clear or image paste does not', async () => {
+    const { q } = parked()
+    q.blocked('t1', true)
+    const parkedAll = [q.attachImages('t1', ['/a.png']), q.clearComposer('t1', 1), q.draft('t1', 'what I typed')]
+    await turns()
+    const dropped: string[] = []
+    q.divert('t1', () => {}, (text) => dropped.push(text))
+    await Promise.all(parkedAll)
+    expect(dropped).toEqual(['what I typed'])
+    q.divert('t1', undefined)
+  })
+
+  it('the restart and suspend paths say so', () => {
+    expect(view).toMatch(/\(text\) => noteDraftDroppedRef\.current\(tab, text, 'restarted'\)/)
+    expect(view).toMatch(/\(text\) => noteDraftDroppedRef\.current\(tab, text, 'suspended'\)\)/)
+    expect(view).toMatch(/text: `What you typed in \$\{name\} was not carried over when it \$\{how\}`/)
   })
 })
 

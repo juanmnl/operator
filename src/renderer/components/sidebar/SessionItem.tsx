@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useSyncExternalStore } from 'react'
+import { onStrandedChange, strandedSubmission } from '../../lib/lane-keystrokes'
 import { useHoverCard } from '../../lib/use-hover-card'
 import { AgentSession } from '../../../shared/types'
 import { StatusWave } from './StatusWave'
@@ -44,6 +45,9 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
   const inputRef = useRef<HTMLInputElement>(null)
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const status = sessionWaveStatus(session)
+  // A message of Operator's may be stuck in this lane's composer (lib/lane-keystrokes `markStranded`):
+  // nothing else reaches the lane until the person sends or clears it, so the rail says so (review F4).
+  const stranded = useSyncExternalStore(onStrandedChange, () => !!session.terminalId && !!strandedSubmission(session.terminalId))
 
   // Landing-style uppercase phase word shown on the right of each row (rendered
   // uppercase via CSS). Mirrors the `.sess-phase` label in ../Operator-landing.
@@ -55,13 +59,15 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
   // A lane suspended while idle (lib/idle-suspend) draws as ended, the dimmed orb, and says which
   // kind of ended it is: it comes back when you open it.
   const suspended = status === 'ended' && !!session.suspended
-  const phaseLabel = suspended ? 'suspended' : PHASE_LABEL[status] ?? status
+  // A question or a prompt is read first; the unsent message after it.
+  const unsent = stranded && status !== 'ended' && status !== 'asking' && status !== 'approval'
+  const phaseLabel = suspended ? 'suspended' : unsent ? 'unsent message' : PHASE_LABEL[status] ?? status
   // The status logo animates ONLY for busy work now (running/compacting), so the phase WORD
   // carries the states the motionless logo can't: a QUIET "your turn" for waiting (its orb no
   // longer pulses), plus muted active-work words and red for error. Idle alone shows no word —
   // a resting orb needs no label. Keeping the words muted avoids the loud "YOUR TURN" of old.
   const isRunning = status === 'running'
-  const needsYou = status === 'asking' || status === 'approval'
+  const needsYou = status === 'asking' || status === 'approval' || unsent
   const showPhase = status === 'running' || status === 'compacting' || status === 'waiting' || needsYou || status === 'error' || suspended
   // `asking you` and `waiting for approval` are the phase words that must be read to act, so they
   // are warning ink mixed into --fg (the plan meter's TONE_INK construction) and carry NO opacity.

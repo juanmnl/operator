@@ -847,6 +847,11 @@ describe('idle suspend: the tab a restored row comes back as (review L5)', () =>
     expect(isPlaceholderId(tab.id)).toBe(true)
   })
 
+  it('keeps the conversation the CLI had moved to, so the wake opens it (review F1)', () => {
+    expect(placeholderTab({ key: 'k', cwd: '/w', claudeSessionId: 'c', resumeInto: 'after-clear' }, ago(0))).toMatchObject({ resumeSessionId: 'c', resumeInto: 'after-clear' })
+    expect(placeholderTab({ key: 'k', cwd: '/w', claudeSessionId: 'c' }, ago(0))).not.toHaveProperty('resumeInto')
+  })
+
   it('stamps a row main listed but the renderer had not marked yet', () => {
     expect(placeholderTab({ key: 'k', cwd: '/w', claudeSessionId: 'c' }, ago(0)).idleSuspendedAt).toBe(ago(0))
   })
@@ -856,11 +861,12 @@ describe('idle suspend: the tab a restored row comes back as (review L5)', () =>
 // resume dropped it from the rail with no word.
 describe('a resume that found no conversation (QA D2)', () => {
   it('puts the tab back as suspended, with the same thread', () => {
-    const resumed = { id: 't7', key: 'k', ended: false, selfExited: undefined as boolean | undefined, idleSuspendedAt: undefined as string | undefined, resumeSessionId: undefined as string | undefined, quietSince: undefined as string | undefined }
+    const resumed = { id: 't7', key: 'k', ended: false, selfExited: undefined as boolean | undefined, idleSuspendedAt: undefined as string | undefined, resumeSessionId: undefined as string | undefined, resumeInto: undefined as string | undefined, quietSince: undefined as string | undefined }
     const exited = { ...resumed, ended: true, selfExited: true }
     expect(backToSuspended(exited, { suspendedAt: ago(5), claudeSessionId: 'c1', quietSince: ago(65) })).toEqual({
-      id: 't7', key: 'k', ended: true, selfExited: undefined, idleSuspendedAt: ago(5), resumeSessionId: 'c1', quietSince: ago(65),
+      id: 't7', key: 'k', ended: true, selfExited: undefined, idleSuspendedAt: ago(5), resumeSessionId: 'c1', resumeInto: undefined, quietSince: ago(65),
     })
+    expect(backToSuspended(exited, { suspendedAt: ago(5), claudeSessionId: 'c1', resumeInto: 'after-clear' }).resumeInto).toBe('after-clear')
   })
 
   it('the resume card leaves out rows known to have no turn, and keeps rows with no session id', () => {

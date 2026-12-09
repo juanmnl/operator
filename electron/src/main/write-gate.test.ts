@@ -61,6 +61,99 @@ describe('readLaneDescriptorSync', () => {
   })
 })
 
+// IDENTITY BY PROCESS (review F1; dev/results/in-lane-clear-probe-2026-12-08.md). `/clear`, `/resume`,
+// `/branch` and plan "clear context" give the same pid a new session id; `/fork` and `/background`
+// start another process that may share the name, the cwd and a `forkedFrom` link.
+describe('readLaneDescriptorSync: the lane is its process', () => {
+  const PTY = 21
+  const OTHER = '6f0c1d2a-0000-4000-8000-000000000002'
+
+  it('takes the pty\'s own descriptor whatever session id it carries (after /clear)', () => {
+    put(PTY, { sessionId: OTHER, kind: 'interactive', status: 'waiting', waitingFor: 'permission prompt' })
+    const r = read(lane({ ptyPid: PTY }))
+    expect(r.bus?.sessionId).toBe(OTHER)
+    expect(r.pin).toBeUndefined()
+  })
+
+  it('not when it started before the pty', () => {
+    put(PTY, { sessionId: OTHER, startedAt: SPAWNED - 5000 })
+    expect(read(lane({ ptyPid: PTY })).bus).toBeUndefined()
+  })
+
+  // Review D2: a `kind` a later CLI adds must not lose every lane. Only `bg` is refused, and only in
+  // the match by id: the pty's own process is the lane whatever it says.
+  it('takes a kind it does not know, on the pty\'s own pid and in the match by id', () => {
+    put(PTY, { sessionId: OTHER, kind: 'remote-something' })
+    expect(read(lane({ ptyPid: PTY })).bus?.pid).toBe(PTY)
+    unlinkSync(join(DIR, `${PTY}.json`))
+    put(35, { kind: 'remote-something' })
+    expect(read(lane()).bus?.pid).toBe(35)
+    expect(read(lane({ ptyPid: PTY, pinned: { pid: 35, startedAt: SPAWNED + 2000 } })).bus?.pid).toBe(35)
+  })
+
+  it('never another process linked by forkedFrom, name, cwd or session_id', () => {
+    put(31, { sessionId: OTHER, kind: 'interactive', forkedFrom: SID, name: 'operator-a20b--code', cwd: '/w', session_id: SID })
+    expect(read(lane({ ptyPid: PTY })).bus).toBeUndefined()
+    expect(read(lane()).bus).toBeUndefined()
+  })
+
+  it('never a background session on the lane\'s own id', () => {
+    put(32, { kind: 'bg' })
+    expect(read(lane({ ptyPid: PTY })).bus).toBeUndefined()
+  })
+
+  it('a match by id on another pid is pinned: that pid and start time only, from then on', () => {
+    put(33, { startedAt: SPAWNED + 3000 })
+    const first = read(lane({ ptyPid: PTY }))
+    expect(first.bus?.pid).toBe(33)
+    expect(first.pin).toEqual({ pid: 33, startedAt: SPAWNED + 3000 })
+    // The pinned process runs /clear: a new id, same pid and start time.
+    put(33, { sessionId: OTHER, startedAt: SPAWNED + 3000 })
+    expect(read(lane({ ptyPid: PTY, pinned: first.pin })).bus?.sessionId).toBe(OTHER)
+    // While the pinned process lives, another process on the lane's id is not the lane.
+    put(34, {})
+    expect(read(lane({ ptyPid: PTY, pinned: first.pin })).bus?.pid).toBe(33)
+  })
+
+  // Review D4: a pin is dropped once its process is gone, and the rules run again.
+  it('a pinned process that died, or whose pid was reused, is unpinned and the lane found again', () => {
+    const pinned = { pid: 4, startedAt: SPAWNED + 3000 } // `alive` says pid 4 is gone
+    put(PTY, { sessionId: OTHER })
+    expect(read(lane({ ptyPid: PTY, pinned }))).toMatchObject({ bus: { pid: PTY }, unpin: true })
+    unlinkSync(join(DIR, `${PTY}.json`))
+    put(36, { startedAt: SPAWNED + 9000 }) // pid 36 reused: another start time than the pin
+    put(37, { startedAt: SPAWNED + 4000 })
+    const r = read(lane({ ptyPid: PTY, pinned: { pid: 36, startedAt: SPAWNED + 3000 } }))
+    expect(r.unpin).toBe(true)
+    expect(r.bus?.pid).toBe(36)
+    expect(r.pin).toEqual({ pid: 36, startedAt: SPAWNED + 9000 })
+  })
+
+  it('a pinned process that lives but has no descriptor right now stays pinned', () => {
+    const r = read(lane({ ptyPid: PTY, pinned: { pid: 38, startedAt: SPAWNED + 3000 } }))
+    expect(r).toEqual({})
+  })
+
+  it('the writer tells the tailer to drop the pin', () => {
+    const tr = new Transcript()
+    tr.register('t9', { claudeSessionId: SID, cwd: '/w', projectId: 'p' })
+    tr.noteGateRead('t9', { pid: 40, sessionId: SID, socketPath: '/s', status: 'idle' }, { pid: 40, startedAt: 1 })
+    expect(tr.gateLane('t9')?.pinned).toEqual({ pid: 40, startedAt: 1 })
+    const w = createSubmitWriter({
+      isAlive: () => true, write: () => {}, gateLane: (id) => tr.gateLane(id),
+      noteGateRead: (id, b, pin, unpin) => tr.noteGateRead(id, b, pin, unpin),
+      read: () => ({ unpin: true }), log: () => {},
+    })
+    w('t9', 'a\r')
+    expect(tr.gateLane('t9')?.pinned).toBeUndefined()
+  })
+
+  it('no pin when the match by id is the pty\'s own process', () => {
+    put(PTY, {})
+    expect(read(lane({ ptyPid: PTY })).pin).toBeUndefined()
+  })
+})
+
 describe('gateVerdict', () => {
   const bus = (status: string, waitingFor?: string): BusSession => ({ pid: 1, sessionId: SID, socketPath: '/s', status, waitingFor })
 
@@ -151,8 +244,8 @@ describe('createSubmitWriter', () => {
 
   it('refuses at a permission prompt and writes nothing', () => {
     const { w, writes } = writer({ bus: bus('waiting', 'permission prompt') })
-    expect(w('t1', 'hello\r')).toBe('held')
-    expect(w('t1', '\r')).toBe('held')
+    expect(w('t1', 'hello\r')).toEqual({ held: 'waiting' })
+    expect(w('t1', '\r')).toEqual({ held: 'waiting' })
     expect(writes).toEqual([])
   })
 
@@ -172,9 +265,16 @@ describe('createSubmitWriter', () => {
     expect(settled).toEqual(['abc-t1-1'])
   })
 
+  it('says why it held, so the pane can say it (review F1)', () => {
+    expect(writer({}).w('t1', 'a\r')).toEqual({ held: 'no-descriptor' })
+    expect(writer({ error: true }).w('t1', 'a\r')).toEqual({ held: 'read-failed' })
+    expect(writer({}, lane({ descriptorSeen: false })).w('t1', 'a\r')).toEqual({ held: 'not-started' })
+    expect(writer({ bus: bus('compacting-ish') }).w('t1', 'a\r')).toEqual({ held: 'unknown-status' })
+  })
+
   it('settles nothing when it writes nothing: held or gone', () => {
     const held = writer({ bus: bus('waiting', 'permission prompt') })
-    expect(held.w('t1', 'hello\r', 'k1')).toBe('held')
+    expect(held.w('t1', 'hello\r', 'k1')).toEqual({ held: 'waiting' })
     expect(held.settled).toEqual([])
     const gone = writer({ bus: bus('idle') }, lane(), false)
     expect(gone.w('t1', 'hello\r', 'k2')).toBe('gone')
@@ -266,20 +366,20 @@ describe('two prompts in one turn: waiting → busy → waiting (review H2)', ()
         log: () => {},
         now: () => t,
       })
-      expect(w('t1', 'a\r')).toBe('held') // prompt 1 open
+      expect(w('t1', 'a\r')).toEqual({ held: 'waiting' }) // prompt 1 open
       t += 3000
       state.bus = bus('busy') // prompt 1 approved; prompt 2 opens 80 ms later
       expect(w('t1', 'a\r')).toBe('written') // 3 s since the last `waiting` read: nothing says otherwise
       writes.length = 0
       state.bus = bus('waiting', 'permission prompt')
       t += 250
-      expect(w('t1', 'a\r')).toBe('held') // prompt 2
+      expect(w('t1', 'a\r')).toEqual({ held: 'waiting' }) // prompt 2
       t += 80
       state.bus = bus('busy') // the gap between prompt 2 and prompt 3
-      expect(w('t1', 'a\r')).toBe('held')
+      expect(w('t1', 'a\r')).toEqual({ held: 'settling' })
       t += 250
       state.bus = bus('waiting', 'permission prompt') // prompt 3
-      expect(w('t1', 'a\r')).toBe('held')
+      expect(w('t1', 'a\r')).toEqual({ held: 'waiting' })
       expect(writes).toEqual([])
       t += 1600
       state.bus = bus('idle')

@@ -155,6 +155,13 @@ export interface AgentSession {
    *  draws before writing the descriptor. Nothing may be typed into it (main write-gate, review 2 N1).
    *  Absent when not. */
   startupScreen?: boolean
+  /** The conversation the lane's CLI is in now, when it is not `id`: it ran `/clear`, `/resume`,
+   *  `/branch` or a clear-context plan approval (main transcript `Track.follow`). What a suspend,
+   *  wake or restart resumes (`--resume`); `id` stays the lane's key. Absent when the same. */
+  resumeId?: string
+  /** The lane's CLI opened (`/resume`) a conversation another live lane is in. Operator does not
+   *  follow it there, and holds its writes to the lane until it leaves (review D1). Absent when not. */
+  sharedConversation?: boolean
   /** Cumulative token usage parsed from the transcript (absent until the first turn). */
   usage?: TokenUsage
 }
@@ -820,6 +827,9 @@ export interface SavedSession {
   sourceCwd?: string
   /** Latest Claude Code session id seen — enables "resume conversation". */
   claudeSessionId?: string
+  /** The conversation to `--resume` when it is not `claudeSessionId` (AgentSession `resumeId`): the
+   *  lane's CLI moved to it with `/clear` or `/resume`. `claudeSessionId` stays the row's key. */
+  resumeInto?: string
   /** The Claude Code version the lane's current process was spawned on (see lib/cli-update). */
   claudeVersion?: string
   /** Live pty id from the CURRENT backend run; stale (ignored) after a full restart. */
@@ -861,6 +871,8 @@ export interface PreviousRunInfo {
    *  yet (it ended in its first seconds). */
   lanes: Array<{
     key: string; claudeSessionId?: string; projectId?: string; roleId?: string; startedAt: string
+    /** The conversation to `--resume` when the lane's CLI had moved off `claudeSessionId`. */
+    resumeInto?: string
     /** Offered on the card, never auto-resumed: a carried lane from a clean quit, or one whose
      *  auto-resume was already handed out. */
     offerOnly?: boolean
@@ -1339,10 +1351,17 @@ export interface OwedSubmission {
   held?: boolean
 }
 
+/** Why main's write gate refused one of Operator's writes (electron/src/main/write-gate.ts
+ *  `gateVerdict`): the lane shows a prompt (`waiting`) or closed one a moment ago (`settling`); its
+ *  descriptor has a status Operator does not know; it was seen and cannot be found now
+ *  (`no-descriptor`); it has not been written yet (`not-started`); the folder could not be read; its
+ *  CLI is in a conversation another lane follows (`shared-conversation`, review D1). */
+export type GateRefusal = 'waiting' | 'settling' | 'unknown-status' | 'no-descriptor' | 'not-started' | 'read-failed' | 'shared-conversation'
+
 /** What main did with one of Operator's writes to a lane (`terminalSubmitWrite`,
- *  electron/src/main/write-gate.ts): `written` to the pty; `held`, nothing written, because the lane
- *  shows a prompt, question or dialog or its state could not be read; `gone`, the pty has ended. */
-export type SubmitWriteResult = 'written' | 'held' | 'gone'
+ *  electron/src/main/write-gate.ts): `written` to the pty; `{ held }`, nothing written, and why
+ *  (review F1); `gone`, the pty has ended. A bare `held` is the same refusal with no reason given. */
+export type SubmitWriteResult = 'written' | 'held' | { held: GateRefusal } | 'gone'
 
 /** What the renderer tells main about a lane's composer and its owed messages. */
 export type LaneHoldOp =

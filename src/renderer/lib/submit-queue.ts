@@ -16,7 +16,7 @@
 // Queues are PER TERMINAL: a dispatch to lane B never waits on lane A.
 
 import { stripControlChars } from '../../shared/control-chars'
-import type { SubmitWriteResult } from '../../shared/types'
+import type { GateRefusal, SubmitWriteResult } from '../../shared/types'
 import { hasUnsentInput, clearUnsentInput, markStranded } from './lane-keystrokes'
 
 /** Wrap text as a bracketed paste + CR — the "submit this message" byte sequence.
@@ -205,6 +205,10 @@ export function nudgeDelayFor(text: string, floorMs: number = SUBMIT_NUDGE_MS): 
   return Math.min(SUBMIT_NUDGE_MAX_MS, floorMs + Math.round((text.length / 1000) * SUBMIT_NUDGE_PER_1K_MS))
 }
 
+/** Main's answer was a refusal carrying its reason (`SubmitWriteResult`). */
+const isHeld = (r: unknown): r is { held: GateRefusal } =>
+  !!r && typeof r === 'object' && typeof (r as { held?: unknown }).held === 'string'
+
 export interface SubmitQueueDeps {
   /** Write Operator's bytes into the lane. The app's queue goes through main's gate
    *  (`terminalSubmitWrite`, electron/src/main/write-gate.ts), which answers `held` when the lane
@@ -337,8 +341,11 @@ export interface SubmitQueue {
    *  Setting it wakes a submission parked on a prompt, a draft or main's refusal (review 2 N2): the
    *  restart of a lane stuck at a prompt sets it, and a message left waiting for that prompt to
    *  close would otherwise go to the old id once the divert is cleared. The new owner gets the
-   *  submission's options too; it says so when it cannot carry them (`droppedByDivert`). */
-  divert(id: string, to: ((text: string, opts?: SubmitOptions) => void) | undefined): void
+   *  submission's options too; it says so when it cannot carry them (`droppedByDivert`).
+   *
+   *  A `draft` it wakes writes nothing. That can be the person's own keys held at a suspended pane
+   *  (lib/idle-suspend `typeHeldKeys`), so `onDraftDropped` is told its text, to say so. */
+  divert(id: string, to: ((text: string, opts?: SubmitOptions) => void) | undefined, onDraftDropped?: (text: string) => void): void
   /** Disarm any watchdog CR still pending for THIS terminal.
    *
    *  Interrupting has to call this. Claude Code restores the draft text into the composer
@@ -418,6 +425,9 @@ export interface SubmitQueue {
    *  main refused the last write: `unwritten` while the chain is held on it, else 0. `onHoldChange`
    *  fires when it may have changed. */
   heldForDialog(id: string): number
+  /** Main is refusing this lane's writes (`put`): since when, and the reason it gave (review F1).
+   *  Undefined once a write goes through. `onHoldChange` fires when it changes. */
+  mainHold(id: string): { since: number; reason?: GateRefusal } | undefined
   pending(id: string): { text: string; at: number } | undefined
   /** How many `submit`s for `id` are queued and not written yet, held or not.
    *
@@ -471,6 +481,8 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   const clearedAt = new Map<string, number>()
   // Terminals whose submissions go elsewhere — see `divert`.
   const diverted = new Map<string, (text: string, opts?: SubmitOptions) => void>()
+  // Told the text of a draft a divert stopped — see `divert`.
+  const draftDropped = new Map<string, (text: string) => void>()
   // Waits in progress per terminal that a divert ends early — see `nap`.
   const wakers = new Map<string, Set<() => void>>()
   /** Sleep `ms`, or less if `divert` is set for `id` meanwhile. */
@@ -497,10 +509,13 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   /** A dialog hold began or ended on `id`: its submissions read `held`, and the pane's notice redraws
    *  (review M3). Assigned below, once the ledger and listeners exist. */
   let dialogHoldChanged: (id: string, on: boolean) => void = () => {}
-  /** Wait, in the chain, until `id` no longer shows a prompt or dialog. `divertable`: or until its
-   *  submissions are diverted (only `submit` passes it; the divert takes only submissions). */
-  const untilTypeable = async (id: string, divertable = false) => {
-    const waits = () => holds(id) && !(divertable && diverted.has(id))
+  /** Wait, in the chain, until `id` no longer shows a prompt or dialog, or its writes are diverted
+   *  (a restart or wake is taking over). Every caller then checks `diverted`: a submission is handed
+   *  over, the other writes are dropped, since they were for the composer that is going away. All of
+   *  them wake on the divert, so nothing parked at the head of the chain keeps the submissions behind
+   *  it from moving (review F2). */
+  const untilTypeable = async (id: string) => {
+    const waits = () => holds(id) && !diverted.has(id)
     if (!waits()) return
     dialogHeld.add(id)
     dialogHoldChanged(id, true)
@@ -508,21 +523,28 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
     // The person's answer is the last thing that touched the pane, so the gap runs from it.
     lastAt.set(id, now())
   }
-  // Terminals whose last write main refused, until one goes through — see `heldInMain`.
-  const mainHeld = new Set<string>()
+  // Terminals whose last write main refused, until one goes through — see `heldInMain`. With when
+  // the refusals began and the last reason main gave (review F1).
+  const mainHeld = new Map<string, { since: number; reason?: GateRefusal }>()
   /** One write through main's gate. False when main refused it (`held`): nothing reached the pty.
    *  `gone` when the pty had ended: nothing was written, and there is nothing to wait for. */
   const put = async (id: string, data: string, key?: string): Promise<false | 'written' | 'gone'> => {
     const r = await deps.write(id, data, key)
-    if (r === 'held') return false
+    if (r === 'held' || isHeld(r)) return refused(id, isHeld(r) ? r.held : undefined)
     if (mainHeld.delete(id)) dialogHoldChanged(id, false)
     return r === 'gone' ? 'gone' : 'written'
+  }
+  const refused = (id: string, reason?: GateRefusal): false => {
+    const was = mainHeld.get(id)
+    if (!was) { mainHeld.set(id, { since: now(), reason }); dialogHoldChanged(id, true) }
+    else if (was.reason !== reason) { mainHeld.set(id, { since: was.since, reason }); holdChanged() }
+    return false
   }
   /** Main refused a write: the lane shows a prompt the session updates have not reported yet, or its
    *  state cannot be read. Wait one poll, counted as held on a dialog (`heldForDialog`) until a write
    *  goes through, then the caller asks again. */
   const heldInMain = async (id: string) => {
-    if (!mainHeld.has(id)) { mainHeld.add(id); dialogHoldChanged(id, true) }
+    if (!mainHeld.has(id)) refused(id)
     await nap(id, DIALOG_POLL_MS)
     lastAt.set(id, now())
   }
@@ -572,6 +594,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
         if (!paths.length) return
         for (;;) {
           await untilTypeable(id)
+          if (diverted.has(id)) return
           // Stripped for the same reason as `submitSequence`: a path is text from outside the app.
           if (await put(id, `\x1b[200~${stripControlChars(paths.join(' '))}\x1b[201~`)) return
           await heldInMain(id)
@@ -592,7 +615,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       const next = prev.then(async () => {
         for (;;) {
           await untilTypeable(id)
-          if (hasDraft(id)) return
+          if (diverted.has(id) || hasDraft(id)) return
           if (await put(id, clearComposerSequence(lines))) return
           await heldInMain(id)
         }
@@ -606,6 +629,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
         if (!text) return
         for (;;) {
           await untilTypeable(id)
+          if (diverted.has(id)) { draftDropped.get(id)?.(text); return }
           if (await put(id, `\x1b[200~${stripControlChars(text)}\x1b[201~`)) break
           await heldInMain(id)
         }
@@ -614,9 +638,11 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       chains.set(id, next.catch(() => {}))
       return next
     },
-    divert(id, to) {
-      if (!to) { diverted.delete(id); return }
+    divert(id, to, onDraftDropped) {
+      if (!to) { diverted.delete(id); draftDropped.delete(id); return }
       diverted.set(id, to)
+      if (onDraftDropped) draftDropped.set(id, onDraftDropped)
+      else draftDropped.delete(id)
       for (const wake of [...(wakers.get(id) ?? [])]) wake()
     },
     submitTyped(id, text) {
@@ -703,7 +729,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
                 // Their Enter is the last thing that touched the composer, so the gap runs from it.
                 lastAt.set(id, now())
               }
-              if (dialogHolds()) await untilTypeable(id, true)
+              if (dialogHolds()) await untilTypeable(id)
               // Diverted: nothing is typed into this lane, so there is no gap to keep.
               if (diverted.has(id)) break
               const last = lastAt.get(id)
@@ -884,6 +910,10 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
     },
     heldForDialog(id) {
       return dialogHeld.has(id) || mainHeld.has(id) ? unwrittenCount.get(id) ?? 0 : 0
+    },
+    mainHold(id) {
+      const h = mainHeld.get(id)
+      return h ? { ...h } : undefined
     },
     pending(id) {
       return awaiting.get(id)

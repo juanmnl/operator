@@ -51,6 +51,8 @@ export interface LastRunLane {
   /** Per run; kept to match worktree_release rows of that run at the next boot. */
   terminalId: string
   claudeSessionId?: string
+  /** The conversation to `--resume` when the lane's CLI had moved off `claudeSessionId` (`/clear`). */
+  resumeInto?: string
   projectId?: string
   roleId?: string
   cwd: string
@@ -189,7 +191,7 @@ export function previousRunInfo(prev: LastRun, autoResume: boolean): PreviousRun
     clean: prev.clean,
     lanes: [...prev.lanes]
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
-      .map(({ key, claudeSessionId, projectId, roleId, startedAt, offerOnly }) => ({ key, claudeSessionId, projectId, roleId, startedAt, ...(offerOnly ? { offerOnly } : {}) })),
+      .map(({ key, claudeSessionId, resumeInto, projectId, roleId, startedAt, offerOnly }) => ({ key, claudeSessionId, ...(resumeInto ? { resumeInto } : {}), projectId, roleId, startedAt, ...(offerOnly ? { offerOnly } : {}) })),
     released: prev.released.map((r) => r.key),
     ...(suspended.length ? { suspended } : {}),
     endedAt: prev.updatedAt,
@@ -257,6 +259,7 @@ export interface LiveLane {
   key: string
   cwd: string
   claudeSessionId?: string
+  resumeInto?: string
   projectId?: string
   roleId?: string
   startedAt: string
@@ -436,7 +439,7 @@ export class LastRunRecorder {
       }
       // Live and not released: a release it had was cancelled by new work, or it was resumed.
       this.released.delete(l.key)
-      lanes.push({ key: l.key, terminalId: l.terminalId, cwd: l.cwd, claudeSessionId: l.claudeSessionId, projectId: l.projectId, roleId: l.roleId, startedAt: l.startedAt })
+      lanes.push({ key: l.key, terminalId: l.terminalId, cwd: l.cwd, claudeSessionId: l.claudeSessionId, ...(l.resumeInto ? { resumeInto: l.resumeInto } : {}), projectId: l.projectId, roleId: l.roleId, startedAt: l.startedAt })
     }
     this.lanes = lanes
     const live = new Set(lanes.map((l) => l.key))

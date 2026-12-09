@@ -71,7 +71,7 @@ describe('needs you — notification and ⌘J', () => {
   it('is its own kind, between asking and waiting coordinators', () => {
     expect(needsYouKind(lane('a', 'approval'))).toBe('approval')
     expect(needsYouKind(lane('a', 'approval', { status: 'ended' }))).toBeNull()
-    expect(NEEDS_YOU_ORDER).toEqual(['asking', 'approval', 'startup', 'coordinator'])
+    expect(NEEDS_YOU_ORDER).toEqual(['asking', 'approval', 'startup', 'stranded', 'coordinator'])
     const q = needsYouQueue([lane('c', 'waiting', { roleId: 'operator' }), lane('b', 'approval'), lane('a', 'asking')])
     expect(q.map((l) => l.terminalId)).toEqual(['a', 'b', 'c'])
   })

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildArgs, mcpConfigArg } from './launch-args'
+import { buildArgs, mcpConfigArg, resumeIntoOf } from './launch-args'
 
 describe('buildArgs', () => {
   it('pins a new session id', () => {
@@ -8,6 +8,18 @@ describe('buildArgs', () => {
 
   it('resume takes precedence over a session id', () => {
     expect(buildArgs({ resumeSessionId: 'old' }, 'uuid-1')).toEqual(['--resume', 'old'])
+  })
+
+  // Review F1: after `/clear` the lane's CLI is in another conversation; the lane keeps its key.
+  it('a resume opens the conversation the CLI moved to, when one is given', () => {
+    const into = '7a1c0000-0000-4000-8000-000000000002'
+    expect(buildArgs({ resumeSessionId: 'old', resumeInto: into }, 'old')).toEqual(['--resume', into])
+    expect(resumeIntoOf({ resumeSessionId: 'old', resumeInto: into })).toBe(into)
+    // Not without a resume, not the key itself, not something that is not a session id.
+    expect(resumeIntoOf({ resumeInto: into })).toBeUndefined()
+    expect(buildArgs({ resumeInto: into }, 'uuid-1')).toEqual(['--session-id', 'uuid-1'])
+    expect(resumeIntoOf({ resumeSessionId: into, resumeInto: into })).toBeUndefined()
+    expect(resumeIntoOf({ resumeSessionId: 'old', resumeInto: '--dangerously-skip-permissions' })).toBeUndefined()
   })
 
   it('omits permission flag for default mode', () => {

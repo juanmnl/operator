@@ -21,7 +21,7 @@ import { operatorDir } from './store'
 import { summarize, firstLine } from './tool-summary'
 import { parseDispatches, parseReplies, directiveId } from './directives'
 import { isApiRequestLine } from './usage'
-import { waitingState, KNOWN_WAITING_FOR, type BusSession } from './session-bus'
+import { waitingState, laneDescriptor, pidAlive, KNOWN_WAITING_FOR, type BusSession } from './session-bus'
 
 /** How long after a lane's pty is spawned its missing descriptor is worth a log line. */
 const DESCRIPTOR_GRACE_MS = 30_000
@@ -54,6 +54,9 @@ export interface NewTrack {
   /** Where this lane's descriptors are: absent for the default folder, a path when its project sets
    *  `CLAUDE_CONFIG_DIR`, null when that value is not an absolute path and the folder cannot be told. */
   sessionsDir?: string | null
+  /** Resumed into another conversation than `claudeSessionId` (AgentSession `resumeId`): its file
+   *  is read from the start, as after an adoption, and the lane keeps `claudeSessionId` as its key. */
+  resumeInto?: string
 }
 
 
@@ -296,6 +299,12 @@ export function notifiedToolUseIds(text: string): string[] {
 /** How far a background task's own timestamp may sit before the track's creation and still be this
  *  process's: the CLI writes its clock, main reads its own. */
 const BACKGROUND_CLOCK_SLACK_MS = 5_000
+/** Rounding between the time a descriptor was read and a transcript timestamp; both are this
+ *  machine's clock. */
+const REPLAY_CLOCK_SLACK_MS = 1_000
+/** How many polls an adoption waits for the old file to stop growing (`poll`). Bounded: a file
+ *  another process keeps writing must not stall the switch for good (review D1). */
+const ADOPT_DRAIN_POLLS = 5
 
 /** The user's actual prompt text, or null. An array containing a tool_result is a RESULT turn,
  *  not a prompt — Claude Code uses the same `user` type for both. */
@@ -332,6 +341,27 @@ export class Track {
   continuedIn: string | null = null
   /** A move read in the current chunk, applied once the chunk is consumed. */
   private moveTo: string | null = null
+  /** When the move was written (the `continued-in` record's timestamp). */
+  private moveAtMs = 0
+  /** The session id the lane's own process now carries, when it is not the one being read
+   *  (`follow`): applied by `poll` once the file being read has nothing left. */
+  private adoptTo: string | null = null
+  /** When the lane's process was last seen on the id being read: the switch came after it. */
+  private onIdSinceMs = 0
+  /** Which records of the file being read were there before the switch to it (`isReplay`). */
+  private replay: { sinceMs: number; belowOffset: number; slackMs?: number } | null = null
+  /** The next adoption's boundary is exact (`follow` after a share): no clock slack. */
+  private exactSince = false
+  /** The record being applied is a replay (`isReplay`): it rebuilds derived state and emits nothing. */
+  private replaying = false
+  /** `continuedIn` is an id the lane's own process moved to (`follow`), not a `continued-in` move. */
+  private adopted = false
+  /** Polls the pending adoption has waited on the old file (`ADOPT_DRAIN_POLLS`). */
+  private adoptWaits = 0
+  /** The id the lane's own process is on when another live lane follows it (`share`), and that
+   *  lane's terminal. Not adopted (review D1). */
+  sharedId: string | null = null
+  sharedWith: string | null = null
   ended = false
   dirty = false
   lastPhase = ''
@@ -389,6 +419,9 @@ export class Track {
   approvalTool: string | undefined = undefined
   /** The pid of the descriptor that matched this lane last, so the write gate reads one file. */
   busPid: number | undefined = undefined
+  /** The process a match by id found when it was not the pty's own (session-bus `laneDescriptor`):
+   *  only that pid with that start time is this lane from then on. */
+  pinned: { pid: number; startedAt?: number } | undefined = undefined
   /** A descriptor has matched this lane at least once (main write-gate `GateLane.descriptorSeen`). */
   descriptorSeen = false
   /** No descriptor yet, `STARTUP_SCREEN_MS` after the spawn, on a CLI that writes one: Claude Code
@@ -430,7 +463,21 @@ export class Track {
 
   /** `spawnedAtMs`: when the pty this track follows was started. A resumed transcript still holds
    *  the background tasks of the process before it, which died with it and are never notified. */
-  constructor(readonly terminalId: string, readonly track: NewTrack, readonly spawnedAtMs = Date.now()) {}
+  constructor(readonly terminalId: string, readonly track: NewTrack, readonly spawnedAtMs = Date.now()) {
+    if (track.resumeInto && track.resumeInto !== track.claudeSessionId) {
+      this.continuedIn = track.resumeInto
+      this.adopted = true
+      // The resumed conversation's records were written by earlier processes. Those written while
+      // this lane followed it were announced then; the rest never were this lane's events.
+      this.replay = { sinceMs: spawnedAtMs, belowOffset: Number.MAX_SAFE_INTEGER }
+    }
+  }
+
+  /** The conversation to `--resume` when it is not the launch id: one the lane's own process moved
+   *  to (`follow`), not one a `continued-in` record named (that is a background session's). */
+  resumeTarget(): string | undefined {
+    return this.adopted && this.continuedIn && this.continuedIn !== this.sessionId ? this.continuedIn : undefined
+  }
 
   get sessionId(): string { return this.track.claudeSessionId }
 
@@ -495,7 +542,7 @@ export class Track {
     this.tasks.length = 0
     this.taskN = 0
     // `pending*` are outbound queues, not derived state — anything already parsed and not yet
-    // emitted still needs to go out, and the directive ids make a repeat harmless anyway.
+    // emitted still needs to go out. What the re-read finds again is not queued (`isReplay`).
   }
 
   /** The single choke point for a narration entry: assign its durable seq, queue it for the
@@ -529,11 +576,105 @@ export class Track {
     return seq
   }
 
+  /** The lane's own process carries `sessionId` now (session-bus `laneDescriptor`): `/clear`,
+   *  `/resume`, `/branch` and plan approval with "clear context" change it in place and write no
+   *  `continued-in` (dev/results/in-lane-clear-probe-2026-12-08.md). Either direction: `/resume` can
+   *  go back to the launch id. `nowMs` is when it was read. */
+  follow(sessionId: string, nowMs: number): void {
+    const wasShared = this.sharedId
+    if (wasShared !== null) {
+      this.sharedId = null
+      this.sharedWith = null
+      this.dirty = true
+      // The other lane wrote that conversation while both were in it: nothing in it from before now
+      // is this lane's to announce.
+      // Exact, with no clock slack: those records are the other lane's, however recent.
+      if (wasShared === sessionId) { this.onIdSinceMs = nowMs; this.exactSince = true }
+    }
+    const reading = this.continuedIn ?? this.sessionId
+    if (sessionId === reading) {
+      this.adoptTo = null
+      this.onIdSinceMs = nowMs
+      return
+    }
+    if (this.adoptTo === sessionId) return
+    if (!/^[0-9a-f-]{8,64}$/i.test(sessionId)) return
+    this.adoptTo = sessionId
+    this.adoptWaits = 0
+  }
+
+  /** The lane's own process is on `sessionId`, which the live lane on `withTerminal` follows: `/resume`
+   *  picked that lane's conversation (review D1). Not adopted: reading it would announce the other
+   *  lane's directives as this lane's, and resuming it would put two CLIs on one conversation. The
+   *  lane stays on the file it was reading, its resume target is unchanged, and main's gate holds
+   *  Operator's writes (`shared-conversation`), since a message typed in would land in a conversation
+   *  two lanes use. True when this is news. */
+  share(sessionId: string, withTerminal: string): boolean {
+    this.adoptTo = null
+    if (this.sharedId === sessionId && this.sharedWith === withTerminal) return false
+    this.sharedId = sessionId
+    this.sharedWith = withTerminal
+    this.dirty = true
+    return true
+  }
+
+  /** Does this lane follow `sessionId`: its launch id, the id it reads, or one it is about to adopt? */
+  follows(sessionId: string): boolean {
+    return this.sessionId === sessionId || this.continuedIn === sessionId || this.adoptTo === sessionId
+  }
+
+  /** The id whose transcript is read now. */
+  followedId(): string { return this.continuedIn ?? this.sessionId }
+
   async poll(): Promise<void> {
+    const processed = await this.read()
+    // Switch only once the old file has nothing left. What the last read found goes out with this
+    // tick's update first: a prompt read there is the delivery proof for a message submitted just
+    // before the switch, and the reset below would drop it from the session's messages. At most
+    // `ADOPT_DRAIN_POLLS` polls: a file something else keeps writing does not stop the switch.
+    if (this.adoptTo === null) return
+    if (processed && this.adoptWaits++ < ADOPT_DRAIN_POLLS) return
+    this.adoptWaits = 0
+    const id = this.adoptTo
+    this.adoptTo = null
+    const file = await findTranscript(id)
+    let size = 0
+    if (file) { try { size = (await stat(file)).size } catch { /* gone again */ } }
+    this.continuedIn = id === this.sessionId ? null : id
+    this.adopted = true
+    this.moveTo = null
+    this.file = file
+    this.offset = 0
+    this.replay = { sinceMs: this.onIdSinceMs || this.spawnedAtMs, belowOffset: size, ...(this.exactSince ? { slackMs: 0 } : {}) }
+    this.exactSince = false
+    this.resetForReread()
+    this.dirty = true
+    await this.read()
+  }
+
+  /** WAS THIS RECORD ALREADY IN THE FILE WHEN THE LANE SWITCHED TO IT? A resumed file holds the
+   *  conversation's old turns and a branched one opens with copies of them. Re-read, they rebuild
+   *  the derived state; as events (a directive, a delivery result, a prompt, a usage limit) they
+   *  happened before, so they must not fire again.
+   *
+   *  A copy carries `forkedFrom`. Otherwise its timestamp: the lane's process was still on the
+   *  previous id at `sinceMs`, so a record from before then was not written by this switch. A record
+   *  without one is judged by where it sits in the file. */
+  private isReplay(v: Record<string, unknown>, offset: number): boolean {
+    const r = this.replay
+    if (!r) return false
+    if (v.forkedFrom !== undefined && v.forkedFrom !== null) return true
+    const t = typeof v.timestamp === 'string' ? Date.parse(v.timestamp) : NaN
+    if (!Number.isNaN(t)) return t < r.sinceMs - (r.slackMs ?? REPLAY_CLOCK_SLACK_MS)
+    return offset < r.belowOffset
+  }
+
+  /** Read what the file has past `offset`. True when a record was applied. */
+  private async read(): Promise<boolean> {
     if (!this.file) this.file = await findTranscript(this.continuedIn ?? this.sessionId)
-    if (!this.file) return
+    if (!this.file) return false
     let fh
-    try { fh = await open(this.file, 'r') } catch { return }
+    try { fh = await open(this.file, 'r') } catch { return false }
     try {
       const { size } = await fh.stat()
       // A file that shrank was rotated or truncated: re-read from zero rather than seek past
@@ -545,7 +686,7 @@ export class Track {
       // are the sum of both. Latent there because transcripts do not normally shrink; caught
       // here by the rotation test, and cheaper to fix than to leave as a trap.
       if (size < this.offset) { this.offset = 0; this.resetForReread() }
-      if (size === this.offset) return
+      if (size === this.offset) return false
       const length = size - this.offset
       const buf = Buffer.alloc(length)
       const { bytesRead } = await fh.read(buf, 0, length, this.offset)
@@ -558,11 +699,19 @@ export class Track {
         // per line but the write is not atomic, so half a line is normal — parsing it would
         // drop the turn and advancing past it would lose it for good.
         if (!chunk.endsWith('\n')) break
+        const at = this.offset + consumed
         consumed += Buffer.byteLength(chunk, 'utf8')
         const line = chunk.trimEnd()
         // Request records carry no turn, prompt or tool state, and one is appended per model call.
         if (!line || isApiRequestLine(line)) continue
-        try { this.apply(JSON.parse(line)); processed = true } catch { /* not JSON — skip the line, keep the offset */ }
+        let v: Record<string, unknown>
+        try { v = JSON.parse(line) } catch { continue /* not JSON — skip the line, keep the offset */ }
+        if (!v || typeof v !== 'object') continue
+        this.replaying = this.isReplay(v, at)
+        try { this.apply(v); processed = true } catch { /* a record this tailer cannot read */ }
+        // A replayed prompt is not a new one (`isReplay`).
+        if (this.replaying) this.emittedPromptAt = this.lastPromptAt
+        this.replaying = false
       }
       this.offset += consumed
       if (processed) this.dirty = true
@@ -571,11 +720,16 @@ export class Track {
       if (this.moveTo) {
         this.continuedIn = this.moveTo
         this.moveTo = null
+        this.adoptTo = null
+        this.adopted = false
         this.file = null
         this.offset = 0
+        // The copied history is not new either; what was written after the move is.
+        this.replay = { sinceMs: this.moveAtMs || Date.now(), belowOffset: Number.MAX_SAFE_INTEGER }
         this.resetForReread()
         this.dirty = true
       }
+      return processed
     } finally {
       await fh.close().catch(() => {})
     }
@@ -631,6 +785,8 @@ export class Track {
     // A session id is a uuid; anything else is not looked up as a path.
     if (!/^[0-9a-f-]{8,64}$/i.test(next)) return
     this.moveTo = next
+    const at = typeof v.timestamp === 'string' ? Date.parse(v.timestamp) : NaN
+    this.moveAtMs = Number.isNaN(at) ? 0 : at
   }
 
   /** A prompt typed into a mid-turn lane leaves ONLY this — never a `user` turn — which is why
@@ -718,11 +874,13 @@ export class Track {
           // counts as delivered (`readDeliveryResult`), and its rule is that anything
           // unrecognised is a FAILURE — so swallowing the empty case here would turn the one
           // outcome that must not be lost into silence.
-          this.pendingDeliveries.push({
-            sessionId: this.sessionId, terminalId: this.terminalId,
-            to: sentTo, result: raw ?? '', ts: nowIso(),
-          })
-          this.dirty = true
+          if (!this.replaying) {
+            this.pendingDeliveries.push({
+              sessionId: this.sessionId, terminalId: this.terminalId,
+              to: sentTo, result: raw ?? '', ts: nowIso(),
+            })
+            this.dirty = true
+          }
         }
         if (raw) {
           const chars = [...raw].length
@@ -896,7 +1054,7 @@ export class Track {
       // such record has been seen on this machine, so the shape comes from the binary alone. Any
       // other assistant record means the model answered, so the wait is over. A record without a
       // timestamp sets nothing.
-      const limitAt = v.isApiErrorMessage === true && v.error === 'rate_limit' ? ts : ''
+      const limitAt = v.isApiErrorMessage === true && v.error === 'rate_limit' && !this.replaying ? ts : ''
       if (this.usageLimitAt !== limitAt) { this.usageLimitAt = limitAt; this.dirty = true }
       // EFFORT AS THE TRANSCRIPT REPORTS IT — a top-level sibling of `timestamp`, not something
       // inside `message`. Measured across 300 real transcripts: present on 68,972 of 69,022
@@ -959,7 +1117,7 @@ export class Track {
         if (typeof s !== 'string') continue
         // SENTINELS COME FROM `text` ONLY. A directive inside `thinking` is the model
         // considering one, not issuing it.
-        if (btype === 'text') {
+        if (btype === 'text' && !this.replaying) {
           for (const [role, task] of parseDispatches(s)) {
             this.pendingDispatches.push({ id: directiveId(this.sessionId, role, task), sessionId: this.sessionId, terminalId: this.terminalId, role, task })
             this.dirty = true
@@ -1086,6 +1244,8 @@ export class Track {
       dialogOpen: this.dialogOpen || undefined,
       startupScreen: this.startupScreen || undefined,
       usageLimitAt: this.usageLimitAt || undefined,
+      resumeId: this.resumeTarget(),
+      sharedConversation: this.sharedWith !== null || undefined,
     }
   }
 }
@@ -1102,6 +1262,9 @@ export interface TickOptions {
    *  or failing, reads as no descriptors: today's phases. `dir` names another folder than the
    *  default, for a lane whose project sets `CLAUDE_CONFIG_DIR`. */
   busSessions?: (dir?: string) => Promise<Map<string, BusSession>>
+  /** Every live descriptor, one per file (session-bus `readBusDescriptors`); used in place of
+   *  `busSessions` when given, since a lane is found by its process (`laneDescriptor`). */
+  busDescriptors?: (dir?: string) => Promise<BusSession[]>
 }
 
 /** Registry + tailer. `terminalSpawn` registers; the loop reads.
@@ -1111,6 +1274,11 @@ export interface TickOptions {
 export class Transcript extends EventEmitter {
   private readonly tracks = new Map<string, Track>()
   private timer: NodeJS.Timeout | null = null
+  /** The pid of a terminal's pty once it has started (Terminals `ptyPid`). A lane's CLI is that
+   *  process on every live lane probed, so its descriptor is `<pid>.json` (session-bus `laneDescriptor`). */
+  ptyPidOf: (terminalId: string) => number | undefined = () => undefined
+  /** Is a process alive (session-bus `pidAlive`)? A pinned lane whose process is gone is unpinned. */
+  pidAlive: (pid: number) => boolean = pidAlive
 
   register(terminalId: string, t: NewTrack): void {
     if (!this.tracks.has(terminalId)) this.tracks.set(terminalId, new Track(terminalId, t))
@@ -1159,17 +1327,44 @@ export class Transcript extends EventEmitter {
       sessionIds: t.continuedIn && t.continuedIn !== t.sessionId ? [t.continuedIn, t.sessionId] : [t.sessionId],
       spawnedAtMs: t.spawnedAtMs,
       pidHint: t.busPid,
+      ptyPid: this.ptyPidOf(terminalId),
       descriptorSeen: t.descriptorSeen,
       lastWaitingAt: t.lastWaitingAt,
+      pinned: t.pinned,
+      sharedConversation: t.sharedWith !== null || undefined,
       descriptorExpected: descriptorExpected(t.track.claudeVersion, t.track.sessionsDir),
       sessionsDir: t.track.sessionsDir ?? undefined,
     }
   }
 
-  /** The write gate read this lane's descriptor: remember where it was. */
-  noteGateRead(terminalId: string, bus: BusSession | undefined): void {
+  /** The conversation a restart or a resume after a crash should open, when it is not the launch id. */
+  resumeTarget(terminalId: string): string | undefined {
+    return this.tracks.get(terminalId)?.resumeTarget()
+  }
+
+  /** ADOPTION: the lane's own process on another id is the lane on that id (`Track.follow`), unless
+   *  another live lane follows that id (`Track.share`, review D1). A match by id is never adopted
+   *  from; it is only a sighting of the id being read. */
+  private sawOwn(t: Track, desc: BusSession, ptyPid: number | undefined): void {
+    if (desc.sessionId === t.followedId()) { t.follow(desc.sessionId, Date.now()); return }
+    const own = (ptyPid !== undefined && desc.pid === ptyPid) || desc.pid === t.pinned?.pid
+    if (!own) return
+    const other = [...this.tracks.values()].find((o) => o !== t && !o.ended && o.follows(desc.sessionId))
+    if (!other) { t.follow(desc.sessionId, Date.now()); return }
+    if (t.share(desc.sessionId, other.terminalId)) {
+      console.warn(`[transcript] ${t.terminalId}: its CLI is now in session ${desc.sessionId}, which lane ${other.terminalId} follows; not followed, and Operator's writes to it are held`)
+    }
+  }
+
+  /** The write gate read this lane's descriptor: remember where it was, and the process it pinned. */
+  noteGateRead(terminalId: string, bus: BusSession | undefined, pin?: { pid: number; startedAt?: number }, unpin?: true): void {
     const t = this.tracks.get(terminalId)
+    if (t && unpin) t.pinned = undefined
     if (!t || !bus) return
+    if (pin && !t.pinned) t.pinned = pin
+    // The same check as the tick, at the moment of writing: a `/resume` into another lane's
+    // conversation a moment ago holds this write too (review D1).
+    if (!t.ended) this.sawOwn(t, bus, this.ptyPidOf(terminalId))
     t.busPid = bus.pid
     t.descriptorSeen = true
     if (bus.status === 'waiting') t.lastWaitingAt = Date.now()
@@ -1194,18 +1389,20 @@ export class Transcript extends EventEmitter {
     // changes into its list (renderer lib/session-merge); `sessions()` still returns all of them.
     const changed: AgentSession[] = []
     // ONCE PER TICK, for every lane: one directory read, not one per track.
-    let bus: Map<string, BusSession> | null = null
-    try { bus = (await opts.busSessions?.()) ?? null } catch { bus = null }
+    const readDir = async (dir?: string): Promise<BusSession[] | null> => {
+      try {
+        if (opts.busDescriptors) return await opts.busDescriptors(dir)
+        const m = await opts.busSessions?.(dir)
+        return m ? [...m.values()] : null
+      } catch { return null }
+    }
+    const bus = await readDir()
     // Lanes under another `CLAUDE_CONFIG_DIR` write their descriptors there: each such folder is read
     // once per tick too, on first need.
-    const others = new Map<string, Map<string, BusSession> | null>()
-    const busFor = async (dir: string | null | undefined): Promise<Map<string, BusSession> | null> => {
+    const others = new Map<string, BusSession[] | null>()
+    const busFor = async (dir: string | null | undefined): Promise<BusSession[] | null> => {
       if (!dir) return dir === null ? null : bus
-      if (!others.has(dir)) {
-        let m: Map<string, BusSession> | null = null
-        try { m = (await opts.busSessions?.(dir)) ?? null } catch { m = null }
-        others.set(dir, m)
-      }
+      if (!others.has(dir)) others.set(dir, await readDir(dir))
       return others.get(dir) ?? null
     }
     for (const t of this.tracks.values()) {
@@ -1256,7 +1453,19 @@ export class Transcript extends EventEmitter {
       // Either id (review M2): the one the tailer follows, else the one the lane was launched with,
       // which is what the descriptor carries until the tailer has followed a `continued-in`.
       const laneBus = await busFor(t.track.sessionsDir)
-      const desc = laneBus?.get(t.continuedIn ?? t.sessionId) ?? (t.continuedIn ? laneBus?.get(t.sessionId) : undefined)
+      // The lane's own process (review F1): the pty's `<pid>.json` whatever session id it carries,
+      // else the match by id, pinned to that process.
+      const ptyPid = this.ptyPidOf(t.terminalId)
+      const found = laneBus && !t.ended ? laneDescriptor(laneBus, {
+        sessionIds: t.continuedIn && t.continuedIn !== t.sessionId ? [t.continuedIn, t.sessionId] : [t.sessionId],
+        spawnedAtMs: t.spawnedAtMs,
+        ptyPid,
+        pinned: t.pinned,
+      }, this.pidAlive) : {}
+      if (found.unpin) t.pinned = undefined
+      if (found.pin && !t.pinned) t.pinned = found.pin
+      const desc = found.bus
+      if (desc && !t.ended) this.sawOwn(t, desc, ptyPid)
       if (laneBus && !t.ended) this.noteDescriptor(t, desc)
       if (desc && !t.ended) {
         t.busPid = desc.pid

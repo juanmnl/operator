@@ -12,7 +12,7 @@ import { Transcript, type DispatchEvent, type ReplyEvent, type DeliveryEvent, ty
 import type { AgentSession, NarrationEntry } from '../../../src/shared/types'
 import { ChatStore, ArtifactStore } from './chat-store'
 import { QuitGuard, isBusy } from './quit'
-import { readBusSessions } from './session-bus'
+import { readBusDescriptors } from './session-bus'
 import { registerIpc, broadcast } from './ipc'
 import { startBench } from './bench'
 import { serve as serveMcp } from './mcp-serve'
@@ -370,6 +370,7 @@ function boot(): void {
     () => { void lastRun?.sync() },
   )
   transcript = new Transcript()
+  transcript.ptyPidOf = (id) => terminals?.ptyPid(id)
   chat = new ChatStore()
   artifacts = new ArtifactStore()
 
@@ -378,7 +379,11 @@ function boot(): void {
   lastRun = new LastRunRecorder({
     file: lastRunFile(),
     self: { pid: process.pid, startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString() },
-    lanes: () => terminals?.liveLanes() ?? [],
+    // With the conversation each lane's CLI is in now, when it moved off its launch id (`/clear`).
+    lanes: () => (terminals?.liveLanes() ?? []).map((l) => {
+      const resumeInto = transcript?.resumeTarget(l.terminalId)
+      return resumeInto ? { ...l, resumeInto } : l
+    }),
     openReleases: () => new Set((artifacts?.pendingReleases(String(process.pid)) ?? []).map((r) => r.terminalId)),
   })
   void lastRun.open({ releasesOf: (pid, since) => artifacts?.releasesOfRun(pid, since) ?? [] })
@@ -438,7 +443,7 @@ function boot(): void {
     submittedRecently: (id) => terminals!.submittedWithin(id, 5000),
     // Claude Code's own descriptors say when a lane shows a permission prompt or a dialog
     // (session-bus `waitingState`); the transcript cannot.
-    busSessions: readBusSessions,
+    busDescriptors: readBusDescriptors,
   })
 
   const quit = new QuitGuard(

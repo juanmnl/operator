@@ -1,8 +1,8 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { AgentSession } from '../../../shared/types'
 import { submitQueue } from '../../lib/submit-queue'
 import { draftUnknown, onDraftChange, strandedSubmission } from '../../lib/lane-keystrokes'
-import { heldWhy, holdsTyping } from '../../lib/comms'
+import { heldNotice, mainHoldRestartMs } from '../../lib/comms'
 
 // One subscription for both stores: a hold change, or a draft change (an unknown draft becomes a
 // known one at the first key typed into it, with the hold unchanged).
@@ -35,17 +35,39 @@ const subscribe = (fn: () => void) => {
  *  HELD ON A PROMPT (review M3). The same line says when messages wait because the lane shows a
  *  permission prompt, a question or a dialog, or its state is not known yet. No button: nothing may
  *  force a message into a prompt. The way out of a prompt that never closes (a stuck descriptor) is
- *  the lane menu's Restart, which is named only when the lane's session shows the prompt: the menu
- *  offers it only then (review 2 N2). */
-export function DraftHoldNotice({ terminalId, session }: { terminalId: string; session?: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'> }) {
+ *  the lane menu's Restart, named when the menu offers it (lib/comms `heldRestartOffered`).
+ *
+ *  HELD BY MAIN ALONE (review F1): main's gate refuses the writes and the session shows nothing that
+ *  takes the keys. The line says what main said (it cannot read the lane's state, say), and names
+ *  Restart once that has lasted 10 s.
+ *
+ *  IN ANOTHER LANE'S CONVERSATION (review D1): the lane's CLI `/resume`d a conversation a live lane
+ *  follows. Operator stays on the lane's own transcript and holds its writes; the line says so, with
+ *  no message waiting too, and names Restart, which resumes the lane's own conversation. */
+export function DraftHoldNotice({ terminalId, session }: { terminalId: string; session?: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen' | 'sharedConversation'> }) {
   const held = useSyncExternalStore(subscribe, () => submitQueue.heldForDraft(terminalId))
   const onPrompt = useSyncExternalStore(subscribe, () => submitQueue.heldForDialog(terminalId))
   const unknown = useSyncExternalStore(subscribe, () => draftUnknown(terminalId))
   const stranded = useSyncExternalStore(subscribe, () => !!strandedSubmission(terminalId))
+  // Main's refusal, and since when (review F1): the line is worded from its reason, and names the
+  // lane menu's Restart once it has lasted `mainHoldRestartMs`, so it redraws then.
+  const mainReason = useSyncExternalStore(subscribe, () => submitQueue.mainHold(terminalId)?.reason)
+  const mainSince = useSyncExternalStore(subscribe, () => submitQueue.mainHold(terminalId)?.since)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    if (mainSince === undefined) return
+    const left = mainSince + mainHoldRestartMs({ reason: mainReason }) - Date.now()
+    if (left <= 0) { setNowMs(Date.now()); return }
+    const t = setTimeout(() => setNowMs(Date.now()), left + 50)
+    return () => clearTimeout(t)
+  }, [mainSince, mainReason])
   // AT A STARTUP SCREEN (review 2 N1), shown with no message waiting too: the lane's first prompt rides
   // on its command line and waits behind the dialog, and nothing else in the app says so.
   const startup = !!session?.startupScreen && session.status !== 'ended'
-  if (!held && !onPrompt && !startup) return null
+  // IN ANOTHER LANE'S CONVERSATION (review D1), shown with no message waiting too: Operator neither
+  // follows the lane there nor types into it, and nothing else says so.
+  const shared = !!session?.sharedConversation && session.status !== 'ended'
+  if (!held && !onPrompt && !startup && !shared) return null
   const n = held || onPrompt
   const count = n === 1 ? '1 message waits' : `${n} messages wait`
   return (
@@ -71,10 +93,12 @@ export function DraftHoldNotice({ terminalId, session }: { terminalId: string; s
         }}
       >
         <span>
-          {startup && !held
+          {shared && !held && !n
+            ? 'This lane has opened a conversation another lane is using. Operator\u00a0does not follow it there or type into it. Restart\u00a0it from its ⋯\u00a0menu to take it back to its own conversation.'
+            : startup && !held
             ? `This lane is waiting at a startup screen. Answer\u00a0it here: Operator types nothing into it until it is gone${n ? ` (${count})` : ''}.`
             : !held
-            ? `${count}: this lane ${heldWhy(session)}. They\u00a0are typed in once it closes.${session && holdsTyping(session) && !session.startupScreen ? ' If\u00a0no prompt shows here, restart the lane from its ⋯\u00a0menu.' : ''}`
+            ? heldNotice(count, session, mainSince === undefined ? undefined : { since: mainSince, reason: mainReason }, Math.max(nowMs, Date.now()))
             : stranded
               ? `${count}: an earlier message from Operator may still be in this lane’s composer. Send\u00a0or clear it first`
               : unknown
