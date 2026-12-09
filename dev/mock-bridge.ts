@@ -447,6 +447,7 @@ export function installMockBridge() {
   const termDataCbs = new Set<(id: string, data: string) => void>()
   // Declared before `bridge` so explicitly-mocked methods can record into it too.
   const calls: Array<Record<string, unknown>> = []
+  const mockShells = new Map<string, { id: string; cwd: string }>()
 
   const bridge: Record<string, unknown> = {
     // --- subscriptions: push the fixture once, then stay quiet -------------------
@@ -776,6 +777,22 @@ export function installMockBridge() {
     // on must push to `calls` itself.
     terminalKill: async (id: string) => { calls.push({ fn: 'terminalKill', args: [id] }) },
     shellSpawn: async () => 'sh0',
+    // One scratch shell per owner, reused, as main does (Terminals.attachShell).
+    shellAttach: async (owner: string, cwd: string) => {
+      calls.push({ fn: 'shellAttach', args: [owner, cwd] })
+      const known = mockShells.get(owner)
+      if (known) return { id: known.id, cwd: known.cwd, fresh: false }
+      const id = `sh${mockShells.size}`
+      mockShells.set(owner, { id, cwd })
+      return { id, cwd, fresh: true }
+    },
+    shellRelease: async (owner: string) => { calls.push({ fn: 'shellRelease', args: [owner] }); mockShells.delete(owner) },
+    shellReleaseExcept: async (owners: string[]) => {
+      calls.push({ fn: 'shellReleaseExcept', args: [owners] })
+      let n = 0
+      for (const o of [...mockShells.keys()]) if (!owners.includes(o)) { mockShells.delete(o); n++ }
+      return n
+    },
     // --- the artifact plane ---------------------------------------------------------------
     // `?artifactStatus=<taskId>:<status>` queues ONE pending status event, exactly as a lane's
     // MCP server would have inserted it. The renderer's poller should apply it to the task and

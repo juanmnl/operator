@@ -57,6 +57,13 @@ declare global {
       terminalStart: (id: string, cols: number, rows: number) => void
       /** Spawn a plain interactive shell in `cwd` (toolbar scratch terminal); returns its id. */
       shellSpawn: (cwd: string) => Promise<string>
+      /** The scratch shell of `owner` (a lane's key): the one it has, or a new one in `cwd`. Main
+       *  keeps it, and its output, until it is released, the app quits or it exits by itself. */
+      shellAttach: (owner: string, cwd: string) => Promise<{ id: string; cwd: string; fresh: boolean }>
+      /** End `owner`'s scratch shell. */
+      shellRelease: (owner: string) => Promise<void>
+      /** End every scratch shell whose owner is not listed (lanes and projects closed). The number ended. */
+      shellReleaseExcept: (owners: string[]) => Promise<number>
       /** The person's own input: keys, paste, xterm's replies. Never checked against the lane's state. */
       terminalWrite: (id: string, data: string) => void
       /** OPERATOR'S OWN WRITES (lib/submit-queue): main reads the lane's session descriptor right

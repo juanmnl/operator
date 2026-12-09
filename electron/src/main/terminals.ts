@@ -140,14 +140,19 @@ export function activePortRanges(): PortRanges {
 
 export class TerminalManager {
   private readonly terminals = new Map<string, Managed>()
+  /** Scratch shells by owner (the renderer's lane key): one per session, kept while the sheet that
+   *  shows it is hidden or unmounted. See `attachShell`. */
+  private readonly shells = new Map<string, string>()
   private readonly portsByCwd = new Map<string, number>()
   private next = 0
 
   constructor(private readonly onData: DataSink, private readonly onExit: ExitSink, private readonly onLanesChanged: LanesChangedSink = () => {}) {}
 
-  /** `t0`, `t1`, … — the same id scheme the renderer's saved sessions already key on. */
-  private nextId(): string {
-    return `t${this.next++}`
+  /** `t<n>` for a lane (`t0`, `t1`, …, the scheme the renderer's saved sessions key on), `sh<n>` for a scratch shell. The renderer tells them apart by the prefix:
+   *  after a reload it re-attaches every live `t` pty as a lane tab and leaves `sh` ones to their
+   *  sheet (DashboardView, lib/idle-suspend `spawnStampsFromList`). */
+  private nextId(prefix: 't' | 'sh' = 't'): string {
+    return `${prefix}${this.next++}`
   }
 
   /** Keyed by CWD, not by terminal id: lanes in the same directory serve identical code, so
@@ -414,7 +419,7 @@ export class TerminalManager {
   /** A plain interactive shell in `cwd` — the toolbar's scratch terminal. No deferral: there
    *  is no startup banner wrapped to the wrong width to protect. */
   spawnShell(cwd: string): string {
-    const id = this.nextId()
+    const id = this.nextId('sh')
     const managed: Managed = { id, cwd, pty: null, pending: null, history: [], historyBytes: 0, sniffedPorts: new Set(), claudeVersion: null, out: this.outputFor(() => managed), exited: false }
     this.terminals.set(id, managed)
     const shell = loginShell()
@@ -431,10 +436,52 @@ export class TerminalManager {
       managed.exited = true
       managed.pty = null
       managed.out.close()
+      // The shell exited by itself (`exit`, Ctrl+D): it stays its owner's until the next open of
+      // the sheet, which starts a new one and drops this entry (`attachShell`).
       // A plain shell is not a lane; its exit is never a worktree trigger.
       this.onExit(id, exitCode, signal ?? 0, false)
     })
     return id
+  }
+
+  /** The scratch shell of `owner` (a lane's key), started in `cwd` if it has none or its last one
+   *  exited. THE SHELL BELONGS TO THE SESSION, NOT TO THE SHEET: the sheet unmounts when another
+   *  session or view is shown, and remounting reattaches to the same terminal, whose output this
+   *  side keeps (`history`). Ended by `releaseShell`, `releaseShellsExcept` (the lane or project
+   *  was closed), `killAll` (quit), or its own exit. `cwd` in the answer is where it was started. */
+  attachShell(owner: string, cwd: string): { id: string; cwd: string; fresh: boolean } {
+    const existing = this.shells.get(owner)
+    const t = existing ? this.terminals.get(existing) : undefined
+    if (existing && t && !t.exited && !t.killing) return { id: existing, cwd: t.cwd, fresh: false }
+    // The one it replaces exited by itself: drop its entry and retained output.
+    if (existing && t) void this.kill(existing)
+    const id = this.spawnShell(cwd)
+    this.shells.set(owner, id)
+    return { id, cwd, fresh: true }
+  }
+
+  /** End the scratch shell of `owner`, if it has one. */
+  async releaseShell(owner: string): Promise<void> {
+    const id = this.shells.get(owner)
+    if (!id) return
+    this.shells.delete(owner)
+    await this.kill(id)
+  }
+
+  /** End every scratch shell whose owner is not in `owners`: the renderer's open lanes, closed
+   *  lanes and closed or removed projects having left that list. The number ended. */
+  async releaseShellsExcept(owners: readonly string[]): Promise<number> {
+    const keep = new Set(owners)
+    const gone = [...this.shells.keys()].filter((o) => !keep.has(o))
+    await Promise.all(gone.map((o) => this.releaseShell(o)))
+    return gone.length
+  }
+
+  /** Owners with a scratch shell (tests, and the renderer's reconcile). */
+  shellOwners(): string[] { return [...this.shells.keys()] }
+
+  private forgetShell(id: string): void {
+    for (const [owner, sid] of this.shells) if (sid === id) this.shells.delete(owner)
   }
 
   write(id: string, data: string): void {
@@ -543,6 +590,7 @@ export class TerminalManager {
     // Same as the Rust path: removing the entry is what makes a second `terminal:exit`
     // impossible, and the frontend's exit path must not run twice.
     this.terminals.delete(t.id)
+    this.forgetShell(t.id)
     if (t.laneKey) this.onLanesChanged()
     // The lane is already out of `this.terminals` (line above), so what remains is every OTHER
     // live lane — see `shouldReleaseCwdPort` for the double-allocation this guards.
