@@ -54,6 +54,7 @@ import { AppShell } from '../components/AppShell'
 import { TerminalSurface } from '../components/terminal/TerminalSurface'
 import { getTerminal } from '../lib/terminal-registry'
 import { ShellSheet } from '../components/terminal/ShellSheet'
+import { scratchShellOwner, shellOwnersToKeep, withShellOpen, prunedShellState, type ShellOpenState } from '../lib/scratch-shell'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
 import { announcement, announceSkip, canAnnounceTo, holdsTyping, heldWhy, heldRestartOffered, isBetweenTurns, isMidTurnForDelivery, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
 import { SessionToolbar } from '../components/session/SessionToolbar'
@@ -530,24 +531,18 @@ export function DashboardView() {
     if (panelToggleBlocked(shown, designViewRef.current)) return
     setPanelOpen(!shown.panelOpen)
   }, [setPanelOpen])
-  // Scratch terminal (ShellSheet) — opens as a bottom sheet from the main actions
-  // footer. `shellStarted` keeps it MOUNTED after first open (so the shell +
-  // scrollback survive close→reopen); `shellOpen` slides it up/down.
-  const [shellStarted, setShellStarted] = useState(false)
-  const [shellOpen, setShellOpen] = useState(false)
+  // Scratch terminal (ShellSheet) — opens as a bottom sheet from the main actions footer. ONE PER
+  // SESSION (lib/scratch-shell): main keeps each session's shell and its output, keyed by the lane's
+  // key, until the lane or project is closed, the app quits or the shell exits. Shown or hidden is
+  // remembered per session too. Only the active session's sheet is mounted (two rendering at once
+  // overprinted each other); it unmounts on a switch without ending the shell, and comes back to
+  // the same one. `shellOwnerRef` is set below, once the active tab is known.
+  const [shellOpenBy, setShellOpenBy] = useState<ShellOpenState>({})
+  const shellOwnerRef = useRef<string | null>(null)
   // Preview mode (Interact ↔ Annotate) — lifted here so ⌘E can toggle it globally.
   const [previewAnnotate, setPreviewAnnotate] = useState(false)
-  const openShell = useCallback(() => { setShellStarted(true); setShellOpen(true) }, [])
-  const closeShell = useCallback(() => setShellOpen(false), [])
-
-  // The scratch shell is per-session: its state lived globally, so opening it once
-  // left it mounted+open (and a second ghostty canvas rendering → overprint) in EVERY
-  // session. Tear it down on session switch — the ShellSheet unmounts, killing its
-  // pty — so the hub belongs only to the session it was opened in.
-  useEffect(() => {
-    setShellOpen(false)
-    setShellStarted(false)
-  }, [activeSessionId])
+  const openShell = useCallback(() => setShellOpenBy((s) => withShellOpen(s, shellOwnerRef.current, true)), [])
+  const closeShell = useCallback(() => setShellOpenBy((s) => withShellOpen(s, shellOwnerRef.current, false)), [])
 
   // Drag the right panel's left edge to resize it — rAF-throttled, and the terminal
   // suspends fitting until release for a smooth drag.
@@ -6050,6 +6045,12 @@ export function DashboardView() {
     return () => window.removeEventListener('keydown', onKey)
   }, [handleNewSession, handleCloseSession, handleSelectSession, toggleSidebar, allSidebarSessions, activeSessionId, localTerminalIds, shortcutTerminals, sessions, handleShowGallery, activeProjectId, roleOf, customNames, pushToast, dismissToast])
 
+  // The scratch shell on screen is the active lane's (lib/scratch-shell): keyed by the lane's key,
+  // so a restart, suspend or wake keeps it.
+  const shellOwner = scratchShellOwner(terminals.find((t) => t.id === activeTerminalId), activeSessionId)
+  shellOwnerRef.current = shellOwner
+  const shellOpen = !!(shellOwner && shellOpenBy[shellOwner])
+
   // Esc closes the scratch terminal hub (ShellSheet) when it's open. Only mounted while open,
   // and CAPTURE phase + stopPropagation so it beats the sheet's xterm (which would otherwise
   // swallow Esc into the pty). With the hub closed there's no listener, so Esc reaches the
@@ -6469,6 +6470,17 @@ export function DashboardView() {
     void reportSuspended(terminals)
   }, [terminals, suspendedRestored, reportSuspended])
 
+  // A CLOSED LANE OR PROJECT TAKES ITS SCRATCH SHELL WITH IT. Every shell whose lane is no longer a
+  // tab, being restored, or owed from the last run is ended in main, and its open state dropped.
+  // Not before the launch restore has settled (`suspendedRestored` comes last): until then the tab
+  // list is not the session's, and a shell that survived a renderer reload would be ended.
+  useEffect(() => {
+    if (!suspendedRestored) return
+    const keep = shellOwnersToKeep(terminals, [...restoringKeysRef.current, ...pendingLanes.lastRun, ...pendingLanes.older])
+    void window.operator.shellReleaseExcept?.(keep)
+    setShellOpenBy((s) => prunedShellState(s, keep))
+  }, [terminals, pendingLanes, suspendedRestored])
+
   // ── AND PUTTING YOU BACK ──────────────────────────────────────────────────────────────────
   // ⚠ RUNS EXACTLY ONCE, AT LAUNCH. This is NOT "restore where I was" as a general rule, and the
   // distinction is load-bearing: `handleOpenProject` deliberately re-applies `landingFor` rather
@@ -6882,7 +6894,7 @@ export function DashboardView() {
       { id: 'next-needs-you', group: 'Session', label: 'Go to the next lane that needs you', detail: 'Lanes asking a question or holding an unsent message, then coordinators waiting on you, in every project', hint: '⌘J', run: jumpToNeedsYou },
       { id: 'toggle-sidebar', group: 'View', label: sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar', run: toggleSidebar },
       { id: 'gallery', group: 'View', label: 'All projects', hint: '⌘⇧O', run: handleShowGallery },
-      { id: 'scratch-shell', group: 'New', label: 'Open scratch terminal', run: () => { setShellStarted(true); setShellOpen(true) } },
+      { id: 'scratch-shell', group: 'New', label: 'Open scratch terminal', run: openShell },
     )
 
     // Per project: open its workspace, launch any lane, and start its queued backlog —
@@ -7829,8 +7841,10 @@ export function DashboardView() {
         {/* Scratch-terminal bottom sheet — mounted once opened, then only slid out of
             view on close so the shell persists. Lives inside the card → matches the
             main view's width, sits above the footer. */}
-        {shellStarted && contentMode === 'localTerminal' && activeSession && (
+        {shellOwner && shellOwner in shellOpenBy && contentMode === 'localTerminal' && activeSession && (
           <ShellSheet
+            key={shellOwner}
+            owner={shellOwner}
             cwd={activeSession.workingDirectory}
             theme={currentTheme.xterm}
             open={shellOpen}
