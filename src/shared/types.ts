@@ -944,12 +944,34 @@ export interface ManagedTerminal {
   projectId?: string
   /** The Claude Code version this pty was spawned on, recorded by the backend at spawn. */
   claudeVersion?: string | null
+  /** The MCP servers this pty's configuration named at spawn (electron/src/main/mcp-config.ts). */
+  mcpServers?: McpPrint | null
   /** Exited without Operator killing it (the agent quit, or it crashed). Absent while alive. */
   selfExit?: boolean
   /** When the backend spawned this pty, ISO. Outlives a renderer reload, unlike the renderer's own
    *  spawn stamps (lib/idle-suspend `spawnedAt`). */
   startedAt?: string
 }
+
+// MCP configuration a lane was spawned with (electron/src/main/mcp-config.ts, lib/mcp-update)
+
+/** Where a server is defined. Plugin servers are keyed `plugin:<plugin>:<server>`, as `/mcp` names them. */
+export type McpScope = 'user' | 'local' | 'project' | 'plugin'
+
+/** `on`: Claude Code starts it. `pending`: a project `.mcp.json` server nobody approved or rejected,
+ *  so startup asks. `off`: disabled, rejected, or denied by policy. */
+export type McpServerState = 'on' | 'pending' | 'off'
+
+export interface McpServerPrint {
+  /** Keyed hash of the entry with `${VAR}` expanded in the lane's environment. Equal hashes mean the
+   *  same definition; the value says nothing else and is only compared. */
+  hash: string
+  scope: McpScope
+  state: McpServerState
+}
+
+/** Server name -> its print. Computed from files only, by one function, at spawn and later. */
+export type McpPrint = Record<string, McpServerPrint>
 
 // Folder Preferences types
 

@@ -131,3 +131,22 @@ describe('a scratch shell is not a lane', () => {
     expect(tm.liveLanes().map((l) => l.terminalId)).toEqual([lane.terminalId])
   })
 })
+
+describe('MCP prints are for lanes only (mcp-config.ts)', () => {
+  it('a lane is read with its pty env and plugin layer; a shell is not read; the print is listed with the version', async () => {
+    const { tm } = await manager()
+    tm.attachShell('lane-a', dir)
+    const lane = await tm.spawn({ cwd: dir, args: [], sessionId: 's-2', tuiMode: 'default', colorScheme: 'dark', laneKey: 'k2', env: { LABVAR: 'fromenv' }, enabledPlugins: { 'p1@mk': true } })
+    const read = tm.mcpLanes()
+    expect(read.map((l) => l.id)).toEqual([lane.terminalId])
+    expect(read[0].env.LABVAR).toBe('fromenv')
+    expect(read[0].enabledPlugins).toEqual({ 'p1@mk': true })
+    const print = { alpha: { hash: 'h1', scope: 'project' as const, state: 'on' as const } }
+    tm.setMcpServers(lane.terminalId, print)
+    expect(tm.list().find((t) => t.id === lane.terminalId)?.mcpServers).toEqual(print)
+    // An exited lane is not read again.
+    tm.start(lane.terminalId, 80, 24)
+    ptys[ptys.length - 1].exit(0)
+    expect(tm.mcpLanes()).toEqual([])
+  })
+})

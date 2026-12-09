@@ -32,6 +32,8 @@ import { writeSessionSettings, writeSessionNote, type SkillMode } from './sessio
 import { OutputBatcher } from './pty-batch'
 import { portRangesFor, type PortRanges } from './port-ranges'
 import { operatorDir } from './store'
+import type { McpLane } from './mcp-config'
+import type { McpPrint } from '../../../src/shared/types'
 
 /** Same cap as `HISTORY_CAP` in lib.rs — 256KB of retained output per pty, replayed when a
  *  pane re-attaches after a renderer reload. Trimmed with the same hysteresis (let it reach
@@ -104,6 +106,12 @@ interface Managed {
   sniffedPorts: Set<number>
   /** Claude Code version at spawn — see `SpawnOptions.claudeVersion`. */
   claudeVersion: string | null
+  /** The MCP servers its configuration named at spawn (mcp-config.ts), set by `setMcpServers`.
+   *  Undefined until then; null when it could not be read. */
+  mcpServers?: McpPrint | null
+  /** What the MCP print is computed from: the pty's environment and the lane's own plugin layer.
+   *  Lanes only; a scratch shell has neither, which keeps it out of `mcpLanes`. Never logged. */
+  mcpInput?: { env: Readonly<Record<string, string | undefined>>; enabledPlugins?: Readonly<Record<string, boolean>> }
   /** The roster lane it was launched for, when it was one — names it in refusals. */
   roleId?: string
   /** ms of the last pty chunk, for `activeWithin`. */
@@ -366,7 +374,7 @@ export class TerminalManager {
     const cols = clamp(o.cols, 20, 500) ?? DEFAULT_COLS
     const rows = clamp(o.rows, 5, 200) ?? DEFAULT_ROWS
 
-    const managed: Managed = { id, laneKey: o.laneKey, projectId: o.projectId ?? undefined, startedAt: new Date().toISOString(), cwd: o.cwd, sessionId: o.sessionId, pty: null, pending: null, history: [], historyBytes: 0, devPort, cdpPort, sniffedPorts: new Set(), claudeVersion: o.claudeVersion ?? null, roleId: o.roleId ?? undefined, out: this.outputFor(() => managed), exited: false }
+    const managed: Managed = { id, laneKey: o.laneKey, projectId: o.projectId ?? undefined, startedAt: new Date().toISOString(), cwd: o.cwd, sessionId: o.sessionId, pty: null, pending: null, history: [], historyBytes: 0, devPort, cdpPort, sniffedPorts: new Set(), claudeVersion: o.claudeVersion ?? null, roleId: o.roleId ?? undefined, out: this.outputFor(() => managed), exited: false, mcpInput: { env, enabledPlugins: o.enabledPlugins } }
     this.terminals.set(id, managed)
     if (cdpPort) this.cdpReserving.delete(cdpPort)
 
@@ -635,10 +643,12 @@ export class TerminalManager {
     } catch { /* a diagnostic that throws is worse than one that is missing */ }
   }
 
-  list(): Array<{ id: string; pid: number; cwd: string; command: string; alive: boolean; selfExit?: boolean; devPort?: number; claudeVersion: string | null; startedAt?: string }> {
+  list(): Array<{ id: string; pid: number; cwd: string; command: string; alive: boolean; selfExit?: boolean; devPort?: number; claudeVersion: string | null; mcpServers?: McpPrint | null; startedAt?: string }> {
     return [...this.terminals.values()].map((t) => ({
       // Reported so a tab re-attached after a renderer reload still knows its lane's version.
       claudeVersion: t.claudeVersion,
+      // And its MCP servers at spawn, for the same reason.
+      mcpServers: t.mcpServers,
       // And when it started: the renderer counts a lane's spawn as activity, so a lane resumed
       // a moment before a reload is not suspended again on its old transcript time.
       startedAt: t.startedAt,
@@ -652,6 +662,23 @@ export class TerminalManager {
       selfExit: t.selfExit,
       devPort: t.devPort,
     }))
+  }
+
+  /** Record a lane's MCP print at spawn (ipc.ts, after `spawn`). */
+  setMcpServers(id: string, print: McpPrint | null): void {
+    const t = this.terminals.get(id)
+    if (t && t.mcpInput) t.mcpServers = print
+  }
+
+  /** One live lane as the MCP watcher reads it, or null (a shell, an exited or unknown id). */
+  mcpLane(id: string): McpLane | null {
+    const t = this.terminals.get(id)
+    return t && t.mcpInput && !t.exited ? { id: t.id, cwd: t.cwd, ...t.mcpInput } : null
+  }
+
+  /** Every live lane, for the MCP watcher's poll. Scratch shells have no `mcpInput`. */
+  mcpLanes(): McpLane[] {
+    return [...this.terminals.keys()].map((id) => this.mcpLane(id)).filter((l): l is McpLane => !!l)
   }
 
   history(id: string): string {

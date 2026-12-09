@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useMemo, useRef, useReducer, useSyncExternalStore } from 'react'
-import { AgentSession, SavedSession, Project, ProjectPatch, Role, ProjectTask, SessionConfig, DispatchRecord, ArtifactReport, EffortLevel, GoneCheckout, OwedSubmission } from '../../shared/types'
+import { AgentSession, SavedSession, Project, ProjectPatch, Role, ProjectTask, SessionConfig, DispatchRecord, ArtifactReport, EffortLevel, GoneCheckout, OwedSubmission, McpPrint } from '../../shared/types'
 import { resolveProject } from '../lib/resolve-project'
 import { LaneInstructionsDialog } from '../components/session/LaneInstructionsDialog'
 import { orchestrationNote, modelFamilyLabel, migrateLegacyCoordinator, migrateStockCharters, presetFor, rolePresets, isCoordinator, reorderRoles, laneFromTeam } from '../lib/roster'
@@ -109,9 +109,10 @@ import {
 } from '../lib/session-layout'
 import { applyGridPreset, coerceGridSpec, DEFAULT_GRID_SPEC, type GridSpec } from '../../shared/layout-grid'
 import {
-  isOutOfDate, restartable, canRestartLane, pickAutoRestart, restartLaunchOptions, replaceTab, rekeyTasks,
-  cliUpdateLabel, autoRestartEnabled, AUTO_RESTART_TICK_MS, type RestartCandidate,
+  restartGate, canRestartLane, pickAutoRestart, restartLaunchOptions, replaceTab, rekeyTasks,
+  autoRestartEnabled, AUTO_RESTART_TICK_MS, type RestartCandidate,
 } from '../lib/cli-update'
+import { diffMcp, mcpAutoRestart, laneUpdate, laneUpdateLabel, laneUpdateHead, laneUpdateMenuLabel, laneUpdateDetail } from '../lib/mcp-update'
 
 /** Who asked for a project upsert. `user` may lift a shelf and cancel a forget; `background`
  *  may do neither. Default is `background` — a new call site opts IN to the destructive
@@ -153,6 +154,9 @@ interface TerminalTab {
   /** The Claude Code version this tab's pty was spawned on, recorded by the backend. Compared with
    *  the installed version to offer a restart (lib/cli-update). Null when it could not be read. */
   claudeVersion?: string | null
+  /** The MCP servers its configuration named at spawn, recorded by the backend. Compared with the
+   *  files now to offer a restart (lib/mcp-update). Null or absent when it could not be read. */
+  mcpServers?: McpPrint | null
   /** The pty exited without Operator killing it: the agent quit, or it crashed. A relaunch does
    *  not offer it again. A pty killed by quit, close or restart is not this. */
   selfExited?: boolean
@@ -3191,6 +3195,7 @@ export function DashboardView() {
             reattached: true, // replay buffered scrollback on mount
             // Off the pty too: the version it was spawned on survives a renderer reload there.
             claudeVersion: t.claudeVersion ?? null,
+            mcpServers: t.mcpServers ?? null,
             selfExited: t.selfExit,
           }
         })
@@ -3560,6 +3565,7 @@ export function DashboardView() {
         fanIndex: fanGroup ? i + 1 : count === 1 ? opts?.resume?.fanIndex : undefined,
         fanTotal: fanGroup ? count : undefined,
         claudeVersion: result.claudeVersion ?? null,
+        mcpServers: result.mcpServers ?? null,
       }
       setTerminals((prev) => [...prev, tab])
       spawned.push(tab)
@@ -4002,6 +4008,7 @@ export function DashboardView() {
         roleId: saved.roleId,
         fanIndex: saved.fanIndex,
         claudeVersion: result.claudeVersion ?? null,
+        mcpServers: result.mcpServers ?? null,
       }
       setTerminals((prev) => [...prev, tab])
       // Now, not at the next render: the claim is released below, and a restore that starts in
@@ -4275,10 +4282,25 @@ export function DashboardView() {
     return () => { live = false; off?.() }
   }, [])
 
+  // MCP CONFIGURATION CHANGED UNDER A RUNNING LANE (lib/mcp-update). Main records each lane's servers
+  // at spawn and pushes what the files name now when that moves, by terminal id.
+  const [mcpNow, setMcpNow] = useState<Record<string, McpPrint | null>>({})
+  const mcpNowRef = useRef(mcpNow)
+  mcpNowRef.current = mcpNow
+  useEffect(() => {
+    let live = true
+    Promise.resolve(window.operator.mcpServersNow?.())
+      .then((p) => { if (live && p) setMcpNow(p) })
+      .catch(() => { /* no reading: no restart offered */ })
+    const off = window.operator.onMcpServers?.((p) => setMcpNow(p))
+    return () => { live = false; off?.() }
+  }, [])
+
   /** A tab as the restart decisions see it. Off refs, so the auto-restart timer reads the present. */
   const restartCandidateOf = useCallback((tab: TerminalTab): RestartCandidate => ({
     terminalId: tab.id,
     claudeVersion: tab.claudeVersion,
+    mcpAuto: mcpAutoRestart(diffMcp(tab.mcpServers, mcpNowRef.current[tab.id])),
     ended: tab.ended,
     session: sessionsRef.current.find((s) => s.terminalId === tab.id),
     pendingSubmission: owesSubmission(submitQueue, tab.id),
@@ -4320,6 +4342,8 @@ export function DashboardView() {
       cwd: result.cwd,
       effortLevel: effort,
       claudeVersion: result.claudeVersion ?? null,
+      // A restart reads the files again: the new process has the servers they name now.
+      mcpServers: result.mcpServers ?? null,
       ended: undefined,
       reattached: undefined,
       selfExited: undefined,
@@ -4643,10 +4667,12 @@ export function DashboardView() {
   })
 
   // AUTO-RESTART, on unless switched off in Preferences (read per tick, so the switch applies at
-  // once). One lane per tick, never while another restart is in flight, never a lane mid-turn or
-  // blocked on a permission prompt — `pickAutoRestart` owns all of that.
+  // once). For a new Claude Code, and for MCP servers added or edited since a lane started (not one
+  // that needs approval, not a removal: lib/mcp-update `mcpAutoRestart`). One lane per tick, never
+  // while another restart is in flight, never a lane mid-turn or blocked on a permission prompt —
+  // `pickAutoRestart` owns all of that.
   useEffect(() => {
-    if (!installedClaudeVersion || !reattachDone) return
+    if (!reattachDone) return
     const tick = () => {
       if (!autoRestartEnabled()) return
       const lane = pickAutoRestart(terminalsRef.current.map(restartCandidateOf), installedClaudeVersion, restartingRef.current.size > 0)
@@ -6771,22 +6797,22 @@ export function DashboardView() {
       })
     })
 
-    // Lanes on an older Claude Code than the one installed, while they can be restarted.
-    if (installedClaudeVersion) {
-      for (const t of terminals) {
-        if (!restartable(restartCandidateOf(t), installedClaudeVersion)) continue
-        const s = allSidebarSessions.find((x) => x.terminalId === t.id)
-        const project = t.projectId ? projects.find((p) => p.id === t.projectId) : undefined
-        const role = t.roleId ? project?.roster?.find((r) => r.id === t.roleId) : undefined
-        const name = s ? sessionLabel({ session: s, role, customName: customNames[s.id], fallback: s.projectName || 'Session' }) : (role?.name ?? 'Session')
-        actions.push({
-          id: `restart-cli-${t.id}`,
-          group: 'Session',
-          label: `Restart ${name} on Claude Code ${installedClaudeVersion}`,
-          detail: `Running ${t.claudeVersion} · resumes the same conversation`,
-          run: () => { void handleRestartLane(t.id) },
-        })
-      }
+    // Lanes on an older Claude Code than the one installed, or whose MCP servers changed since they
+    // started, while they can be restarted.
+    for (const t of terminals) {
+      const update = laneUpdate(t, installedClaudeVersion, mcpNow[t.id])
+      if (!update || !restartGate(restartCandidateOf(t))) continue
+      const s = allSidebarSessions.find((x) => x.terminalId === t.id)
+      const project = t.projectId ? projects.find((p) => p.id === t.projectId) : undefined
+      const role = t.roleId ? project?.roster?.find((r) => r.id === t.roleId) : undefined
+      const name = s ? sessionLabel({ session: s, role, customName: customNames[s.id], fallback: s.projectName || 'Session' }) : (role?.name ?? 'Session')
+      actions.push({
+        id: `restart-cli-${t.id}`,
+        group: 'Session',
+        label: laneUpdateHead(update, name),
+        detail: laneUpdateDetail(update, t.claudeVersion),
+        run: () => { void handleRestartLane(t.id) },
+      })
     }
 
     // Folder prefs entries (one per unique project)
@@ -6998,7 +7024,7 @@ export function DashboardView() {
       activeSession, activeTerminalId, handleDumpBuffer, mainView, panelOpen, previewInPanel, previewAnnotate, sidebarCollapsed, projects, terminals,
       gridOn, gridSpec, toggleGrid, changeGridSpec, editGrid, redlinesOn, toggleRedlines, previewAnchored, designView,
       selectMainView, selectPanelTab, patchLayout, togglePanel, setPanelOpen, toggleSidebar, handleShowGallery, handleCloseSession, handleOpenProject, handleLaunchRole, startProjectTasks, handleResumeProject, restoreProject, handleOpenTuning,
-      installedClaudeVersion, restartCandidateOf, handleRestartLane, sessions, projectActivities, activeProjectId, requestCloseProject])
+      installedClaudeVersion, mcpNow, restartCandidateOf, handleRestartLane, sessions, projectActivities, activeProjectId, requestCloseProject])
 
   const accentTarget = accentPicker ? allSidebarSessions.find((s) => s.id === accentPicker.sessionId) : undefined
   const accentTargetRole = accentTarget ? roleOf(accentTarget) : undefined
@@ -7049,16 +7075,17 @@ export function DashboardView() {
       // Lanes of this project still on an older Claude Code than the one installed. Listed while
       // busy too, disabled, so the menu says why the header's Restart is not live yet.
       ...terminals
-        .filter((t) => t.projectId === project.id && !t.ended && isOutOfDate(t.claudeVersion, installedClaudeVersion))
-        .map((t, i): CardMenuItem => {
+        .filter((t) => t.projectId === project.id)
+        .flatMap((t) => { const u = laneUpdate(t, installedClaudeVersion, mcpNow[t.id]); return u ? [{ t, u }] : [] })
+        .map(({ t, u }, i): CardMenuItem => {
           const s = allSidebarSessions.find((x) => x.terminalId === t.id)
           const role = project.roster?.find((r) => r.id === t.roleId)
           const name = s ? sessionLabel({ session: s, role, customName: customNames[s.id], fallback: project.name }) : (role?.name ?? project.name)
           return {
             id: `restart-cli-${t.id}`,
-            label: `Restart ${name} on Claude Code ${installedClaudeVersion}`,
+            label: laneUpdateMenuLabel(u, name),
             onClick: () => { void handleRestartLane(t.id) },
-            disabled: !restartable(restartCandidateOf(t), installedClaudeVersion),
+            disabled: !restartGate(restartCandidateOf(t)),
             separator: i === 0,
           }
         }),
@@ -7079,7 +7106,7 @@ export function DashboardView() {
         separator: true,
       },
     ]
-  }, [railMenuProject, railMenu, railCollapsed, closingProjects, handleAddLane, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, restartCandidateOf, handleRestartLane])
+  }, [railMenuProject, railMenu, railCollapsed, closingProjects, handleAddLane, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, mcpNow, restartCandidateOf, handleRestartLane])
 
   /** ONE LANE'S ACTIONS (lifecycle audit B1 and task 9). One list for the toolbar's ⋯ and the rail's
    *  right-click. Close arms when the lane has anything to lose (running or suspended); ⌘W is
@@ -7102,12 +7129,13 @@ export function DashboardView() {
       colour: () => setAccentPicker({ sessionId: s.id, top: laneActions.top, left: laneActions.left }),
       instructions: () => setLaneInstructionsFor({ name: laneActionsName, claudeSessionId: (tab ? claudeIdOf(tab.id) ?? savedSessionsRef.current.find((x) => x.key === tab.key)?.claudeSessionId : undefined) ?? tab?.resumeSessionId, cwd: tab?.cwd ?? s.workingDirectory }),
     }
+    const update = live ? laneUpdate(live, installedClaudeVersion, mcpNow[live.id]) : null
     return laneActionItems({
       active: s.id === activeSessionId,
       live: s.status !== 'ended' || !!s.suspended,
       closable: !!s.terminalId,
-      restart: live && installedClaudeVersion && isOutOfDate(live.claudeVersion, installedClaudeVersion)
-        ? { version: installedClaudeVersion, canRestart: restartable(restartCandidateOf(live), installedClaudeVersion) }
+      restart: live && update
+        ? { version: update.cli, label: laneUpdateMenuLabel(update), canRestart: restartGate(restartCandidateOf(live)) }
         : undefined,
       canSuspend: !!live && canSuspendByHandRef.current(live),
       // A lane whose session shows a prompt, question or dialog: restartable by hand when it never
@@ -7119,7 +7147,7 @@ export function DashboardView() {
     }).map(({ action, ...item }) => ({ ...item, onClick: run[action] }))
     // `sessions`: the suspend rules read the tracked phase through a ref, so a phase change must rebuild.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laneActionsTarget, laneActions, laneActionsName, terminals, sessions, activeSessionId, installedClaudeVersion, restartCandidateOf, handleRestartLane, handleCloseSession])
+  }, [laneActionsTarget, laneActions, laneActionsName, terminals, sessions, activeSessionId, installedClaudeVersion, mcpNow, restartCandidateOf, handleRestartLane, handleCloseSession])
 
   /** THE LAUNCH PATH THE IDLE ROWS USED TO CARRY. The strip lists only what is LIVE now, so the
    *  roster's quiet lanes have no row to click — and removing a control must never strand the need
@@ -7576,13 +7604,17 @@ export function DashboardView() {
                 const g = tab && goneCheckouts.find((x) => x.terminalId === tab.id)
                 return g ? { label: checkoutGoneLabel(g, tab.worktreeBranch), detail: checkoutGoneDetail(g, tab.worktreeBranch) } : null
               })()}
-              cliUpdate={tab && installedClaudeVersion && isOutOfDate(tab.claudeVersion, installedClaudeVersion) && !tab.ended
-                ? {
-                  label: cliUpdateLabel(installedClaudeVersion),
-                  canRestart: restartable(restartCandidateOf(tab), installedClaudeVersion),
-                  onRestart: () => { void handleRestartLane(tab.id) },
-                }
-                : null}
+              cliUpdate={(() => {
+                const u = tab ? laneUpdate(tab, installedClaudeVersion, mcpNow[tab.id]) : null
+                return tab && u
+                  ? {
+                    label: laneUpdateLabel(u),
+                    detail: laneUpdateDetail(u, tab.claudeVersion),
+                    canRestart: restartGate(restartCandidateOf(tab)),
+                    onRestart: () => { void handleRestartLane(tab.id) },
+                  }
+                  : null
+              })()}
             />
           )
         })()}

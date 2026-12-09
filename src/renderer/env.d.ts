@@ -4,7 +4,7 @@ declare module '*.png' {
 }
 
 import type { QuitRequest } from './lib/quit-guard'
-import { AgentSession, ManagedTerminal, FolderPreferences, ClaudeSettings, McpServersResult, RepoInfo, WorktreeCreateResult, WorktreeStatus, WorktreeDiff, ProjectIdentity, AgentDefinition, UsageStats, UsageInsights, NarrationEntry, OperatorReply, ProjectReply, ArtifactReport, ArtifactStatusEvent, SkillsCatalog, ReapPlan, ReapRunResult, SessionPort, DevServerProc, TuningData, WorktreeQuickEntry, PreviewShot, PreviewShotRequest, GoneCheckout, MemoryPressure, LaneHoldOp, OwedSubmission, SubmitWriteResult } from '../shared/types'
+import { AgentSession, ManagedTerminal, FolderPreferences, ClaudeSettings, McpServersResult, RepoInfo, WorktreeCreateResult, WorktreeStatus, WorktreeDiff, ProjectIdentity, AgentDefinition, UsageStats, UsageInsights, NarrationEntry, OperatorReply, ProjectReply, ArtifactReport, ArtifactStatusEvent, SkillsCatalog, ReapPlan, ReapRunResult, SessionPort, DevServerProc, TuningData, WorktreeQuickEntry, PreviewShot, PreviewShotRequest, GoneCheckout, MemoryPressure, LaneHoldOp, OwedSubmission, SubmitWriteResult, McpPrint } from '../shared/types'
 
 interface PlanLimits {
   sessionPct?: number | null
@@ -52,7 +52,7 @@ declare global {
         replies: Array<{ to: string; projectId: string }>
         dropped: number
       }) => void) => () => void
-      terminalSpawn: (cwd?: string, launchOptions?: Record<string, unknown>) => Promise<{ terminalId: string; cwd: string; claudeVersion?: string | null } | null>
+      terminalSpawn: (cwd?: string, launchOptions?: Record<string, unknown>) => Promise<{ terminalId: string; cwd: string; claudeVersion?: string | null; mcpServers?: McpPrint | null } | null>
       /** Launch a deferred session's Claude process at the pane's fitted size (defer-launch). */
       terminalStart: (id: string, cols: number, rows: number) => void
       /** Spawn a plain interactive shell in `cwd` (toolbar scratch terminal); returns its id. */
@@ -343,6 +343,11 @@ declare global {
       claudeVersion?: () => Promise<string | null>
       /** Pushed when the installed Claude Code version changes (main re-reads it once a minute). */
       onClaudeVersion?: (callback: (version: string | null) => void) => () => void
+      /** Each live lane's MCP servers as its files name them now, by terminal id; null when unknown
+       *  (main re-stats the files once a minute, electron/src/main/mcp-config.ts). */
+      mcpServersNow?: () => Promise<Record<string, McpPrint | null>>
+      /** Pushed when any lane's MCP print changes. */
+      onMcpServers?: (callback: (prints: Record<string, McpPrint | null>) => void) => () => void
       /** The app or its window was activated (Cmd-Tab, the Dock, a click on the window). Main has
        *  already focused the web contents; the renderer decides which element (lib/refocus). */
       onWindowActivated?: (callback: () => void) => () => void

@@ -699,6 +699,8 @@ export function installMockBridge() {
     // `window.__mockClaudeVersion` stages an installed Claude Code newer than the lanes' own.
     claudeVersion: async () => (window as unknown as { __mockClaudeVersion?: string }).__mockClaudeVersion ?? null,
     onClaudeVersion: sub,
+    mcpServersNow: async () => (window as unknown as { __mockMcpServers?: Record<string, unknown> }).__mockMcpServers ?? {},
+    onMcpServers: sub,
     checkUpdate: async () => null,
     // Populated, not empty: with `settingsFiles: []` every FolderPreferences tab renders its
     // "no settings file" empty state, so a theme/contrast sweep would measure blank pages and

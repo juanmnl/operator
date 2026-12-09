@@ -26,8 +26,9 @@ export interface LaneActionsInput {
   live: boolean
   /** It has a terminal id; without one there is nothing to close. */
   closable: boolean
-  /** Present when the lane runs an older Claude Code than the installed one. */
-  restart?: { version: string; canRestart: boolean }
+  /** Present when the lane runs an older Claude Code than the installed one, or its MCP servers
+   *  changed since it started (lib/mcp-update). `label` wins over the version wording. */
+  restart?: { version?: string | null; label?: string; canRestart: boolean }
   /** The suspend rules allow it now (DashboardView `canSuspendByHand`). */
   canSuspend: boolean
   /** Its session shows a prompt, question or dialog that holds Operator's messages (review M3). Restart
@@ -57,7 +58,7 @@ export function laneActionItems(l: LaneActionsInput): LaneActionItem[] {
     disabled: !l.closable,
   }]
   if (l.restart) {
-    items.push({ id: 'lane-restart', action: 'restart', label: `Restart on Claude Code ${l.restart.version}`, disabled: !l.restart.canRestart })
+    items.push({ id: 'lane-restart', action: 'restart', label: l.restart.label ?? `Restart on Claude Code ${l.restart.version}`, disabled: !l.restart.canRestart })
   }
   if (l.restartHeld && !l.restart?.canRestart) {
     items.push({

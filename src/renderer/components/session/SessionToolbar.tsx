@@ -99,7 +99,8 @@ interface SessionToolbarProps {
   onToggleSidebar?: () => void
   /** CLAUDE CODE UPDATED UNDER THIS LANE. Present only when the lane was spawned on an older
    *  version than the one installed now; `canRestart` is the between-turns gate (lib/cli-update). */
-  cliUpdate?: { label: string; canRestart: boolean; onRestart: () => void } | null
+  /** A newer Claude Code, MCP changes since the lane started, or both (lib/mcp-update). */
+  cliUpdate?: { label: string; detail?: string; canRestart: boolean; onRestart: () => void } | null
   /** This lane's checkout was removed outside Operator (lib/checkout-gone). Shown, never repaired. */
   checkoutGone?: { label: string; detail: string } | null
   /** Open this lane's actions menu (close, restart, suspend, colour) at `anchor`, viewport coords of
@@ -504,16 +505,17 @@ export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, te
             </span>
           )}
 
-          {/* Claude Code updated underneath this lane. Restart ends the process and resumes the
-              same conversation; offered only between turns, like the tuning chips. Transparent,
-              accent ink when it can act, muted when it cannot — no fill, no opacity stacking. */}
+          {/* Claude Code updated, or the lane's MCP servers changed, underneath this lane. Restart
+              ends the process and resumes the same conversation; offered only between turns, like
+              the tuning chips. Transparent, accent ink when it can act, muted when it cannot — no
+              fill, no opacity stacking. */}
           {cliUpdate && (
             <button
               data-cli-update
               onClick={cliUpdate.canRestart ? cliUpdate.onRestart : undefined}
               disabled={!cliUpdate.canRestart}
               title={cliUpdate.canRestart
-                ? 'Restart this lane on the new Claude Code and resume the same conversation'
+                ? `Restart this lane: ${cliUpdate.detail ?? 'resumes the same conversation'}`
                 : waitTitle}
               style={{
                 ...chipBase,
