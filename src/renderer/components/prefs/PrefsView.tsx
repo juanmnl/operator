@@ -517,7 +517,7 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designVi
           <p data-section-desc style={sectionDesc}>
             A lane keeps running the Claude Code it started on until it restarts. When a newer version
             is installed, the lane&apos;s header offers a Restart that resumes the same conversation.
-            Turn this on to restart lanes that are between turns automatically, one at a time. A lane
+            With this on, lanes that are between turns restart automatically, one at a time. A lane
             that is working, or waiting on a permission answer, is never restarted.
           </p>
           <button

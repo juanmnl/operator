@@ -185,11 +185,11 @@ describe('the header label and the auto-restart preference', () => {
     expect(cliUpdateLabel('2.1.269')).toBe('Claude Code 2.1.269 available · Restart')
   })
 
-  it('is off by default and remembers being turned on', () => {
-    expect(autoRestartEnabled()).toBe(false)
-    setAutoRestartEnabled(true)
+  it('is on by default and remembers being turned off', () => {
     expect(autoRestartEnabled()).toBe(true)
     setAutoRestartEnabled(false)
     expect(autoRestartEnabled()).toBe(false)
+    setAutoRestartEnabled(true)
+    expect(autoRestartEnabled()).toBe(true)
   })
 })

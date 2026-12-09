@@ -4642,7 +4642,7 @@ export function DashboardView() {
     return 'timed-out' as const
   })
 
-  // AUTO-RESTART, off unless switched on in Preferences (read per tick, so the switch applies at
+  // AUTO-RESTART, on unless switched off in Preferences (read per tick, so the switch applies at
   // once). One lane per tick, never while another restart is in flight, never a lane mid-turn or
   // blocked on a permission prompt — `pickAutoRestart` owns all of that.
   useEffect(() => {

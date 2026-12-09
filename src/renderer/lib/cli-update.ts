@@ -133,9 +133,10 @@ export function cliUpdateLabel(installed: string): string {
 
 export const AUTO_RESTART_KEY = 'operator.autoRestartOnCliUpdate'
 
-/** Auto-restart idle lanes onto a new Claude Code. Off unless the user turned it on. */
+/** Auto-restart idle lanes onto a new Claude Code. On unless the user turned it off: only a stored
+ *  '0' disables it, so a copy that never touched the switch gets the default. */
 export function autoRestartEnabled(): boolean {
-  try { return localStorage.getItem(AUTO_RESTART_KEY) === '1' } catch { return false }
+  try { return localStorage.getItem(AUTO_RESTART_KEY) !== '0' } catch { return true }
 }
 
 export function setAutoRestartEnabled(on: boolean): void {
