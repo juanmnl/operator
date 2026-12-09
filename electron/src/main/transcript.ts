@@ -302,6 +302,9 @@ const BACKGROUND_CLOCK_SLACK_MS = 5_000
 /** Rounding between the time a descriptor was read and a transcript timestamp; both are this
  *  machine's clock. */
 const REPLAY_CLOCK_SLACK_MS = 1_000
+/** How many polls an adoption waits for the old file to stop growing (`poll`). Bounded: a file
+ *  another process keeps writing must not stall the switch for good (review D1). */
+const ADOPT_DRAIN_POLLS = 5
 
 /** The user's actual prompt text, or null. An array containing a tool_result is a RESULT turn,
  *  not a prompt — Claude Code uses the same `user` type for both. */
@@ -346,11 +349,19 @@ export class Track {
   /** When the lane's process was last seen on the id being read: the switch came after it. */
   private onIdSinceMs = 0
   /** Which records of the file being read were there before the switch to it (`isReplay`). */
-  private replay: { sinceMs: number; belowOffset: number } | null = null
+  private replay: { sinceMs: number; belowOffset: number; slackMs?: number } | null = null
+  /** The next adoption's boundary is exact (`follow` after a share): no clock slack. */
+  private exactSince = false
   /** The record being applied is a replay (`isReplay`): it rebuilds derived state and emits nothing. */
   private replaying = false
   /** `continuedIn` is an id the lane's own process moved to (`follow`), not a `continued-in` move. */
   private adopted = false
+  /** Polls the pending adoption has waited on the old file (`ADOPT_DRAIN_POLLS`). */
+  private adoptWaits = 0
+  /** The id the lane's own process is on when another live lane follows it (`share`), and that
+   *  lane's terminal. Not adopted (review D1). */
+  sharedId: string | null = null
+  sharedWith: string | null = null
   ended = false
   dirty = false
   lastPhase = ''
@@ -570,6 +581,16 @@ export class Track {
    *  `continued-in` (dev/results/in-lane-clear-probe-2026-12-08.md). Either direction: `/resume` can
    *  go back to the launch id. `nowMs` is when it was read. */
   follow(sessionId: string, nowMs: number): void {
+    const wasShared = this.sharedId
+    if (wasShared !== null) {
+      this.sharedId = null
+      this.sharedWith = null
+      this.dirty = true
+      // The other lane wrote that conversation while both were in it: nothing in it from before now
+      // is this lane's to announce.
+      // Exact, with no clock slack: those records are the other lane's, however recent.
+      if (wasShared === sessionId) { this.onIdSinceMs = nowMs; this.exactSince = true }
+    }
     const reading = this.continuedIn ?? this.sessionId
     if (sessionId === reading) {
       this.adoptTo = null
@@ -579,6 +600,27 @@ export class Track {
     if (this.adoptTo === sessionId) return
     if (!/^[0-9a-f-]{8,64}$/i.test(sessionId)) return
     this.adoptTo = sessionId
+    this.adoptWaits = 0
+  }
+
+  /** The lane's own process is on `sessionId`, which the live lane on `withTerminal` follows: `/resume`
+   *  picked that lane's conversation (review D1). Not adopted: reading it would announce the other
+   *  lane's directives as this lane's, and resuming it would put two CLIs on one conversation. The
+   *  lane stays on the file it was reading, its resume target is unchanged, and main's gate holds
+   *  Operator's writes (`shared-conversation`), since a message typed in would land in a conversation
+   *  two lanes use. True when this is news. */
+  share(sessionId: string, withTerminal: string): boolean {
+    this.adoptTo = null
+    if (this.sharedId === sessionId && this.sharedWith === withTerminal) return false
+    this.sharedId = sessionId
+    this.sharedWith = withTerminal
+    this.dirty = true
+    return true
+  }
+
+  /** Does this lane follow `sessionId`: its launch id, the id it reads, or one it is about to adopt? */
+  follows(sessionId: string): boolean {
+    return this.sessionId === sessionId || this.continuedIn === sessionId || this.adoptTo === sessionId
   }
 
   /** The id whose transcript is read now. */
@@ -588,8 +630,11 @@ export class Track {
     const processed = await this.read()
     // Switch only once the old file has nothing left. What the last read found goes out with this
     // tick's update first: a prompt read there is the delivery proof for a message submitted just
-    // before the switch, and the reset below would drop it from the session's messages.
-    if (this.adoptTo === null || processed) return
+    // before the switch, and the reset below would drop it from the session's messages. At most
+    // `ADOPT_DRAIN_POLLS` polls: a file something else keeps writing does not stop the switch.
+    if (this.adoptTo === null) return
+    if (processed && this.adoptWaits++ < ADOPT_DRAIN_POLLS) return
+    this.adoptWaits = 0
     const id = this.adoptTo
     this.adoptTo = null
     const file = await findTranscript(id)
@@ -600,7 +645,8 @@ export class Track {
     this.moveTo = null
     this.file = file
     this.offset = 0
-    this.replay = { sinceMs: this.onIdSinceMs || this.spawnedAtMs, belowOffset: size }
+    this.replay = { sinceMs: this.onIdSinceMs || this.spawnedAtMs, belowOffset: size, ...(this.exactSince ? { slackMs: 0 } : {}) }
+    this.exactSince = false
     this.resetForReread()
     this.dirty = true
     await this.read()
@@ -619,7 +665,7 @@ export class Track {
     if (!r) return false
     if (v.forkedFrom !== undefined && v.forkedFrom !== null) return true
     const t = typeof v.timestamp === 'string' ? Date.parse(v.timestamp) : NaN
-    if (!Number.isNaN(t)) return t < r.sinceMs - REPLAY_CLOCK_SLACK_MS
+    if (!Number.isNaN(t)) return t < r.sinceMs - (r.slackMs ?? REPLAY_CLOCK_SLACK_MS)
     return offset < r.belowOffset
   }
 
@@ -1199,6 +1245,7 @@ export class Track {
       startupScreen: this.startupScreen || undefined,
       usageLimitAt: this.usageLimitAt || undefined,
       resumeId: this.resumeTarget(),
+      sharedConversation: this.sharedWith !== null || undefined,
     }
   }
 }
@@ -1284,6 +1331,7 @@ export class Transcript extends EventEmitter {
       descriptorSeen: t.descriptorSeen,
       lastWaitingAt: t.lastWaitingAt,
       pinned: t.pinned,
+      sharedConversation: t.sharedWith !== null || undefined,
       descriptorExpected: descriptorExpected(t.track.claudeVersion, t.track.sessionsDir),
       sessionsDir: t.track.sessionsDir ?? undefined,
     }
@@ -1294,12 +1342,29 @@ export class Transcript extends EventEmitter {
     return this.tracks.get(terminalId)?.resumeTarget()
   }
 
+  /** ADOPTION: the lane's own process on another id is the lane on that id (`Track.follow`), unless
+   *  another live lane follows that id (`Track.share`, review D1). A match by id is never adopted
+   *  from; it is only a sighting of the id being read. */
+  private sawOwn(t: Track, desc: BusSession, ptyPid: number | undefined): void {
+    if (desc.sessionId === t.followedId()) { t.follow(desc.sessionId, Date.now()); return }
+    const own = (ptyPid !== undefined && desc.pid === ptyPid) || desc.pid === t.pinned?.pid
+    if (!own) return
+    const other = [...this.tracks.values()].find((o) => o !== t && !o.ended && o.follows(desc.sessionId))
+    if (!other) { t.follow(desc.sessionId, Date.now()); return }
+    if (t.share(desc.sessionId, other.terminalId)) {
+      console.warn(`[transcript] ${t.terminalId}: its CLI is now in session ${desc.sessionId}, which lane ${other.terminalId} follows; not followed, and Operator's writes to it are held`)
+    }
+  }
+
   /** The write gate read this lane's descriptor: remember where it was, and the process it pinned. */
   noteGateRead(terminalId: string, bus: BusSession | undefined, pin?: { pid: number; startedAt?: number }, unpin?: true): void {
     const t = this.tracks.get(terminalId)
     if (t && unpin) t.pinned = undefined
     if (!t || !bus) return
     if (pin && !t.pinned) t.pinned = pin
+    // The same check as the tick, at the moment of writing: a `/resume` into another lane's
+    // conversation a moment ago holds this write too (review D1).
+    if (!t.ended) this.sawOwn(t, bus, this.ptyPidOf(terminalId))
     t.busPid = bus.pid
     t.descriptorSeen = true
     if (bus.status === 'waiting') t.lastWaitingAt = Date.now()
@@ -1400,12 +1465,7 @@ export class Transcript extends EventEmitter {
       if (found.unpin) t.pinned = undefined
       if (found.pin && !t.pinned) t.pinned = found.pin
       const desc = found.bus
-      // ADOPTION: the lane's own process on another id is the lane on that id (`Track.follow`). A
-      // match by id is never adopted from; it is only a sighting of the id being read.
-      if (desc && !t.ended) {
-        const own = desc.pid === ptyPid || desc.pid === t.pinned?.pid
-        if (own || desc.sessionId === t.followedId()) t.follow(desc.sessionId, Date.now())
-      }
+      if (desc && !t.ended) this.sawOwn(t, desc, ptyPid)
       if (laneBus && !t.ended) this.noteDescriptor(t, desc)
       if (desc && !t.ended) {
         t.busPid = desc.pid

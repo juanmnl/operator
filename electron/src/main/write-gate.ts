@@ -32,6 +32,9 @@ export interface GateLane {
   ptyPid?: number
   /** The process a match by id found when it was not the pty's; only it is the lane from then on. */
   pinned?: { pid: number; startedAt?: number }
+  /** The lane's CLI is in a conversation another live lane follows (Transcript `Track.share`,
+   *  review D1). Operator cannot tell which lane a message typed into it would reach: held. */
+  sharedConversation?: boolean
   /** A descriptor has matched this lane before. A lane that had one and has none now cannot be
    *  read, so it is held; a lane that never had one (an older CLI, a missing sessions folder) is
    *  not, and the tailer logs it (session-bus M2). */
@@ -152,6 +155,7 @@ export function gateVerdict(
   nowMs: number = Date.now(),
 ): GateVerdict {
   if (!lane) return { ok: true }
+  if (lane.sharedConversation) return { ok: false, reason: 'shared-conversation' }
   if (read.error) return { ok: false, reason: 'read-failed' }
   const bus = read.bus
   // NO DESCRIPTOR. One seen before and gone now cannot be read. One never seen means the CLI has not
@@ -207,7 +211,8 @@ export function createSubmitWriter(d: SubmitWriterDeps): (id: string, data: stri
     const nowMs = (d.now ?? Date.now)()
     // Noted before the verdict: a `waiting` read now starts the settle period for the next write.
     if (r.bus || r.unpin) d.noteGateRead(id, r.bus, r.pin, r.unpin)
-    const v = gateVerdict(lane, r, nowMs)
+    // Asked again: the read may have found the lane in another lane's conversation (review D1).
+    const v = gateVerdict(lane && (d.gateLane(id) ?? lane), r, nowMs)
     if (!v.ok) {
       if (logged.get(id) !== v.reason) {
         logged.set(id, v.reason)

@@ -69,7 +69,7 @@ describe('wiring', () => {
 
   it('the pane says so even with no message waiting', () => {
     expect(notice).toMatch(/const startup = !!session\?\.startupScreen && session\.status !== 'ended'/)
-    expect(notice).toMatch(/if \(!held && !onPrompt && !startup\) return null/)
+    expect(notice).toMatch(/if \(!held && !onPrompt && !startup( && !shared)?\) return null/)
     expect(notice).toMatch(/This lane is waiting at a startup screen\./)
   })
 

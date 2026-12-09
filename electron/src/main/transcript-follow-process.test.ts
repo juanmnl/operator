@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BusSession } from './session-bus'
+import { createSubmitWriter } from './write-gate'
 
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-follow-process-test-'))
 process.env.HOME = SANDBOX
@@ -289,5 +290,105 @@ describe('a pin is not for good (review D4)', () => {
     await tick(t, [desc({ status: 'waiting', waitingFor: 'permission prompt' })])
     expect(t.gateLane('p0')?.pinned).toBeUndefined()
     expect(t.sessions()[0].phase).toBe('approval')
+  })
+})
+
+// REVIEW D1: `/resume` in one lane can pick the conversation another live lane is in (lanes in one
+// checkout share a cwd, so `/resume` lists each other's conversations).
+describe('a conversation another live lane follows is not adopted (review D1)', () => {
+  const COORD = '7a1c0000-0000-4000-8000-0000000000c0'
+  const REVIEW = '7a1c0000-0000-4000-8000-0000000000e0'
+  const C_PID = 5100
+  const R_PID = 5200
+
+  function twoLanes() {
+    writeFileSync(fileOf(COORD), prompt(COORD, 'coordinator work', iso(Date.now() - 60_000)))
+    writeFileSync(fileOf(REVIEW), prompt(REVIEW, 'review work', iso(Date.now() - 60_000)))
+    const t = new Transcript()
+    t.ptyPidOf = (id) => (id === 'coord' ? C_PID : id === 'review' ? R_PID : undefined)
+    t.register('coord', { claudeSessionId: COORD, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340' })
+    t.register('review', { claudeSessionId: REVIEW, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340' })
+    const dispatched: Array<[string, string]> = []
+    t.on('dispatch', (d) => { const x = d as { terminalId: string; task: string }; dispatched.push([x.terminalId, x.task]) })
+    const reviewSession = () => t.sessions().find((s) => s.terminalId === 'review')!
+    return { t, dispatched, reviewSession }
+  }
+  const coordDesc = () => desc({ pid: C_PID, sessionId: COORD })
+
+  it('stays on its own file, emits none of the other lane\'s directives, and keeps no resume target', async () => {
+    const { t, dispatched, reviewSession } = twoLanes()
+    await tick(t, [coordDesc(), desc({ pid: R_PID, sessionId: REVIEW })])
+    await tick(t, [coordDesc(), desc({ pid: R_PID, sessionId: COORD })]) // Review ran /resume, picked the coordinator's
+    await tick(t, [coordDesc(), desc({ pid: R_PID, sessionId: COORD })])
+    expect(t.gateLane('review')?.sessionIds).toEqual([REVIEW])
+    expect(t.gateLane('review')?.sharedConversation).toBe(true)
+    expect(reviewSession().sharedConversation).toBe(true)
+    expect(reviewSession().resumeId).toBeUndefined()
+    expect(t.resumeTarget('review')).toBeUndefined()
+
+    appendFileSync(fileOf(COORD), say(COORD, 'OPERATOR-DISPATCH [qa] from the coordinator', iso(Date.now())))
+    await tick(t, [coordDesc(), desc({ pid: R_PID, sessionId: COORD })])
+    expect(dispatched).toEqual([['coord', 'from the coordinator']])
+    expect((reviewSession().messages as Array<{ text: string }>).map((m) => m.text)).toEqual(['review work'])
+  })
+
+  it('main holds Operator\'s writes to it, from the first write after the switch', async () => {
+    const { t } = twoLanes()
+    await tick(t, [coordDesc(), desc({ pid: R_PID, sessionId: REVIEW })])
+    // No tick since the /resume: the gate's own read finds it.
+    const w = createSubmitWriter({
+      isAlive: () => true, write: () => { throw new Error('written') },
+      gateLane: (id) => t.gateLane(id),
+      noteGateRead: (id, b, pin, unpin) => t.noteGateRead(id, b, pin, unpin),
+      read: () => ({ bus: desc({ pid: R_PID, sessionId: COORD }) }),
+      log: () => {},
+    })
+    expect(w('review', 'hello\r')).toEqual({ held: 'shared-conversation' })
+  })
+
+  it('back on its own conversation it is free again', async () => {
+    const { t, reviewSession } = twoLanes()
+    await tick(t, [coordDesc(), desc({ pid: R_PID, sessionId: REVIEW })])
+    await tick(t, [coordDesc(), desc({ pid: R_PID, sessionId: COORD })])
+    await tick(t, [coordDesc(), desc({ pid: R_PID, sessionId: REVIEW })])
+    expect(reviewSession().sharedConversation).toBeUndefined()
+    expect(t.gateLane('review')?.sharedConversation).toBeUndefined()
+  })
+
+  it('once the other lane has ended it adopts, and what that lane wrote meanwhile stays quiet', async () => {
+    const { t, dispatched, reviewSession } = twoLanes()
+    await tick(t, [coordDesc(), desc({ pid: R_PID, sessionId: REVIEW })])
+    await tick(t, [coordDesc(), desc({ pid: R_PID, sessionId: COORD })])
+    appendFileSync(fileOf(COORD), say(COORD, 'OPERATOR-DISPATCH [qa] while shared', iso(Date.now())))
+    await tick(t, [coordDesc(), desc({ pid: R_PID, sessionId: COORD })])
+    expect(dispatched).toEqual([['coord', 'while shared']])
+    await new Promise((r) => setTimeout(r, 5))
+    // The coordinator's pty ends.
+    const alive = (id: string) => id !== 'coord'
+    await t.tick({ isAlive: alive, isActive: () => false, busDescriptors: async () => [desc({ pid: R_PID, sessionId: COORD })] })
+    await t.tick({ isAlive: alive, isActive: () => false, busDescriptors: async () => [desc({ pid: R_PID, sessionId: COORD })] })
+    await t.tick({ isAlive: alive, isActive: () => false, busDescriptors: async () => [desc({ pid: R_PID, sessionId: COORD })] })
+    expect(t.gateLane('review')?.sessionIds[0]).toBe(COORD)
+    expect(reviewSession().sharedConversation).toBeUndefined()
+    expect(dispatched).toEqual([['coord', 'while shared']])
+    appendFileSync(fileOf(COORD), say(COORD, 'OPERATOR-DISPATCH [qa] now review\'s', iso(Date.now() + 10)))
+    await t.tick({ isAlive: alive, isActive: () => false, busDescriptors: async () => [desc({ pid: R_PID, sessionId: COORD })] })
+    expect(dispatched).toEqual([['coord', 'while shared'], ['review', 'now review\'s']])
+  })
+})
+
+describe('the drain before a switch is bounded (review D1)', () => {
+  it('switches after a few polls although the old file keeps growing', async () => {
+    const t = lane('d0')
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    await tick(t, [desc({ sessionId: CLEARED })])
+    let polls = 0
+    while (t.gateLane('d0')?.sessionIds[0] !== CLEARED && polls < 20) {
+      appendFileSync(fileOf(LAUNCH), say(LAUNCH, `still written ${polls}`, iso(Date.now())))
+      await tick(t, [desc({ sessionId: CLEARED })])
+      polls++
+    }
+    expect(t.gateLane('d0')?.sessionIds[0]).toBe(CLEARED)
+    expect(polls).toBeLessThanOrEqual(7)
   })
 })

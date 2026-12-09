@@ -39,8 +39,12 @@ const subscribe = (fn: () => void) => {
  *
  *  HELD BY MAIN ALONE (review F1): main's gate refuses the writes and the session shows nothing that
  *  takes the keys. The line says what main said (it cannot read the lane's state, say), and names
- *  Restart once that has lasted 10 s. */
-export function DraftHoldNotice({ terminalId, session }: { terminalId: string; session?: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen'> }) {
+ *  Restart once that has lasted 10 s.
+ *
+ *  IN ANOTHER LANE'S CONVERSATION (review D1): the lane's CLI `/resume`d a conversation a live lane
+ *  follows. Operator stays on the lane's own transcript and holds its writes; the line says so, with
+ *  no message waiting too, and names Restart, which resumes the lane's own conversation. */
+export function DraftHoldNotice({ terminalId, session }: { terminalId: string; session?: Pick<AgentSession, 'status' | 'phase' | 'dialogOpen' | 'startupScreen' | 'sharedConversation'> }) {
   const held = useSyncExternalStore(subscribe, () => submitQueue.heldForDraft(terminalId))
   const onPrompt = useSyncExternalStore(subscribe, () => submitQueue.heldForDialog(terminalId))
   const unknown = useSyncExternalStore(subscribe, () => draftUnknown(terminalId))
@@ -60,7 +64,10 @@ export function DraftHoldNotice({ terminalId, session }: { terminalId: string; s
   // AT A STARTUP SCREEN (review 2 N1), shown with no message waiting too: the lane's first prompt rides
   // on its command line and waits behind the dialog, and nothing else in the app says so.
   const startup = !!session?.startupScreen && session.status !== 'ended'
-  if (!held && !onPrompt && !startup) return null
+  // IN ANOTHER LANE'S CONVERSATION (review D1), shown with no message waiting too: Operator neither
+  // follows the lane there nor types into it, and nothing else says so.
+  const shared = !!session?.sharedConversation && session.status !== 'ended'
+  if (!held && !onPrompt && !startup && !shared) return null
   const n = held || onPrompt
   const count = n === 1 ? '1 message waits' : `${n} messages wait`
   return (
@@ -86,7 +93,9 @@ export function DraftHoldNotice({ terminalId, session }: { terminalId: string; s
         }}
       >
         <span>
-          {startup && !held
+          {shared && !held && !n
+            ? 'This lane has opened a conversation another lane is using. Operator\u00a0does not follow it there or type into it. Restart\u00a0it from its ⋯\u00a0menu to take it back to its own conversation.'
+            : startup && !held
             ? `This lane is waiting at a startup screen. Answer\u00a0it here: Operator types nothing into it until it is gone${n ? ` (${count})` : ''}.`
             : !held
             ? heldNotice(count, session, mainSince === undefined ? undefined : { since: mainSince, reason: mainReason }, Math.max(nowMs, Date.now()))

@@ -159,6 +159,9 @@ export interface AgentSession {
    *  `/branch` or a clear-context plan approval (main transcript `Track.follow`). What a suspend,
    *  wake or restart resumes (`--resume`); `id` stays the lane's key. Absent when the same. */
   resumeId?: string
+  /** The lane's CLI opened (`/resume`) a conversation another live lane is in. Operator does not
+   *  follow it there, and holds its writes to the lane until it leaves (review D1). Absent when not. */
+  sharedConversation?: boolean
   /** Cumulative token usage parsed from the transcript (absent until the first turn). */
   usage?: TokenUsage
 }
@@ -1351,8 +1354,9 @@ export interface OwedSubmission {
 /** Why main's write gate refused one of Operator's writes (electron/src/main/write-gate.ts
  *  `gateVerdict`): the lane shows a prompt (`waiting`) or closed one a moment ago (`settling`); its
  *  descriptor has a status Operator does not know; it was seen and cannot be found now
- *  (`no-descriptor`); it has not been written yet (`not-started`); the folder could not be read. */
-export type GateRefusal = 'waiting' | 'settling' | 'unknown-status' | 'no-descriptor' | 'not-started' | 'read-failed'
+ *  (`no-descriptor`); it has not been written yet (`not-started`); the folder could not be read; its
+ *  CLI is in a conversation another lane follows (`shared-conversation`, review D1). */
+export type GateRefusal = 'waiting' | 'settling' | 'unknown-status' | 'no-descriptor' | 'not-started' | 'read-failed' | 'shared-conversation'
 
 /** What main did with one of Operator's writes to a lane (`terminalSubmitWrite`,
  *  electron/src/main/write-gate.ts): `written` to the pty; `{ held }`, nothing written, and why

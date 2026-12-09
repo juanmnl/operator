@@ -3,7 +3,7 @@
 // out was Close. Main now says why it held, and the queue keeps that with when the refusals began.
 import { describe, it, expect } from 'vitest'
 import { createSubmitQueue } from './submit-queue'
-import { heldNotice, heldRestartOffered, MAIN_HOLD_RESTART_MS } from './comms'
+import { heldNotice, heldRestartOffered, holdsTyping, heldWhy, canAnnounceTo, MAIN_HOLD_RESTART_MS } from './comms'
 import type { GateRefusal, SubmitWriteResult } from '../../shared/types'
 
 function clock() {
@@ -88,5 +88,34 @@ describe('the held Restart (heldRestartOffered)', () => {
     expect(heldRestartOffered({ ...idle, startupScreen: true }, { since: 0 }, 60_000)).toBe(false)
     expect(heldRestartOffered({ status: 'ended', phase: 'waiting' }, { since: 0 }, 60_000)).toBe(false)
     expect(heldRestartOffered(undefined, { since: 0 }, 60_000)).toBe(false)
+  })
+})
+
+// Review D1: the lane's CLI `/resume`d a conversation another live lane follows. Main does not follow
+// it there and holds Operator's writes.
+describe('a lane in another lane\'s conversation', () => {
+  const shared = { status: 'active' as const, phase: 'waiting' as const, sharedConversation: true }
+
+  it('holds typing, takes no announcement, and is named', () => {
+    expect(holdsTyping(shared)).toBe(true)
+    expect(canAnnounceTo(shared)).toBe(false)
+    expect(heldWhy(shared)).toBe('has opened a conversation another lane is using')
+    expect(holdsTyping({ ...shared, status: 'ended' })).toBe(false)
+  })
+
+  it('offers the held Restart at once: it resumes the lane\'s own conversation', () => {
+    expect(heldRestartOffered(shared, undefined, 0)).toBe(true)
+  })
+
+  it('the pane\'s line says so, from the session or from main\'s reason', () => {
+    expect(heldNotice('1 message waits', shared, undefined, 0))
+      .toBe('1 message waits: this lane has opened a conversation another lane is using. They\u00a0are typed in once it leaves it. Restart\u00a0it from its ⋯\u00a0menu to take it back to its own.')
+    expect(heldNotice('1 message waits', idle, hold('shared-conversation'), 0)).toMatch(/^1 message waits: this lane has opened a conversation another lane is using\./)
+  })
+
+  it('the pane shows it with no message waiting too', () => {
+    const notice = (import.meta.glob('../components/terminal/DraftHoldNotice.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../components/terminal/DraftHoldNotice.tsx']
+    expect(notice).toMatch(/const shared = !!session\?\.sharedConversation && session\.status !== 'ended'/)
+    expect(notice).toMatch(/if \(!held && !onPrompt && !startup && !shared\) return null/)
   })
 })
