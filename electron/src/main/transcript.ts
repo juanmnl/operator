@@ -21,7 +21,7 @@ import { operatorDir } from './store'
 import { summarize, firstLine } from './tool-summary'
 import { parseDispatches, parseReplies, directiveId } from './directives'
 import { isApiRequestLine } from './usage'
-import { waitingState, laneDescriptor, KNOWN_WAITING_FOR, type BusSession } from './session-bus'
+import { waitingState, laneDescriptor, pidAlive, KNOWN_WAITING_FOR, type BusSession } from './session-bus'
 
 /** How long after a lane's pty is spawned its missing descriptor is worth a log line. */
 const DESCRIPTOR_GRACE_MS = 30_000
@@ -1230,6 +1230,8 @@ export class Transcript extends EventEmitter {
   /** The pid of a terminal's pty once it has started (Terminals `ptyPid`). A lane's CLI is that
    *  process on every live lane probed, so its descriptor is `<pid>.json` (session-bus `laneDescriptor`). */
   ptyPidOf: (terminalId: string) => number | undefined = () => undefined
+  /** Is a process alive (session-bus `pidAlive`)? A pinned lane whose process is gone is unpinned. */
+  pidAlive: (pid: number) => boolean = pidAlive
 
   register(terminalId: string, t: NewTrack): void {
     if (!this.tracks.has(terminalId)) this.tracks.set(terminalId, new Track(terminalId, t))
@@ -1293,8 +1295,9 @@ export class Transcript extends EventEmitter {
   }
 
   /** The write gate read this lane's descriptor: remember where it was, and the process it pinned. */
-  noteGateRead(terminalId: string, bus: BusSession | undefined, pin?: { pid: number; startedAt?: number }): void {
+  noteGateRead(terminalId: string, bus: BusSession | undefined, pin?: { pid: number; startedAt?: number }, unpin?: true): void {
     const t = this.tracks.get(terminalId)
+    if (t && unpin) t.pinned = undefined
     if (!t || !bus) return
     if (pin && !t.pinned) t.pinned = pin
     t.busPid = bus.pid
@@ -1393,7 +1396,8 @@ export class Transcript extends EventEmitter {
         spawnedAtMs: t.spawnedAtMs,
         ptyPid,
         pinned: t.pinned,
-      }) : {}
+      }, this.pidAlive) : {}
+      if (found.unpin) t.pinned = undefined
       if (found.pin && !t.pinned) t.pinned = found.pin
       const desc = found.bus
       // ADOPTION: the lane's own process on another id is the lane on that id (`Track.follow`). A

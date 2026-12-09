@@ -277,3 +277,17 @@ describe('the resume target (review F1)', () => {
     expect(t.resumeTarget('r2')).toBeUndefined()
   })
 })
+
+describe('a pin is not for good (review D4)', () => {
+  it('the tick drops a pin whose process died and finds the lane by its pty again', async () => {
+    const t = lane('p0')
+    // The pty's own descriptor is not there (a shell that did not exec, say): the match by id pins 4600.
+    const startedAt = Date.now()
+    await tick(t, [desc({ pid: 4600, startedAt })])
+    expect(t.gateLane('p0')?.pinned).toEqual({ pid: 4600, startedAt })
+    t.pidAlive = (pid) => pid !== 4600
+    await tick(t, [desc({ status: 'waiting', waitingFor: 'permission prompt' })])
+    expect(t.gateLane('p0')?.pinned).toBeUndefined()
+    expect(t.sessions()[0].phase).toBe('approval')
+  })
+})

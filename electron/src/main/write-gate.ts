@@ -104,7 +104,7 @@ export function readLaneDescriptorSync(
   lane: Pick<GateLane, 'sessionIds' | 'pidHint' | 'spawnedAtMs' | 'sessionsDir' | 'ptyPid' | 'pinned'>,
   dir: string = lane.sessionsDir ?? sessionsDir(),
   alive: (pid: number) => boolean = pidAlive,
-): { bus?: BusSession; pin?: { pid: number; startedAt?: number }; error?: true } {
+): { bus?: BusSession; pin?: { pid: number; startedAt?: number }; unpin?: true; error?: true } {
   const read = (f: string): BusSession | null => {
     try {
       const s = parseBusSession(readFileSync(join(dir, f), 'utf8'))
@@ -115,14 +115,20 @@ export function readLaneDescriptorSync(
     const s = pid ? read(`${pid}.json`) : null
     return s ? [s] : []
   }
-  if (lane.pinned) return laneDescriptor(one(lane.pinned.pid), lane)
+  if (lane.pinned) {
+    const r = laneDescriptor(one(lane.pinned.pid), { ...lane, ptyPid: undefined, sessionIds: [] }, alive)
+    if (!r.unpin) return r
+    // The pinned process is gone (review D4): the rules below, and the caller drops the pin.
+    const rest = readLaneDescriptorSync({ ...lane, pinned: undefined }, dir, alive)
+    return { ...rest, unpin: true }
+  }
   if (lane.ptyPid) {
-    const own = laneDescriptor(one(lane.ptyPid), { ...lane, sessionIds: [] })
+    const own = laneDescriptor(one(lane.ptyPid), { ...lane, sessionIds: [] }, alive)
     if (own.bus) return own
   }
   // The first id is the one the tailer follows now; a hit on it is final.
   if (lane.pidHint && lane.pidHint !== lane.ptyPid) {
-    const hinted = laneDescriptor(one(lane.pidHint), { ...lane, sessionIds: lane.sessionIds.slice(0, 1) })
+    const hinted = laneDescriptor(one(lane.pidHint), { ...lane, sessionIds: lane.sessionIds.slice(0, 1) }, alive)
     if (hinted.bus) return hinted
   }
   let files: string[]
@@ -135,7 +141,7 @@ export function readLaneDescriptorSync(
     const s = read(f)
     if (s) all.push(s)
   }
-  return laneDescriptor(all, lane)
+  return laneDescriptor(all, lane, alive)
 }
 
 /** May one of Operator's writes go into this lane now? `lane` is null for a terminal the tailer does
@@ -170,14 +176,15 @@ export interface SubmitWriterDeps {
   isAlive(id: string): boolean
   write(id: string, data: string): void
   gateLane(id: string): GateLane | null
-  /** `pin`: the match by id found a process other than the pty's (`readLaneDescriptorSync`). */
-  noteGateRead(id: string, bus: BusSession | undefined, pin?: { pid: number; startedAt?: number }): void
+  /** `pin`: the match by id found a process other than the pty's (`readLaneDescriptorSync`).
+   *  `unpin`: the pinned process is gone; drop the pin (before taking `pin`, if both). */
+  noteGateRead(id: string, bus: BusSession | undefined, pin?: { pid: number; startedAt?: number }, unpin?: true): void
   /** Settle the ledger entry `key` (lane-holds.ts) once its bytes are written (review 2 N4). The
    *  renderer settles it too, after the invoke resolves; a renderer that dies between the two would
    *  otherwise leave it owed, and the next renderer would type it a second time. */
   settle?(key: string): void
   /** Injected for tests; the real one reads `~/.claude/sessions`. */
-  read?: (lane: GateLane) => { bus?: BusSession; pin?: { pid: number; startedAt?: number }; error?: true }
+  read?: (lane: GateLane) => { bus?: BusSession; pin?: { pid: number; startedAt?: number }; unpin?: true; error?: true }
   log?: (line: string) => void
   now?: () => number
 }
@@ -196,10 +203,10 @@ export function createSubmitWriter(d: SubmitWriterDeps): (id: string, data: stri
   return (id, data, ledgerKey) => {
     if (!d.isAlive(id)) return 'gone'
     const lane = d.gateLane(id)
-    const r: { bus?: BusSession; pin?: { pid: number; startedAt?: number }; error?: true } = lane ? read(lane) : {}
+    const r: { bus?: BusSession; pin?: { pid: number; startedAt?: number }; unpin?: true; error?: true } = lane ? read(lane) : {}
     const nowMs = (d.now ?? Date.now)()
     // Noted before the verdict: a `waiting` read now starts the settle period for the next write.
-    if (r.bus) d.noteGateRead(id, r.bus, r.pin)
+    if (r.bus || r.unpin) d.noteGateRead(id, r.bus, r.pin, r.unpin)
     const v = gateVerdict(lane, r, nowMs)
     if (!v.ok) {
       if (logged.get(id) !== v.reason) {

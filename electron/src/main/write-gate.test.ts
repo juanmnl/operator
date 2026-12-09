@@ -110,10 +110,42 @@ describe('readLaneDescriptorSync: the lane is its process', () => {
     // The pinned process runs /clear: a new id, same pid and start time.
     put(33, { sessionId: OTHER, startedAt: SPAWNED + 3000 })
     expect(read(lane({ ptyPid: PTY, pinned: first.pin })).bus?.sessionId).toBe(OTHER)
-    // Another process on the lane's id is not it, nor a reused pid with another start time.
+    // While the pinned process lives, another process on the lane's id is not the lane.
     put(34, {})
-    put(33, { startedAt: SPAWNED + 9000 })
-    expect(read(lane({ ptyPid: PTY, pinned: first.pin })).bus).toBeUndefined()
+    expect(read(lane({ ptyPid: PTY, pinned: first.pin })).bus?.pid).toBe(33)
+  })
+
+  // Review D4: a pin is dropped once its process is gone, and the rules run again.
+  it('a pinned process that died, or whose pid was reused, is unpinned and the lane found again', () => {
+    const pinned = { pid: 4, startedAt: SPAWNED + 3000 } // `alive` says pid 4 is gone
+    put(PTY, { sessionId: OTHER })
+    expect(read(lane({ ptyPid: PTY, pinned }))).toMatchObject({ bus: { pid: PTY }, unpin: true })
+    unlinkSync(join(DIR, `${PTY}.json`))
+    put(36, { startedAt: SPAWNED + 9000 }) // pid 36 reused: another start time than the pin
+    put(37, { startedAt: SPAWNED + 4000 })
+    const r = read(lane({ ptyPid: PTY, pinned: { pid: 36, startedAt: SPAWNED + 3000 } }))
+    expect(r.unpin).toBe(true)
+    expect(r.bus?.pid).toBe(36)
+    expect(r.pin).toEqual({ pid: 36, startedAt: SPAWNED + 9000 })
+  })
+
+  it('a pinned process that lives but has no descriptor right now stays pinned', () => {
+    const r = read(lane({ ptyPid: PTY, pinned: { pid: 38, startedAt: SPAWNED + 3000 } }))
+    expect(r).toEqual({})
+  })
+
+  it('the writer tells the tailer to drop the pin', () => {
+    const tr = new Transcript()
+    tr.register('t9', { claudeSessionId: SID, cwd: '/w', projectId: 'p' })
+    tr.noteGateRead('t9', { pid: 40, sessionId: SID, socketPath: '/s', status: 'idle' }, { pid: 40, startedAt: 1 })
+    expect(tr.gateLane('t9')?.pinned).toEqual({ pid: 40, startedAt: 1 })
+    const w = createSubmitWriter({
+      isAlive: () => true, write: () => {}, gateLane: (id) => tr.gateLane(id),
+      noteGateRead: (id, b, pin, unpin) => tr.noteGateRead(id, b, pin, unpin),
+      read: () => ({ unpin: true }), log: () => {},
+    })
+    w('t9', 'a\r')
+    expect(tr.gateLane('t9')?.pinned).toBeUndefined()
   })
 
   it('no pin when the match by id is the pty\'s own process', () => {

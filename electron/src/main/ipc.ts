@@ -123,7 +123,7 @@ export function registerIpc(d: Deps): void {
     isAlive: (id) => d.terminals.isAlive(id),
     write: (id, data) => d.terminals.write(id, data),
     gateLane: (id) => d.transcript.gateLane(id),
-    noteGateRead: (id, bus, pin) => d.transcript.noteGateRead(id, bus, pin),
+    noteGateRead: (id, bus, pin, unpin) => d.transcript.noteGateRead(id, bus, pin, unpin),
     // The submission is typed: it is no longer owed, whether or not the renderer lives to say so.
     settle: (key) => laneHolds.apply({ kind: 'settle', key }),
   })

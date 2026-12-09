@@ -200,13 +200,24 @@ export interface LaneIdentity {
  *  3. Never another pid by any other link (`/fork` and `/background` run as separate processes,
  *     `forkedFrom`, `session_id`, a shared `--name` or cwd), and the match by id never takes
  *     `kind: "bg"`. Any other `kind`, known or not, is taken. */
-export function laneDescriptor(all: Iterable<BusSession>, lane: LaneIdentity): { bus?: BusSession; pin?: { pid: number; startedAt?: number } } {
+export function laneDescriptor(
+  all: Iterable<BusSession>,
+  lane: LaneIdentity,
+  alive: (pid: number) => boolean = pidAlive,
+): { bus?: BusSession; pin?: { pid: number; startedAt?: number }; unpin?: true } {
   const list = [...all]
   const background = (s: BusSession) => s.kind === 'bg'
   if (lane.pinned) {
     const p = lane.pinned
     const s = list.find((x) => x.pid === p.pid && x.startedAt === p.startedAt)
-    return s ? { bus: s } : {}
+    if (s) return { bus: s }
+    // A PIN IS NOT FOR GOOD (review D4). The pinned process is gone when its pid is dead, or carries
+    // another start time (the pid was reused): drop the pin and apply rules 1 and 2 again, so a wrong
+    // or stale pin cannot hold the lane forever. A live pinned process with no descriptor right now
+    // is still the lane, and has none.
+    const gone = !alive(p.pid) || list.some((x) => x.pid === p.pid)
+    if (!gone) return {}
+    return { ...laneDescriptor(list, { ...lane, pinned: undefined }, alive), unpin: true }
   }
   if (lane.ptyPid) {
     const s = list.find((x) => x.pid === lane.ptyPid)
