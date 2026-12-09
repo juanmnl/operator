@@ -71,6 +71,17 @@ describe('identity by process', () => {
     expect(t.sessions()[0].startupScreen).toBeFalsy()
   })
 
+  it('a kind it does not know still finds the lane; no startup-screen mark (review D2)', async () => {
+    const t = lane('t3')
+    await tick(t, [desc({ kind: 'some-future-kind', status: 'waiting', waitingFor: 'permission prompt' })])
+    expect(t.sessions()[0].phase).toBe('approval')
+    const byId = lane('t4')
+    byId.ptyPidOf = () => undefined
+    await tick(byId, [desc({ pid: 4500, kind: 'some-future-kind', status: 'waiting', waitingFor: 'input needed' })])
+    expect(byId.sessions()[0].phase).toBe('asking')
+    expect(byId.sessions()[0].startupScreen).toBeFalsy()
+  })
+
   it('a match by id on a pid that is not the pty\'s is pinned, for the gate too', async () => {
     const t = lane('t2')
     const startedAt = Date.now()

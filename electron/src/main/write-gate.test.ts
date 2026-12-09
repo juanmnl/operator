@@ -75,11 +75,20 @@ describe('readLaneDescriptorSync: the lane is its process', () => {
     expect(r.pin).toBeUndefined()
   })
 
-  it('not when it is a background session, or started before the pty', () => {
-    put(PTY, { sessionId: OTHER, kind: 'bg' })
-    expect(read(lane({ ptyPid: PTY })).bus).toBeUndefined()
+  it('not when it started before the pty', () => {
     put(PTY, { sessionId: OTHER, startedAt: SPAWNED - 5000 })
     expect(read(lane({ ptyPid: PTY })).bus).toBeUndefined()
+  })
+
+  // Review D2: a `kind` a later CLI adds must not lose every lane. Only `bg` is refused, and only in
+  // the match by id: the pty's own process is the lane whatever it says.
+  it('takes a kind it does not know, on the pty\'s own pid and in the match by id', () => {
+    put(PTY, { sessionId: OTHER, kind: 'remote-something' })
+    expect(read(lane({ ptyPid: PTY })).bus?.pid).toBe(PTY)
+    unlinkSync(join(DIR, `${PTY}.json`))
+    put(35, { kind: 'remote-something' })
+    expect(read(lane()).bus?.pid).toBe(35)
+    expect(read(lane({ ptyPid: PTY, pinned: { pid: 35, startedAt: SPAWNED + 2000 } })).bus?.pid).toBe(35)
   })
 
   it('never another process linked by forkedFrom, name, cwd or session_id', () => {

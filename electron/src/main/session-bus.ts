@@ -192,28 +192,30 @@ export interface LaneIdentity {
  *  session id and write no `continued-in`. Matching by id lost the lane for good. On every live lane
  *  probed the CLI is the pty's own process (the login shell execs `claude`), so:
  *
- *  1. `<pty pid>.json` is the lane's, whatever session id it carries, if its kind is `interactive`
- *     (or absent) and it started no earlier than the spawn.
+ *  1. `<pty pid>.json` is the lane's, whatever session id it carries, if it started no earlier than
+ *     the spawn. Its `kind` is not read: the pty's own process cannot be a background session, and a
+ *     value a later CLI adds must not lose every lane (review D2).
  *  2. Otherwise today's match by id, and when the pty's pid is known and differs, `pin` names that
  *     process and start time; a pinned lane accepts only that pid with that `startedAt`.
  *  3. Never another pid by any other link (`/fork` and `/background` run as separate processes,
- *     `forkedFrom`, `session_id`, a shared `--name` or cwd), and never `kind: "bg"`. */
+ *     `forkedFrom`, `session_id`, a shared `--name` or cwd), and the match by id never takes
+ *     `kind: "bg"`. Any other `kind`, known or not, is taken. */
 export function laneDescriptor(all: Iterable<BusSession>, lane: LaneIdentity): { bus?: BusSession; pin?: { pid: number; startedAt?: number } } {
   const list = [...all]
-  const interactive = (s: BusSession) => s.kind === undefined || s.kind === 'interactive'
+  const background = (s: BusSession) => s.kind === 'bg'
   if (lane.pinned) {
     const p = lane.pinned
-    const s = list.find((x) => x.pid === p.pid && x.startedAt === p.startedAt && interactive(x))
+    const s = list.find((x) => x.pid === p.pid && x.startedAt === p.startedAt)
     return s ? { bus: s } : {}
   }
   if (lane.ptyPid) {
     const s = list.find((x) => x.pid === lane.ptyPid)
-    if (s && interactive(s) && !(s.startedAt !== undefined && s.startedAt < lane.spawnedAtMs - PID_START_SLACK_MS)) return { bus: s }
+    if (s && !(s.startedAt !== undefined && s.startedAt < lane.spawnedAtMs - PID_START_SLACK_MS)) return { bus: s }
   }
   const ids = lane.sessionIds.filter(Boolean)
   let best: BusSession | undefined
   for (const s of list) {
-    if (!ids.includes(s.sessionId) || !interactive(s)) continue
+    if (!ids.includes(s.sessionId) || background(s)) continue
     // A process that started well before this pty is an earlier process on the same session.
     if (s.startedAt !== undefined && s.startedAt < lane.spawnedAtMs - DESCRIPTOR_START_SLACK_MS) continue
     if (!best) { best = s; continue }
