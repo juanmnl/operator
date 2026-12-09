@@ -504,10 +504,13 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
   /** A dialog hold began or ended on `id`: its submissions read `held`, and the pane's notice redraws
    *  (review M3). Assigned below, once the ledger and listeners exist. */
   let dialogHoldChanged: (id: string, on: boolean) => void = () => {}
-  /** Wait, in the chain, until `id` no longer shows a prompt or dialog. `divertable`: or until its
-   *  submissions are diverted (only `submit` passes it; the divert takes only submissions). */
-  const untilTypeable = async (id: string, divertable = false) => {
-    const waits = () => holds(id) && !(divertable && diverted.has(id))
+  /** Wait, in the chain, until `id` no longer shows a prompt or dialog, or its writes are diverted
+   *  (a restart or wake is taking over). Every caller then checks `diverted`: a submission is handed
+   *  over, the other writes are dropped, since they were for the composer that is going away. All of
+   *  them wake on the divert, so nothing parked at the head of the chain keeps the submissions behind
+   *  it from moving (review F2). */
+  const untilTypeable = async (id: string) => {
+    const waits = () => holds(id) && !diverted.has(id)
     if (!waits()) return
     dialogHeld.add(id)
     dialogHoldChanged(id, true)
@@ -586,6 +589,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
         if (!paths.length) return
         for (;;) {
           await untilTypeable(id)
+          if (diverted.has(id)) return
           // Stripped for the same reason as `submitSequence`: a path is text from outside the app.
           if (await put(id, `\x1b[200~${stripControlChars(paths.join(' '))}\x1b[201~`)) return
           await heldInMain(id)
@@ -606,7 +610,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
       const next = prev.then(async () => {
         for (;;) {
           await untilTypeable(id)
-          if (hasDraft(id)) return
+          if (diverted.has(id) || hasDraft(id)) return
           if (await put(id, clearComposerSequence(lines))) return
           await heldInMain(id)
         }
@@ -620,6 +624,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
         if (!text) return
         for (;;) {
           await untilTypeable(id)
+          if (diverted.has(id)) return
           if (await put(id, `\x1b[200~${stripControlChars(text)}\x1b[201~`)) break
           await heldInMain(id)
         }
@@ -717,7 +722,7 @@ export function createSubmitQueue(deps: SubmitQueueDeps, gapMs: number = SUBMIT_
                 // Their Enter is the last thing that touched the composer, so the gap runs from it.
                 lastAt.set(id, now())
               }
-              if (dialogHolds()) await untilTypeable(id, true)
+              if (dialogHolds()) await untilTypeable(id)
               // Diverted: nothing is typed into this lane, so there is no gap to keep.
               if (diverted.has(id)) break
               const last = lastAt.get(id)

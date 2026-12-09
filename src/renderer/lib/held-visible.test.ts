@@ -240,15 +240,52 @@ describe('review 2 N2: the held restart', () => {
     expect(droppedByDivert({ onlyIf: () => true })).toBe('its idle-lane check')
   })
 
-  it('does not wake a held attachImages, clear or draft: the divert takes only submissions', async () => {
-    const { q, writes } = parked()
-    q.blocked('t1', true)
-    void q.attachImages('t1', ['/a.png'])
-    await turns()
-    q.divert('t1', () => {})
-    await turns(10)
-    expect(writes).toEqual([])
-  })
+  // Review F2 (2026-12-08): one of these parked at the head of the chain kept the submissions
+  // queued behind it from moving; they went to the old id after the kill and were reported lost.
+  for (const [name, park] of [
+    ['attachImages', (q: ReturnType<typeof createSubmitQueue>) => q.attachImages('t1', ['/a.png'])],
+    ['clearComposer', (q: ReturnType<typeof createSubmitQueue>) => q.clearComposer('t1', 2)],
+    ['draft', (q: ReturnType<typeof createSubmitQueue>) => q.draft('t1', 'keys')],
+  ] as const) {
+    it(`a divert wakes a ${name} parked at the head: it writes nothing, and the submissions behind it move at once`, async () => {
+      const { q, writes, c } = parked()
+      q.blocked('t1', true)
+      const head = park(q)
+      const a = q.submit('t1', 'first')
+      const b = q.submit('t1', 'second')
+      await turns()
+      const moved: Array<{ text: string; at: number }> = []
+      const divertedAt = c.now()
+      q.divert('t1', (text) => moved.push({ text, at: c.now() }))
+      await head
+      expect(await a).toBe(true)
+      expect(await b).toBe(true)
+      expect(moved.map((m) => m.text)).toEqual(['first', 'second'])
+      for (const m of moved) expect(m.at - divertedAt).toBeLessThan(DIALOG_POLL_MS)
+      // Dropped, not kept for later: they were for the composer that is going away.
+      q.divert('t1', undefined)
+      q.blocked('t1', false)
+      await turns(40)
+      expect(writes).toEqual([])
+    })
+
+    it(`a divert wakes a ${name} parked on main's refusal too`, async () => {
+      let refuse = true
+      const { q, writes } = parked({ refuse: () => refuse })
+      const head = park(q)
+      const a = q.submit('t1', 'first')
+      await turns()
+      const moved: string[] = []
+      q.divert('t1', (text) => moved.push(text))
+      await head
+      expect(await a).toBe(true)
+      expect(moved).toEqual(['first'])
+      refuse = false
+      q.divert('t1', undefined)
+      await turns(40)
+      expect(writes).toEqual([])
+    })
+  }
 
   it('the moved and resumed notes name what was left behind', () => {
     expect(view).toMatch(/else if \(dropped\) noteDroppedRef\.current\(tab, text, dropped, 'resumed'\)/)
