@@ -379,7 +379,11 @@ function boot(): void {
   lastRun = new LastRunRecorder({
     file: lastRunFile(),
     self: { pid: process.pid, startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString() },
-    lanes: () => terminals?.liveLanes() ?? [],
+    // With the conversation each lane's CLI is in now, when it moved off its launch id (`/clear`).
+    lanes: () => (terminals?.liveLanes() ?? []).map((l) => {
+      const resumeInto = transcript?.resumeTarget(l.terminalId)
+      return resumeInto ? { ...l, resumeInto } : l
+    }),
     openReleases: () => new Set((artifacts?.pendingReleases(String(process.pid)) ?? []).map((r) => r.terminalId)),
   })
   void lastRun.open({ releasesOf: (pid, since) => artifacts?.releasesOfRun(pid, since) ?? [] })

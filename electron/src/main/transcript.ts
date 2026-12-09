@@ -54,6 +54,9 @@ export interface NewTrack {
   /** Where this lane's descriptors are: absent for the default folder, a path when its project sets
    *  `CLAUDE_CONFIG_DIR`, null when that value is not an absolute path and the folder cannot be told. */
   sessionsDir?: string | null
+  /** Resumed into another conversation than `claudeSessionId` (AgentSession `resumeId`): its file
+   *  is read from the start, as after an adoption, and the lane keeps `claudeSessionId` as its key. */
+  resumeInto?: string
 }
 
 
@@ -346,6 +349,8 @@ export class Track {
   private replay: { sinceMs: number; belowOffset: number } | null = null
   /** The record being applied is a replay (`isReplay`): it rebuilds derived state and emits nothing. */
   private replaying = false
+  /** `continuedIn` is an id the lane's own process moved to (`follow`), not a `continued-in` move. */
+  private adopted = false
   ended = false
   dirty = false
   lastPhase = ''
@@ -447,7 +452,21 @@ export class Track {
 
   /** `spawnedAtMs`: when the pty this track follows was started. A resumed transcript still holds
    *  the background tasks of the process before it, which died with it and are never notified. */
-  constructor(readonly terminalId: string, readonly track: NewTrack, readonly spawnedAtMs = Date.now()) {}
+  constructor(readonly terminalId: string, readonly track: NewTrack, readonly spawnedAtMs = Date.now()) {
+    if (track.resumeInto && track.resumeInto !== track.claudeSessionId) {
+      this.continuedIn = track.resumeInto
+      this.adopted = true
+      // The resumed conversation's records were written by earlier processes. Those written while
+      // this lane followed it were announced then; the rest never were this lane's events.
+      this.replay = { sinceMs: spawnedAtMs, belowOffset: Number.MAX_SAFE_INTEGER }
+    }
+  }
+
+  /** The conversation to `--resume` when it is not the launch id: one the lane's own process moved
+   *  to (`follow`), not one a `continued-in` record named (that is a background session's). */
+  resumeTarget(): string | undefined {
+    return this.adopted && this.continuedIn && this.continuedIn !== this.sessionId ? this.continuedIn : undefined
+  }
 
   get sessionId(): string { return this.track.claudeSessionId }
 
@@ -577,6 +596,7 @@ export class Track {
     let size = 0
     if (file) { try { size = (await stat(file)).size } catch { /* gone again */ } }
     this.continuedIn = id === this.sessionId ? null : id
+    this.adopted = true
     this.moveTo = null
     this.file = file
     this.offset = 0
@@ -655,6 +675,7 @@ export class Track {
         this.continuedIn = this.moveTo
         this.moveTo = null
         this.adoptTo = null
+        this.adopted = false
         this.file = null
         this.offset = 0
         // The copied history is not new either; what was written after the move is.
@@ -1177,6 +1198,7 @@ export class Track {
       dialogOpen: this.dialogOpen || undefined,
       startupScreen: this.startupScreen || undefined,
       usageLimitAt: this.usageLimitAt || undefined,
+      resumeId: this.resumeTarget(),
     }
   }
 }
@@ -1263,6 +1285,11 @@ export class Transcript extends EventEmitter {
       descriptorExpected: descriptorExpected(t.track.claudeVersion, t.track.sessionsDir),
       sessionsDir: t.track.sessionsDir ?? undefined,
     }
+  }
+
+  /** The conversation a restart or a resume after a crash should open, when it is not the launch id. */
+  resumeTarget(terminalId: string): string | undefined {
+    return this.tracks.get(terminalId)?.resumeTarget()
   }
 
   /** The write gate read this lane's descriptor: remember where it was, and the process it pinned. */

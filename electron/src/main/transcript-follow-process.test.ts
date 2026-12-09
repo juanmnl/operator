@@ -218,3 +218,51 @@ describe('adoption: the tailer follows the process to its new id', () => {
     expect(e.prompt.filter((at) => Date.parse(at) >= submittedAt - 2000)).toEqual([])
   })
 })
+
+describe('the resume target (review F1)', () => {
+  it('the adopted id is what a suspend, restart or crash resume opens; the launch id stays the key', async () => {
+    const t = lane('r0')
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    expect(t.sessions()[0].resumeId).toBeUndefined()
+    await tick(t, [desc({ sessionId: CLEARED })])
+    await tick(t, [desc({ sessionId: CLEARED })])
+    expect(t.sessions()[0].id).toBe(LAUNCH)
+    expect(t.sessions()[0].resumeId).toBe(CLEARED)
+    expect(t.resumeTarget('r0')).toBe(CLEARED)
+    expect(t.identity('r0')?.claudeSessionId).toBe(LAUNCH)
+    // Back on the launch id: nothing else to resume.
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    expect(t.resumeTarget('r0')).toBeUndefined()
+  })
+
+  it('a lane woken into the post-/clear conversation reads it, keeps its key, and fires nothing old', async () => {
+    const before = Date.now() - 60_000
+    const WOKEN = '7a1c0000-0000-4000-8000-000000000005'
+    writeFileSync(fileOf(WOKEN), prompt(WOKEN, 'after clear, before suspend', iso(before))
+      + say(WOKEN, 'OPERATOR-DISPATCH [qa] sent before the suspend', iso(before + 1000)))
+    const t = new Transcript()
+    t.ptyPidOf = () => PTY
+    t.register('r1', { claudeSessionId: LAUNCH, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumeInto: WOKEN })
+    const e = events(t)
+    await tick(t, [desc({ sessionId: WOKEN })])
+    expect(texts(t)).toEqual(['after clear, before suspend', 'OPERATOR-DISPATCH [qa] sent before the suspend'])
+    expect(t.sessions()[0].id).toBe(LAUNCH)
+    expect(t.sessions()[0].resumeId).toBe(WOKEN)
+    expect(t.gateLane('r1')?.sessionIds).toEqual([WOKEN, LAUNCH])
+    expect(e.dispatch).toEqual([])
+    expect(e.prompt).toEqual([])
+  })
+
+  it('a continued-in move (a background session) is not a resume target', async () => {
+    const MOVED = '7a1c0000-0000-4000-8000-000000000006'
+    writeFileSync(fileOf(LAUNCH), prompt(LAUNCH, 'p', iso(Date.now() - 5000))
+      + rec(LAUNCH, { type: 'continued-in', timestamp: iso(Date.now() - 4000), continuedInSessionId: MOVED }))
+    const t = new Transcript()
+    t.register('r2', { claudeSessionId: LAUNCH, cwd: '/Users/dev/thing', projectId: 'p1' })
+    await t.tick({ isAlive: () => true, isActive: () => false })
+    await t.tick({ isAlive: () => true, isActive: () => false })
+    expect(t.gateLane('r2')?.sessionIds[0]).toBe(MOVED)
+    expect(t.resumeTarget('r2')).toBeUndefined()
+  })
+})

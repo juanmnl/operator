@@ -397,6 +397,12 @@ describe('crashResumeLanes: the clean/unclean decision', () => {
     expect(lanes.map((s) => s.key)).toEqual(['a', 'b'])
   })
 
+  it('a lane whose CLI had moved off its key resumes into that conversation, from main\'s record (review F1)', () => {
+    const previous = run({ clean: false, autoResume: true, lanes: [{ key: 'a', startedAt: '2026-10-01T00:00:00Z', resumeInto: 'after-clear' }, { key: 'b', startedAt: '2026-10-02T00:00:00Z' }] })
+    const lanes = crashResumeLanes({ previous, kind: 'launch', savedSessions: sessions, projects })
+    expect(lanes.map((s) => [s.key, s.claudeSessionId, s.resumeInto])).toEqual([['a', 'uuid-a', 'after-clear'], ['b', 'uuid-b', undefined]])
+  })
+
   it('a clean quit resumes nothing (the card offers them)', () => {
     expect(crashResumeLanes({ previous: run({ clean: true }), kind: 'launch', savedSessions: sessions, projects })).toEqual([])
   })

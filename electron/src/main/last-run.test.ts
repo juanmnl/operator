@@ -584,6 +584,16 @@ describe('suspended lanes', () => {
     expect(info.suspended).toEqual(['k-s'])
   })
 
+  it('a lane whose CLI moved off its launch id is recorded with the conversation to resume (review F1)', async () => {
+    const lanes: LiveLane[] = [{ terminalId: 't1', key: 'k-c', cwd: '/r', claudeSessionId: 'c1', resumeInto: 'c9', startedAt: NOW }, { terminalId: 't2', key: 'k-d', cwd: '/r', claudeSessionId: 'c2', startedAt: NOW }]
+    const rec = new LastRunRecorder({ file, self: SELF, lanes: () => lanes, openReleases: () => new Set(), now: () => NOW })
+    await rec.open({ isRunning: dead })
+    await rec.sync()
+    expect(read().lanes.map((l: { key: string; resumeInto?: string }) => [l.key, l.resumeInto])).toEqual([['k-c', 'c9'], ['k-d', undefined]])
+    const info = previousRunInfo(record({ lanes: [{ key: 'k-c', terminalId: 't1', cwd: '/r', claudeSessionId: 'c1', resumeInto: 'c9', startedAt: NOW }] }), true)
+    expect(info.lanes[0]).toMatchObject({ key: 'k-c', claudeSessionId: 'c1', resumeInto: 'c9' })
+  })
+
   it('a record written before the field existed reads with no suspended lanes', () => {
     const r = parseLastRun(JSON.stringify(record()))!
     expect(r.suspended).toBeUndefined()

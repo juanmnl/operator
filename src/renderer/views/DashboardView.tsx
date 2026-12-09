@@ -166,6 +166,10 @@ interface TerminalTab {
   /** The Claude session a suspended tab resumes. Kept on the tab because the tracked session drops
    *  out of `sessions` once the pty is gone. */
   resumeSessionId?: string
+  /** The conversation the suspended lane's CLI was in, when it had moved off `resumeSessionId` with
+   *  `/clear` or `/resume` (AgentSession `resumeId`). `--resume` opens it; `resumeSessionId` stays
+   *  the lane's key. */
+  resumeInto?: string
   /** When a suspended lane went quiet: the latest of its last transcript record, keystroke and
    *  spawn (lib/idle-suspend `quietFor`). The went-quiet close runs from it, and its saved row
    *  carries it as `lastActiveAt`. */
@@ -1216,6 +1220,12 @@ export function DashboardView() {
     const s = sessionsRef.current.find((x) => x.terminalId === terminalId && x.status !== 'ended')
     return s && !s.id.startsWith('local-') ? s.id : undefined
   }
+  /** The conversation a live lane's CLI is in when it is not its key (`claudeIdOf`): it ran `/clear`
+   *  or `/resume`. What a suspend or restart resumes. */
+  const resumeIntoOf = (terminalId?: string): string | undefined => {
+    if (!terminalId) return undefined
+    return sessionsRef.current.find((x) => x.terminalId === terminalId && x.status !== 'ended')?.resumeId
+  }
   /** Main's open `worktree_release` rows for this run, refreshed by the poll below and read
    *  fresh by the bus tick before it routes. Stale only toward "not released", which routes the
    *  way it did before retiring existed. */
@@ -1801,7 +1811,7 @@ export function DashboardView() {
   const exitCompleteRef = useRef<(id: string, selfExit?: boolean) => void>(() => {})
   /** Lanes just resumed from idle suspension whose transcript has not moved since the spawn, with
    *  the message that rode on the command line (lib/idle-suspend `failedResume`). */
-  const resumeWatchRef = useRef(new Map<string, { spawnedAt: number; message?: string; back?: { suspendedAt: string; claudeSessionId: string; quietSince?: string } }>())
+  const resumeWatchRef = useRef(new Map<string, { spawnedAt: number; message?: string; back?: { suspendedAt: string; claudeSessionId: string; resumeInto?: string; quietSince?: string } }>())
   exitCompleteRef.current = (id: string, selfExit = false) => {
     if (restartedFromRef.current.has(id)) return
     const watch = resumeWatchRef.current.get(id)
@@ -3439,7 +3449,7 @@ export function DashboardView() {
    *  (`--resume`), the same worktree branch reattached, and the same saved-session key so the
    *  record is updated in place rather than duplicated. Single-session launches only — fan-out
    *  spawns siblings, and there is one thread to resume. */
-  const handleLaunchSession = useCallback(async (cwd: string, config: SessionConfig, opts?: { roleId?: string; orchestrationNote?: string; focus?: boolean; resume?: { key: string; claudeSessionId: string; worktreeBranch?: string; worktreeBase?: string; fanIndex?: number } }): Promise<TerminalTab[]> => {
+  const handleLaunchSession = useCallback(async (cwd: string, config: SessionConfig, opts?: { roleId?: string; orchestrationNote?: string; focus?: boolean; resume?: { key: string; claudeSessionId: string; resumeInto?: string; worktreeBranch?: string; worktreeBase?: string; fanIndex?: number } }): Promise<TerminalTab[]> => {
     // NO GLOBAL SETTINGS WRITE. This used to load the folder prefs and put `config.effortLevel`
     // into `~/.claude/settings.json` before spawning — one app-wide file standing in for a per-lane
     // choice, so launching six lanes at six efforts was last-write-wins across all of them (and the
@@ -3520,6 +3530,7 @@ export function DashboardView() {
       // `--resume <id>` instead of `--session-id <new uuid>` (lib/launch-args): the lane comes
       // back with its thread, so a re-dispatch costs a process start and not a cold context.
       if (count === 1 && opts?.resume) launchOptions.resumeSessionId = opts.resume.claudeSessionId
+      if (count === 1 && opts?.resume?.resumeInto) launchOptions.resumeInto = opts.resume.resumeInto
       // A resumed lane keeps its saved-session KEY, so the persist effect rewrites that row
       // (clearing `suspendedAt` with it) instead of leaving a suspended twin behind — the
       // duplicate-lane-record shape this store has already been cleaned of once. Chosen before the
@@ -3666,7 +3677,7 @@ export function DashboardView() {
         orchestrationNote: note,
         focus: opts?.focus,
         resume: suspended
-          ? { key: suspended.key, claudeSessionId: suspended.claudeSessionId!, worktreeBranch: suspended.worktreeBranch, worktreeBase: suspended.worktreeBase, fanIndex: suspended.fanIndex }
+          ? { key: suspended.key, claudeSessionId: suspended.claudeSessionId!, resumeInto: suspended.resumeInto, worktreeBranch: suspended.worktreeBranch, worktreeBase: suspended.worktreeBase, fanIndex: suspended.fanIndex }
           : undefined,
       },
     )
@@ -3913,7 +3924,7 @@ export function DashboardView() {
       }
       // NOTHING TO RESUME (QA D2): `--resume` of a session never given a turn prints "No
       // conversation found" and exits. The row is kept; the resume card no longer offers it.
-      if (resume && saved.claudeSessionId && await hasConversation(saved.claudeSessionId, saved.projectId) === false) {
+      if (resume && saved.claudeSessionId && await hasConversation(saved.resumeInto ?? saved.claudeSessionId, saved.projectId) === false) {
         pushToast({ kind: 'error', text: `Could not resume ${saved.customName || saved.roleId || 'this lane'}`, detail: 'It never took a turn, so there is no conversation to resume. Start the lane again from the Team tab.' })
         return 'failed'
       }
@@ -3939,6 +3950,8 @@ export function DashboardView() {
       const restoredEffort = migrateEffort(saved.effortLevel)
       if (restoredEffort) launchOptions.effort = restoredEffort
       if (resume && saved.claudeSessionId) launchOptions.resumeSessionId = saved.claudeSessionId
+      // The conversation its CLI was in when it stopped, if it had moved off its key (`/clear`).
+      if (resume && saved.claudeSessionId && saved.resumeInto) launchOptions.resumeInto = saved.resumeInto
       launchOptions.laneKey = saved.key
 
       // Resolve the project (canonical repo root) — always, so an old saved session with no
@@ -4278,7 +4291,7 @@ export function DashboardView() {
   // moves to the new id here: the active selection, terminal-stamped tasks, and a pending done
   // report. Dispatch resolves lanes through the tabs (`pickLaneTab`) and saved rows by Claude
   // session id, which `--resume` keeps. Null when nothing spawned; the tab is left as it was.
-  const spawnInPlace = async (tab: TerminalTab, claudeSessionId: string, opts: { effort?: EffortLevel; initialPrompt?: string; cwd?: string } = {}): Promise<TerminalTab | null> => {
+  const spawnInPlace = async (tab: TerminalTab, claudeSessionId: string, opts: { effort?: EffortLevel; initialPrompt?: string; cwd?: string; resumeInto?: string } = {}): Promise<TerminalTab | null> => {
     const project = projectsRef.current.find((p) => p.id === tab.projectId)
     const role = tab.roleId ? project?.roster?.find((r) => r.id === tab.roleId) : undefined
     const rc = remoteControlLaunch(project, tab.roleId)
@@ -4295,7 +4308,8 @@ export function DashboardView() {
         initialPrompt: opts.initialPrompt,
       },
     )
-    const result = await spawnLanePty(opts.cwd ?? tab.cwd, { ...launchOptions, laneKey: tab.key }, tab.id)
+    // `--resume` opens the conversation the CLI was in (`resumeInto`); the lane keeps its key.
+    const result = await spawnLanePty(opts.cwd ?? tab.cwd, { ...launchOptions, laneKey: tab.key, ...(opts.resumeInto ? { resumeInto: opts.resumeInto } : {}) }, tab.id)
     if (!result) return null
     const next: TerminalTab = {
       ...tab,
@@ -4308,6 +4322,7 @@ export function DashboardView() {
       selfExited: undefined,
       idleSuspendedAt: undefined,
       resumeSessionId: undefined,
+      resumeInto: undefined,
       quietSince: undefined,
     }
     setTerminals((prev) => replaceTab(prev, tab.id, next))
@@ -4348,8 +4363,11 @@ export function DashboardView() {
     // Re-checked at the moment of acting: a turn can start between drawing the button and the click.
     const held = !!opts?.held && !!session && holdsTyping(session)
     if (!held && !canRestartLane(session, owesSubmission(submitQueue, terminalId))) return
-    const claudeSessionId = claudeIdOf(terminalId) ?? savedSessionsRef.current.find((s) => s.key === tab.key)?.claudeSessionId
+    const savedRow = savedSessionsRef.current.find((s) => s.key === tab.key)
+    const claudeSessionId = claudeIdOf(terminalId) ?? savedRow?.claudeSessionId
     if (!claudeSessionId) return // nothing to resume; a restart would open a blank session
+    // After `/clear` or `/resume` the CLI is in another conversation; the restart reopens that one.
+    const resumeInto = claudeIdOf(terminalId) ? resumeIntoOf(terminalId) : savedRow?.resumeInto
     // The live effort first, as the toolbar reads it: a mid-session `/effort` is what the lane runs.
     const effort = (session?.effort as EffortLevel | undefined) ?? tab.effortLevel
 
@@ -4363,7 +4381,7 @@ export function DashboardView() {
       // The resumed CLI starts with an empty composer. Also cleared on the exit event; done here
       // too in case that event is lost.
       clearUnsentInput(terminalId)
-      const next = await spawnInPlace(tab, claudeSessionId, { effort })
+      const next = await spawnInPlace(tab, claudeSessionId, { effort, resumeInto })
       if (held) {
         submitQueue.divert(terminalId, undefined)
         for (const { text, dropped } of moved.splice(0)) {
@@ -4428,6 +4446,8 @@ export function DashboardView() {
     if (!tab || tab.ended || restartingRef.current.has(terminalId) || suspendingRef.current.has(terminalId)) return false
     const claudeSessionId = claudeIdOf(terminalId)
     if (!claudeSessionId) return false
+    // The conversation it wakes into: the one its CLI is in now (review F1, `/clear`).
+    const resumeInto = resumeIntoOf(terminalId)
     const session = sessionsRef.current.find((s) => s.terminalId === terminalId)
     const stillIdle = () => terminalsRef.current.some((t) => t.id === terminalId && !t.ended)
       && canRestartLane(sessionsRef.current.find((s) => s.terminalId === terminalId), owesSubmission(submitQueue, terminalId))
@@ -4447,11 +4467,12 @@ export function DashboardView() {
       idleSuspendedAt: new Date(now).toISOString(),
       quietSince: quiet === undefined ? undefined : new Date(now - quiet).toISOString(),
       resumeSessionId: claudeSessionId,
+      resumeInto,
       // The live effort, so a mid-session `/effort` survives the resume.
       effortLevel: (session?.effort as EffortLevel | undefined) ?? t.effortLevel,
     } : t))
     const withLive = (list: readonly TerminalTab[]) => list.map((t): TerminalTab => (t.id === terminalId
-      ? { ...t, ended: false, idleSuspendedAt: undefined, quietSince: undefined, resumeSessionId: undefined }
+      ? { ...t, ended: false, idleSuspendedAt: undefined, quietSince: undefined, resumeSessionId: undefined, resumeInto: undefined }
       : t))
     suspendingRef.current.add(terminalId)
     // The lane's gate, held from the moment the tab reads as suspended until the kill settles.
@@ -4520,7 +4541,7 @@ export function DashboardView() {
     try {
       // NOTHING TO RESUME (QA D2): a lane suspended before its first turn, by a build without the
       // suspend tick's transcript rule. `--resume` would print "No conversation found" and exit.
-      if (await hasConversation(tab.resumeSessionId, tab.projectId) === false) {
+      if (await hasConversation(tab.resumeInto ?? tab.resumeSessionId, tab.projectId) === false) {
         wakeFailedRef.current.add(tab.key)
         pushToast({ kind: 'error', text: `Could not resume ${name}`, detail: 'It was suspended before its first turn, so there is no conversation to resume. It stays suspended; close it and start the lane again.' })
         return null
@@ -4540,7 +4561,7 @@ export function DashboardView() {
         }
         cwd = made.path
       }
-      const next = await spawnInPlace(tab, tab.resumeSessionId, { initialPrompt: first, cwd })
+      const next = await spawnInPlace(tab, tab.resumeSessionId, { initialPrompt: first, cwd, resumeInto: tab.resumeInto })
       if (!next) {
         wakeFailedRef.current.add(tab.key)
         pushToast({ kind: 'error', text: `Could not resume ${name}`, detail: 'Its CLI did not start. It stays suspended; open it to try again.' })
@@ -4556,7 +4577,7 @@ export function DashboardView() {
       resumeWatchRef.current.set(next.id, {
         spawnedAt: spawnedAtRef.current.get(next.id) ?? Date.now(),
         message: first,
-        back: { suspendedAt: tab.idleSuspendedAt, claudeSessionId: tab.resumeSessionId, quietSince: tab.quietSince },
+        back: { suspendedAt: tab.idleSuspendedAt, claudeSessionId: tab.resumeSessionId, resumeInto: tab.resumeInto, quietSince: tab.quietSince },
       })
       return next
     } catch (e) {
@@ -5364,6 +5385,9 @@ export function DashboardView() {
           sourceCwd: t.sourceCwd,
           // A suspended tab's tracked session is gone with its pty; the tab holds the id it resumes.
           claudeSessionId: hook?.id ?? t.resumeSessionId,
+          // What `--resume` opens when its CLI moved off the key (`/clear`, `/resume`). A lane resumed a
+          // moment ago has no tracked session yet; its row keeps what it was resumed into.
+          resumeInto: hook ? hook.resumeId : t.idleSuspendedAt ? t.resumeInto : prev.find((sv) => sv.key === t.key)?.resumeInto,
           claudeVersion: t.claudeVersion ?? undefined,
           // No pty to claim. The reaper reads `idleSuspendedAt` as the claim instead.
           terminalId: t.idleSuspendedAt ? undefined : t.id,

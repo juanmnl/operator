@@ -504,10 +504,10 @@ export function failedResume(w: { spawnedAt: number; tookTurn: boolean }, exitMs
 /** A suspended lane's tab, put back as it was before a resume that did not come back: suspended,
  *  with the same thread, so it stays on the rail and the roster says so (QA D2). The rail used to
  *  drop it as an ended tab, and its saved row lost `idleSuspendedAt`. */
-export function backToSuspended<T extends { ended?: boolean; selfExited?: boolean; idleSuspendedAt?: string; resumeSessionId?: string; quietSince?: string }>(
-  tab: T, was: { suspendedAt: string; claudeSessionId: string; quietSince?: string },
+export function backToSuspended<T extends { ended?: boolean; selfExited?: boolean; idleSuspendedAt?: string; resumeSessionId?: string; resumeInto?: string; quietSince?: string }>(
+  tab: T, was: { suspendedAt: string; claudeSessionId: string; resumeInto?: string; quietSince?: string },
 ): T {
-  return { ...tab, ended: true, selfExited: undefined, idleSuspendedAt: was.suspendedAt, resumeSessionId: was.claudeSessionId, quietSince: was.quietSince }
+  return { ...tab, ended: true, selfExited: undefined, idleSuspendedAt: was.suspendedAt, resumeSessionId: was.claudeSessionId, resumeInto: was.resumeInto, quietSince: was.quietSince }
 }
 
 /** Does focus on this tab resume it (DashboardView's FOCUS RESUMES)? Only a suspended lane, and not
@@ -559,7 +559,7 @@ export function suspendedRowsToRestore<R extends { key: string; idleSuspendedAt?
 export function placeholderTab<R extends {
   key: string; cwd: string; model?: string; effortLevel?: string; permissionMode?: string
   worktreeBranch?: string; worktreeBase?: string; sourceCwd?: string; projectId?: string; roleId?: string
-  fanIndex?: number; claudeVersion?: string | null; idleSuspendedAt?: string; claudeSessionId?: string
+  fanIndex?: number; claudeVersion?: string | null; idleSuspendedAt?: string; claudeSessionId?: string; resumeInto?: string
 }>(sv: R, nowIso: string) {
   return {
     id: suspendedTabId(sv.key),
@@ -578,6 +578,7 @@ export function placeholderTab<R extends {
     ended: true as const,
     idleSuspendedAt: sv.idleSuspendedAt ?? nowIso,
     resumeSessionId: sv.claudeSessionId,
+    ...(sv.resumeInto ? { resumeInto: sv.resumeInto } : {}),
   }
 }
 

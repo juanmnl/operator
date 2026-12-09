@@ -155,6 +155,10 @@ export interface AgentSession {
    *  draws before writing the descriptor. Nothing may be typed into it (main write-gate, review 2 N1).
    *  Absent when not. */
   startupScreen?: boolean
+  /** The conversation the lane's CLI is in now, when it is not `id`: it ran `/clear`, `/resume`,
+   *  `/branch` or a clear-context plan approval (main transcript `Track.follow`). What a suspend,
+   *  wake or restart resumes (`--resume`); `id` stays the lane's key. Absent when the same. */
+  resumeId?: string
   /** Cumulative token usage parsed from the transcript (absent until the first turn). */
   usage?: TokenUsage
 }
@@ -820,6 +824,9 @@ export interface SavedSession {
   sourceCwd?: string
   /** Latest Claude Code session id seen — enables "resume conversation". */
   claudeSessionId?: string
+  /** The conversation to `--resume` when it is not `claudeSessionId` (AgentSession `resumeId`): the
+   *  lane's CLI moved to it with `/clear` or `/resume`. `claudeSessionId` stays the row's key. */
+  resumeInto?: string
   /** The Claude Code version the lane's current process was spawned on (see lib/cli-update). */
   claudeVersion?: string
   /** Live pty id from the CURRENT backend run; stale (ignored) after a full restart. */
@@ -861,6 +868,8 @@ export interface PreviousRunInfo {
    *  yet (it ended in its first seconds). */
   lanes: Array<{
     key: string; claudeSessionId?: string; projectId?: string; roleId?: string; startedAt: string
+    /** The conversation to `--resume` when the lane's CLI had moved off `claudeSessionId`. */
+    resumeInto?: string
     /** Offered on the card, never auto-resumed: a carried lane from a clean quit, or one whose
      *  auto-resume was already handed out. */
     offerOnly?: boolean

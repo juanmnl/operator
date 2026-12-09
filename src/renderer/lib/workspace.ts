@@ -334,7 +334,10 @@ export function crashResumeLanes(input: {
     missingPaths: input.missingPaths,
     releasedKeys: new Set(previous.released),
   })
-  return offer?.resumable ?? []
+  // Main's record names the conversation each lane's CLI was in at the end (`/clear`, `/resume`),
+  // which a row written before the renderer heard of it does not have.
+  const into = new Map(previous.lanes.filter((l) => l.resumeInto).map((l) => [l.key, l.resumeInto!]))
+  return (offer?.resumable ?? []).map((s) => (into.has(s.key) && s.claudeSessionId ? { ...s, resumeInto: into.get(s.key) } : s))
 }
 
 /** The toast for a crash resume: which lanes, grouped by project. */
