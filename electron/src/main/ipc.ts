@@ -21,6 +21,7 @@ import { sessionsWithTurn } from './transcript'
 import type { ChatStore, ArtifactStore } from './chat-store'
 import type { QuitGuard } from './quit'
 import { SPAWN_VERSION_WAIT_MS, type ClaudeVersionWatcher } from './claude-version'
+import type { McpConfigWatcher } from './mcp-config'
 import * as store from './store'
 import * as prefs from './folder-prefs'
 import * as agents from './agents'
@@ -76,6 +77,8 @@ export interface Deps {
   quit: QuitGuard
   /** The installed Claude Code version, watched in main (claude-version.ts). */
   claudeVersion: ClaudeVersionWatcher
+  /** Each lane's MCP servers from the files, at spawn and now (mcp-config.ts). */
+  mcp?: McpConfigWatcher
   /** Lanes whose checkout was removed outside Operator (checkout-health.ts). */
   checkouts?: CheckoutWatcher
   /** The kernel's memory-pressure level (memory-pressure.ts). */
@@ -194,7 +197,14 @@ export function registerIpc(d: Deps): void {
         sessionsDir: descDir === defaultSessionsDir() ? undefined : descDir,
         ...(resumeInto ? { resumeInto } : {}),
       })
-      return spawned
+      // The MCP servers its files name now, recorded as what it started with (mcp-config.ts). Bounded
+      // like the version: a slow disk costs the lane its MCP restart offer, never its launch.
+      const lane = d.mcp ? d.terminals.mcpLane(spawned.terminalId) : null
+      const mcpServers = d.mcp && lane
+        ? await Promise.race([d.mcp.printFor(lane), new Promise<null>((r) => setTimeout(() => r(null), SPAWN_VERSION_WAIT_MS))])
+        : null
+      d.terminals.setMcpServers(spawned.terminalId, mcpServers)
+      return { ...spawned, mcpServers }
     },
     // AWAITED: `kill` now reaps the lane's whole process tree, and the frontend's close path
     // removes the worktree directory straight after this resolves — so the dev server holding
@@ -216,6 +226,8 @@ export function registerIpc(d: Deps): void {
       return sessionsWithTurn(await Promise.all(rows.map(async (r) => ({ id: r.id, projects: await dirOf(r.projectId) }))))
     },
     claudeVersion: () => d.claudeVersion.resolve(),
+    // Every live lane's MCP print now, for a renderer that (re)loads after an `onMcpServers` event.
+    mcpServersNow: async () => d.mcp?.prints() ?? {},
     // The current list, for a renderer that (re)loads after an `onCheckoutGone` event went out.
     checkoutGoneList: () => d.checkouts?.list() ?? [],
     // The latest reading, for a renderer that (re)loads after an `onMemoryPressure` event went out.

@@ -32,6 +32,7 @@ import { onAppActivated, onWindowFocused } from './activation'
 import { loadSessions } from './store'
 import { aggregateState, buildDots, frameImage, startTrayAnimation, type TrayPhase } from './tray-anim'
 import { ClaudeVersionWatcher } from './claude-version'
+import { McpConfigWatcher } from './mcp-config'
 import { MemoryPressureWatcher, fakePressureFile, pressureSource } from './memory-pressure'
 import { UpdateCounter, resourceLine, startResourceLog } from './resource-log'
 import { memorySnapshot, readMemTable } from './lane-memory'
@@ -57,6 +58,7 @@ let stopTrayAnim: (() => void) | null = null
 let sweepTimer: ReturnType<typeof setInterval> | null = null
 let checkouts: CheckoutWatcher | null = null
 let claudeVersion: ClaudeVersionWatcher | null = null
+let mcpConfig: McpConfigWatcher | null = null
 let memory: MemoryPressureWatcher | null = null
 const sessionUpdates = new UpdateCounter()
 let stopResourceLog: (() => void) | null = null
@@ -280,6 +282,7 @@ function teardown(): Promise<void> {
     artifacts?.close()
     if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = null }
     claudeVersion?.stop()
+    mcpConfig?.stop()
     memory?.stop()
     stopTrayAnim?.()
     stopTrayAnim = null
@@ -494,6 +497,16 @@ function boot(): void {
   claudeVersion = new ClaudeVersionWatcher((v) => { const w = win(); if (w) broadcast(w, 'onClaudeVersion', v) })
   claudeVersion.start()
 
+  // Which MCP servers each lane's files name, re-stat'ed once a minute and re-read only when a file
+  // moved. A lane records its print at spawn; the renderer offers a restart when they differ
+  // (mcp-config.ts, lib/mcp-update). Files only: never `claude mcp list`.
+  const lanesNow = terminals
+  mcpConfig = new McpConfigWatcher({
+    lanes: () => lanesNow?.mcpLanes() ?? [],
+    onChange: (prints) => { const w = win(); if (w) broadcast(w, 'onMcpServers', prints) },
+  })
+  mcpConfig.start()
+
   // The kernel's memory-pressure level, polled (memory-pressure.ts). macOS only: the sysctl names
   // are Darwin's. A dev build may read a fake level from OPERATOR_MEMORY_PRESSURE_FILE instead.
   const fakePressure = fakePressureFile(app.isPackaged, process.env)
@@ -513,7 +526,7 @@ function boot(): void {
     opened: (laneKey) => { const w = win(); if (w) broadcast(w, 'onNeedsYouOpen', laneKey) },
     setBadge: (n) => { app.setBadgeCount(n) },
   })
-  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, checkouts, memory: memory ?? undefined, lastRun, needsYou, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release(); needsYou?.rendererReady() } })
+  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, mcp: mcpConfig, checkouts, memory: memory ?? undefined, lastRun, needsYou, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release(); needsYou?.rendererReady() } })
   mainWindow = createWindow()
 
   // The menu bar. AFTER the window, because "Show Operator" shows it — and it is the one way

@@ -512,13 +512,17 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designVi
 
         <section style={{ marginBottom: SECTION_GAP }}>
           <h3 data-section-header style={sectionHeader}>
-            Claude Code updates
+            Claude Code and MCP updates
           </h3>
+          {/* A sentence's first word is bound to the next (&nbsp;) so it never ends a line alone. */}
           <p data-section-desc style={sectionDesc}>
-            A lane keeps running the Claude Code it started on until it restarts. When a newer version
-            is installed, the lane&apos;s header offers a Restart that resumes the same conversation.
-            With this on, lanes that are between turns restart automatically, one at a time. A lane
-            that is working, or waiting on a permission answer, is never restarted.
+            A lane keeps the Claude Code version and the MCP servers it started with until it
+            restarts. When&nbsp;a newer version is installed, or an MCP server is added or changed in
+            the lane&apos;s configuration, the lane&apos;s header offers a Restart that resumes the
+            same conversation. With&nbsp;this on, lanes that are between turns restart automatically,
+            one at a time. A&nbsp;lane that is working, or waiting on a permission answer, is never
+            restarted. A&nbsp;new project server that Claude Code has to ask about, and a server
+            that was removed or disabled, are only offered: the lane restarts when you click.
           </p>
           <button
             onClick={toggleAutoRestart}

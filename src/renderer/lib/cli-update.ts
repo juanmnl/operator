@@ -61,19 +61,26 @@ export interface RestartCandidate {
   pendingSubmission: boolean
   /** Has a Claude session id to `--resume`. A lane without one would restart into a blank session. */
   resumable: boolean
+  /** Its MCP configuration changed in a way auto-restart may take (lib/mcp-update `mcpAutoRestart`). */
+  mcpAuto?: boolean
 }
 
-/** Can this lane be restarted onto the installed version right now? Not while it waits for a usage
- *  limit to reset: the restart ends the process, which cancels the wait (lib/idle-suspend). */
-export function restartable(lane: RestartCandidate, installed: string | null | undefined, nowMs = Date.now()): boolean {
+/** Can this lane be restarted right now, whatever the reason? Not while it waits for a usage limit
+ *  to reset: the restart ends the process, which cancels the wait (lib/idle-suspend). */
+export function restartGate(lane: RestartCandidate, nowMs = Date.now()): boolean {
   return !lane.ended
     && lane.resumable
-    && isOutOfDate(lane.claudeVersion, installed)
     && canRestartLane(lane.session, lane.pendingSubmission)
     && !waitingForUsageLimit(lane.session?.usageLimitAt, nowMs)
 }
 
-/** The lane auto-restart takes next, or null.
+/** Can this lane be restarted onto the installed version right now? */
+export function restartable(lane: RestartCandidate, installed: string | null | undefined, nowMs = Date.now()): boolean {
+  return isOutOfDate(lane.claudeVersion, installed) && restartGate(lane, nowMs)
+}
+
+/** The lane auto-restart takes next, or null: out of date on the CLI, or with an MCP change it may
+ *  take. A lane that is both restarts once; the new process has the new version and the new servers.
  *
  *  ONE AT A TIME: nothing while a restart is in flight, so a fleet never restarts at once, and the
  *  first eligible lane in rail order goes next. */
@@ -81,9 +88,10 @@ export function pickAutoRestart(
   lanes: readonly RestartCandidate[],
   installed: string | null | undefined,
   restarting: boolean,
+  nowMs = Date.now(),
 ): string | null {
-  if (restarting || !installed) return null
-  return lanes.find((l) => restartable(l, installed))?.terminalId ?? null
+  if (restarting) return null
+  return lanes.find((l) => (isOutOfDate(l.claudeVersion, installed) || !!l.mcpAuto) && restartGate(l, nowMs))?.terminalId ?? null
 }
 
 /** How often auto-restart looks for a lane to take. One lane per tick at most. */
@@ -133,7 +141,7 @@ export function cliUpdateLabel(installed: string): string {
 
 export const AUTO_RESTART_KEY = 'operator.autoRestartOnCliUpdate'
 
-/** Auto-restart idle lanes onto a new Claude Code. On unless the user turned it off: only a stored
+/** Auto-restart idle lanes onto a new Claude Code or changed MCP servers. On unless the user turned it off: only a stored
  *  '0' disables it, so a copy that never touched the switch gets the default. */
 export function autoRestartEnabled(): boolean {
   try { return localStorage.getItem(AUTO_RESTART_KEY) !== '0' } catch { return true }
