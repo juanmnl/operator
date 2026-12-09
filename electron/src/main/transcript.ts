@@ -296,6 +296,9 @@ export function notifiedToolUseIds(text: string): string[] {
 /** How far a background task's own timestamp may sit before the track's creation and still be this
  *  process's: the CLI writes its clock, main reads its own. */
 const BACKGROUND_CLOCK_SLACK_MS = 5_000
+/** Rounding between the time a descriptor was read and a transcript timestamp; both are this
+ *  machine's clock. */
+const REPLAY_CLOCK_SLACK_MS = 1_000
 
 /** The user's actual prompt text, or null. An array containing a tool_result is a RESULT turn,
  *  not a prompt — Claude Code uses the same `user` type for both. */
@@ -332,6 +335,17 @@ export class Track {
   continuedIn: string | null = null
   /** A move read in the current chunk, applied once the chunk is consumed. */
   private moveTo: string | null = null
+  /** When the move was written (the `continued-in` record's timestamp). */
+  private moveAtMs = 0
+  /** The session id the lane's own process now carries, when it is not the one being read
+   *  (`follow`): applied by `poll` once the file being read has nothing left. */
+  private adoptTo: string | null = null
+  /** When the lane's process was last seen on the id being read: the switch came after it. */
+  private onIdSinceMs = 0
+  /** Which records of the file being read were there before the switch to it (`isReplay`). */
+  private replay: { sinceMs: number; belowOffset: number } | null = null
+  /** The record being applied is a replay (`isReplay`): it rebuilds derived state and emits nothing. */
+  private replaying = false
   ended = false
   dirty = false
   lastPhase = ''
@@ -498,7 +512,7 @@ export class Track {
     this.tasks.length = 0
     this.taskN = 0
     // `pending*` are outbound queues, not derived state — anything already parsed and not yet
-    // emitted still needs to go out, and the directive ids make a repeat harmless anyway.
+    // emitted still needs to go out. What the re-read finds again is not queued (`isReplay`).
   }
 
   /** The single choke point for a narration entry: assign its durable seq, queue it for the
@@ -532,11 +546,69 @@ export class Track {
     return seq
   }
 
+  /** The lane's own process carries `sessionId` now (session-bus `laneDescriptor`): `/clear`,
+   *  `/resume`, `/branch` and plan approval with "clear context" change it in place and write no
+   *  `continued-in` (dev/results/in-lane-clear-probe-2026-12-08.md). Either direction: `/resume` can
+   *  go back to the launch id. `nowMs` is when it was read. */
+  follow(sessionId: string, nowMs: number): void {
+    const reading = this.continuedIn ?? this.sessionId
+    if (sessionId === reading) {
+      this.adoptTo = null
+      this.onIdSinceMs = nowMs
+      return
+    }
+    if (this.adoptTo === sessionId) return
+    if (!/^[0-9a-f-]{8,64}$/i.test(sessionId)) return
+    this.adoptTo = sessionId
+  }
+
+  /** The id whose transcript is read now. */
+  followedId(): string { return this.continuedIn ?? this.sessionId }
+
   async poll(): Promise<void> {
+    const processed = await this.read()
+    // Switch only once the old file has nothing left. What the last read found goes out with this
+    // tick's update first: a prompt read there is the delivery proof for a message submitted just
+    // before the switch, and the reset below would drop it from the session's messages.
+    if (this.adoptTo === null || processed) return
+    const id = this.adoptTo
+    this.adoptTo = null
+    const file = await findTranscript(id)
+    let size = 0
+    if (file) { try { size = (await stat(file)).size } catch { /* gone again */ } }
+    this.continuedIn = id === this.sessionId ? null : id
+    this.moveTo = null
+    this.file = file
+    this.offset = 0
+    this.replay = { sinceMs: this.onIdSinceMs || this.spawnedAtMs, belowOffset: size }
+    this.resetForReread()
+    this.dirty = true
+    await this.read()
+  }
+
+  /** WAS THIS RECORD ALREADY IN THE FILE WHEN THE LANE SWITCHED TO IT? A resumed file holds the
+   *  conversation's old turns and a branched one opens with copies of them. Re-read, they rebuild
+   *  the derived state; as events (a directive, a delivery result, a prompt, a usage limit) they
+   *  happened before, so they must not fire again.
+   *
+   *  A copy carries `forkedFrom`. Otherwise its timestamp: the lane's process was still on the
+   *  previous id at `sinceMs`, so a record from before then was not written by this switch. A record
+   *  without one is judged by where it sits in the file. */
+  private isReplay(v: Record<string, unknown>, offset: number): boolean {
+    const r = this.replay
+    if (!r) return false
+    if (v.forkedFrom !== undefined && v.forkedFrom !== null) return true
+    const t = typeof v.timestamp === 'string' ? Date.parse(v.timestamp) : NaN
+    if (!Number.isNaN(t)) return t < r.sinceMs - REPLAY_CLOCK_SLACK_MS
+    return offset < r.belowOffset
+  }
+
+  /** Read what the file has past `offset`. True when a record was applied. */
+  private async read(): Promise<boolean> {
     if (!this.file) this.file = await findTranscript(this.continuedIn ?? this.sessionId)
-    if (!this.file) return
+    if (!this.file) return false
     let fh
-    try { fh = await open(this.file, 'r') } catch { return }
+    try { fh = await open(this.file, 'r') } catch { return false }
     try {
       const { size } = await fh.stat()
       // A file that shrank was rotated or truncated: re-read from zero rather than seek past
@@ -548,7 +620,7 @@ export class Track {
       // are the sum of both. Latent there because transcripts do not normally shrink; caught
       // here by the rotation test, and cheaper to fix than to leave as a trap.
       if (size < this.offset) { this.offset = 0; this.resetForReread() }
-      if (size === this.offset) return
+      if (size === this.offset) return false
       const length = size - this.offset
       const buf = Buffer.alloc(length)
       const { bytesRead } = await fh.read(buf, 0, length, this.offset)
@@ -561,11 +633,19 @@ export class Track {
         // per line but the write is not atomic, so half a line is normal — parsing it would
         // drop the turn and advancing past it would lose it for good.
         if (!chunk.endsWith('\n')) break
+        const at = this.offset + consumed
         consumed += Buffer.byteLength(chunk, 'utf8')
         const line = chunk.trimEnd()
         // Request records carry no turn, prompt or tool state, and one is appended per model call.
         if (!line || isApiRequestLine(line)) continue
-        try { this.apply(JSON.parse(line)); processed = true } catch { /* not JSON — skip the line, keep the offset */ }
+        let v: Record<string, unknown>
+        try { v = JSON.parse(line) } catch { continue /* not JSON — skip the line, keep the offset */ }
+        if (!v || typeof v !== 'object') continue
+        this.replaying = this.isReplay(v, at)
+        try { this.apply(v); processed = true } catch { /* a record this tailer cannot read */ }
+        // A replayed prompt is not a new one (`isReplay`).
+        if (this.replaying) this.emittedPromptAt = this.lastPromptAt
+        this.replaying = false
       }
       this.offset += consumed
       if (processed) this.dirty = true
@@ -574,11 +654,15 @@ export class Track {
       if (this.moveTo) {
         this.continuedIn = this.moveTo
         this.moveTo = null
+        this.adoptTo = null
         this.file = null
         this.offset = 0
+        // The copied history is not new either; what was written after the move is.
+        this.replay = { sinceMs: this.moveAtMs || Date.now(), belowOffset: Number.MAX_SAFE_INTEGER }
         this.resetForReread()
         this.dirty = true
       }
+      return processed
     } finally {
       await fh.close().catch(() => {})
     }
@@ -634,6 +718,8 @@ export class Track {
     // A session id is a uuid; anything else is not looked up as a path.
     if (!/^[0-9a-f-]{8,64}$/i.test(next)) return
     this.moveTo = next
+    const at = typeof v.timestamp === 'string' ? Date.parse(v.timestamp) : NaN
+    this.moveAtMs = Number.isNaN(at) ? 0 : at
   }
 
   /** A prompt typed into a mid-turn lane leaves ONLY this — never a `user` turn — which is why
@@ -721,11 +807,13 @@ export class Track {
           // counts as delivered (`readDeliveryResult`), and its rule is that anything
           // unrecognised is a FAILURE — so swallowing the empty case here would turn the one
           // outcome that must not be lost into silence.
-          this.pendingDeliveries.push({
-            sessionId: this.sessionId, terminalId: this.terminalId,
-            to: sentTo, result: raw ?? '', ts: nowIso(),
-          })
-          this.dirty = true
+          if (!this.replaying) {
+            this.pendingDeliveries.push({
+              sessionId: this.sessionId, terminalId: this.terminalId,
+              to: sentTo, result: raw ?? '', ts: nowIso(),
+            })
+            this.dirty = true
+          }
         }
         if (raw) {
           const chars = [...raw].length
@@ -899,7 +987,7 @@ export class Track {
       // such record has been seen on this machine, so the shape comes from the binary alone. Any
       // other assistant record means the model answered, so the wait is over. A record without a
       // timestamp sets nothing.
-      const limitAt = v.isApiErrorMessage === true && v.error === 'rate_limit' ? ts : ''
+      const limitAt = v.isApiErrorMessage === true && v.error === 'rate_limit' && !this.replaying ? ts : ''
       if (this.usageLimitAt !== limitAt) { this.usageLimitAt = limitAt; this.dirty = true }
       // EFFORT AS THE TRANSCRIPT REPORTS IT — a top-level sibling of `timestamp`, not something
       // inside `message`. Measured across 300 real transcripts: present on 68,972 of 69,022
@@ -962,7 +1050,7 @@ export class Track {
         if (typeof s !== 'string') continue
         // SENTINELS COME FROM `text` ONLY. A directive inside `thinking` is the model
         // considering one, not issuing it.
-        if (btype === 'text') {
+        if (btype === 'text' && !this.replaying) {
           for (const [role, task] of parseDispatches(s)) {
             this.pendingDispatches.push({ id: directiveId(this.sessionId, role, task), sessionId: this.sessionId, terminalId: this.terminalId, role, task })
             this.dirty = true
@@ -1272,14 +1360,21 @@ export class Transcript extends EventEmitter {
       const laneBus = await busFor(t.track.sessionsDir)
       // The lane's own process (review F1): the pty's `<pid>.json` whatever session id it carries,
       // else the match by id, pinned to that process.
+      const ptyPid = this.ptyPidOf(t.terminalId)
       const found = laneBus && !t.ended ? laneDescriptor(laneBus, {
         sessionIds: t.continuedIn && t.continuedIn !== t.sessionId ? [t.continuedIn, t.sessionId] : [t.sessionId],
         spawnedAtMs: t.spawnedAtMs,
-        ptyPid: this.ptyPidOf(t.terminalId),
+        ptyPid,
         pinned: t.pinned,
       }) : {}
       if (found.pin && !t.pinned) t.pinned = found.pin
       const desc = found.bus
+      // ADOPTION: the lane's own process on another id is the lane on that id (`Track.follow`). A
+      // match by id is never adopted from; it is only a sighting of the id being read.
+      if (desc && !t.ended) {
+        const own = desc.pid === ptyPid || desc.pid === t.pinned?.pid
+        if (own || desc.sessionId === t.followedId()) t.follow(desc.sessionId, Date.now())
+      }
       if (laneBus && !t.ended) this.noteDescriptor(t, desc)
       if (desc && !t.ended) {
         t.busPid = desc.pid

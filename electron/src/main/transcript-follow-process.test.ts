@@ -4,7 +4,7 @@
 // new session id and write no `continued-in`. Found by id, the lane was lost: no descriptor, so the
 // write gate held it for good and no prompt was seen. Found by its pty's pid, it is not.
 import { describe, it, expect, afterAll } from 'vitest'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BusSession } from './session-bus'
@@ -23,6 +23,23 @@ afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
 
 const rec = (sessionId: string, o: Record<string, unknown>) => JSON.stringify({ sessionId, ...o }) + '\n'
 const prompt = (id: string, text: string, ts: string) => rec(id, { type: 'user', timestamp: ts, message: { role: 'user', content: text } })
+const say = (id: string, text: string, ts: string, o: Record<string, unknown> = {}) => rec(id, {
+  type: 'assistant', timestamp: ts, ...o,
+  message: { id: `msg_${ts}_${text.length}`, role: 'assistant', model: 'claude-x', stop_reason: 'end_turn', content: [{ type: 'text', text }] },
+})
+const sendCall = (id: string, useId: string, to: string, ts: string) => rec(id, {
+  type: 'assistant', timestamp: ts,
+  message: { id: `msg_send_${useId}`, role: 'assistant', model: 'claude-x', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: useId, name: 'SendMessage', input: { to, message: 'hi' } }] },
+})
+const sendResult = (id: string, useId: string, ts: string) => rec(id, {
+  type: 'user', timestamp: ts, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: useId, content: 'Message sent' }] },
+})
+const usageLimit = (id: string, ts: string) => rec(id, {
+  type: 'assistant', timestamp: ts, isApiErrorMessage: true, error: 'rate_limit',
+  message: { id: `msg_limit_${ts}`, role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'You have hit your limit' }] },
+})
+const turnEnd = (id: string, ts: string) => rec(id, { type: 'system', subtype: 'turn_duration', timestamp: ts, durationMs: 1000 })
+const iso = (ms: number) => new Date(ms).toISOString()
 
 const PTY = 4100
 const desc = (o: Partial<BusSession>): BusSession => ({
@@ -62,5 +79,142 @@ describe('identity by process', () => {
     // Its /clear is still followed; a new process on the launch id is not.
     await tick(t, [desc({ pid: 4300, startedAt, sessionId: CLEARED, status: 'waiting', waitingFor: 'input needed' }), desc({ pid: 4400, status: 'idle' })])
     expect(t.sessions()[0].phase).toBe('asking')
+  })
+})
+
+const EARLIER = '7a1c0000-0000-4000-8000-000000000003'
+const CLEARED_2 = '7a1c0000-0000-4000-8000-000000000004'
+
+/** Everything a lane's transcript makes main announce, recorded. */
+function events(t: InstanceType<typeof Transcript>) {
+  const e = { dispatch: [] as string[], reply: [] as string[], delivery: [] as string[], prompt: [] as string[] }
+  t.on('dispatch', (d) => e.dispatch.push((d as { task: string }).task))
+  t.on('reply', (r) => e.reply.push((r as { text: string }).text))
+  t.on('delivery', (d) => e.delivery.push((d as { to: string }).to))
+  t.on('prompt', (p) => e.prompt.push((p as { at: string }).at))
+  return e
+}
+const texts = (t: InstanceType<typeof Transcript>) => (t.sessions()[0].messages as Array<{ text: string }>).map((m) => m.text)
+
+describe('adoption: the tailer follows the process to its new id', () => {
+  it('after /clear it reads the new file once it exists, and its first prompt is a new one', async () => {
+    const t = lane('a0')
+    const e = events(t)
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    await tick(t, [desc({ sessionId: CLEARED })]) // read: the process is on another id
+    await tick(t, [desc({ sessionId: CLEARED })]) // switched; the file is not written yet
+    expect(t.gateLane('a0')?.sessionIds).toEqual([CLEARED, LAUNCH])
+    expect(texts(t)).toEqual([])
+
+    const at = iso(Date.now())
+    writeFileSync(fileOf(CLEARED), prompt(CLEARED, 'after clear', at))
+    await tick(t, [desc({ sessionId: CLEARED })])
+    expect(texts(t)).toEqual(['after clear'])
+    expect(e.prompt).toContain(at)
+  })
+
+  it('a /resume\'d conversation\'s old records rebuild its state and fire nothing again', async () => {
+    const old = Date.now() - 3 * 86_400_000
+    writeFileSync(fileOf(EARLIER),
+      prompt(EARLIER, 'old work', iso(old))
+      + say(EARLIER, 'OPERATOR-DISPATCH [qa] old task\nOPERATOR-REPLY [operator] old reply', iso(old + 1000))
+      + sendCall(EARLIER, 'toolu_old', 'operator-a20b--qa', iso(old + 2000))
+      + sendResult(EARLIER, 'toolu_old', iso(old + 3000))
+      + usageLimit(EARLIER, iso(old + 4000))
+      + turnEnd(EARLIER, iso(old + 5000)))
+    const t = lane('a1')
+    const e = events(t)
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    const before = { ...e, prompt: [...e.prompt] }
+    await tick(t, [desc({ sessionId: EARLIER })])
+    await tick(t, [desc({ sessionId: EARLIER })])
+
+    expect(texts(t)).toContain('old work')
+    expect(e.dispatch).toEqual([])
+    expect(e.reply).toEqual([])
+    expect(e.delivery).toEqual([])
+    expect(e.prompt).toEqual(before.prompt)
+    expect(t.sessions()[0].usageLimitAt).toBeUndefined()
+
+    // Only what is written after the switch counts.
+    const now = Date.now()
+    appendFileSync(fileOf(EARLIER),
+      prompt(EARLIER, 'new work', iso(now))
+      + say(EARLIER, 'OPERATOR-DISPATCH [qa] new task\nOPERATOR-REPLY [operator] new reply', iso(now + 1))
+      + sendCall(EARLIER, 'toolu_new', 'operator-a20b--qa', iso(now + 2))
+      + sendResult(EARLIER, 'toolu_new', iso(now + 3))
+      + usageLimit(EARLIER, iso(now + 4)))
+    await tick(t, [desc({ sessionId: EARLIER })])
+    expect(e.dispatch).toEqual(['new task'])
+    expect(e.reply).toEqual(['new reply'])
+    expect(e.delivery).toEqual(['operator-a20b--qa'])
+    expect(e.prompt.at(-1)).toBe(iso(now))
+    expect(t.sessions()[0].usageLimitAt).toBe(iso(now + 4))
+  })
+
+  it('back to the launch id (/resume picks it): its records were seen already and stay quiet', async () => {
+    const t = lane('a2')
+    const e = events(t)
+    appendFileSync(fileOf(LAUNCH), say(LAUNCH, 'OPERATOR-DISPATCH [qa] launch task', iso(Date.now() - 60_000)))
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    expect(e.dispatch).toEqual(['launch task'])
+    const prompts = e.prompt.length
+
+    await tick(t, [desc({ sessionId: CLEARED_2 })])
+    await tick(t, [desc({ sessionId: CLEARED_2 })])
+    expect(t.gateLane('a2')?.sessionIds[0]).toBe(CLEARED_2)
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    expect(t.gateLane('a2')?.sessionIds).toEqual([LAUNCH])
+    expect(texts(t)).toContain('first prompt')
+    expect(e.dispatch).toEqual(['launch task'])
+    expect(e.prompt).toHaveLength(prompts)
+
+    appendFileSync(fileOf(LAUNCH), say(LAUNCH, 'OPERATOR-DISPATCH [qa] after return', iso(Date.now())))
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    expect(e.dispatch).toEqual(['launch task', 'after return'])
+  })
+
+  it('a /branch copy is old even with a fresh timestamp: it carries forkedFrom', async () => {
+    const t = lane('a3')
+    const e = events(t)
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    await tick(t, [desc({ sessionId: CLEARED })])
+    writeFileSync(fileOf(CLEARED), say(CLEARED, 'OPERATOR-DISPATCH [qa] copied', iso(Date.now()), { forkedFrom: { sessionId: LAUNCH, messageUuid: 'x' } }))
+    await tick(t, [desc({ sessionId: CLEARED })])
+    expect(texts(t)).toContain('OPERATOR-DISPATCH [qa] copied')
+    expect(e.dispatch).toEqual([])
+  })
+
+  it('a message submitted just before the switch: its prompt reaches a session update before the reset', async () => {
+    const t = lane('a4')
+    const updates: string[][] = []
+    t.on('sessions', (ss) => updates.push(((ss as Array<{ messages: Array<{ text: string; timestamp?: string }> }>)[0].messages).map((m) => m.text)))
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    const submittedAt = Date.now()
+    await tick(t, [desc({ sessionId: CLEARED })]) // the process moved on...
+    appendFileSync(fileOf(LAUNCH), prompt(LAUNCH, 'the submitted message', iso(submittedAt + 50))) // ...after the old file took the prompt
+    await tick(t, [desc({ sessionId: CLEARED })])
+    expect(updates.at(-1)).toContain('the submitted message')
+    await tick(t, [desc({ sessionId: CLEARED })])
+    expect(t.gateLane('a4')?.sessionIds[0]).toBe(CLEARED)
+  })
+
+  it('an old turn with the same text in the adopted file is not proof of delivery', async () => {
+    const old = Date.now() - 86_400_000
+    writeFileSync(fileOf(EARLIER), prompt(EARLIER, 'same words', iso(old)))
+    const t = lane('a5')
+    const e = events(t)
+    await tick(t, [desc({ sessionId: LAUNCH })])
+    const submittedAt = Date.now()
+    await tick(t, [desc({ sessionId: EARLIER })])
+    await tick(t, [desc({ sessionId: EARLIER })])
+    // The renderer confirms from prompts at or after the submission (delivery-confirm `promptsSince`,
+    // 2 s slack). The old turn is in the messages with its own timestamp, and no prompt event fired.
+    const msgs = t.sessions()[0].messages as Array<{ kind: string; text: string; timestamp: string }>
+    const since = msgs.filter((m) => m.kind === 'user' && Date.parse(m.timestamp) >= submittedAt - 2000).map((m) => m.text)
+    expect(msgs.map((m) => m.text)).toContain('same words')
+    expect(since).toEqual([])
+    expect(e.prompt.filter((at) => Date.parse(at) >= submittedAt - 2000)).toEqual([])
   })
 })
