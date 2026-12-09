@@ -11,13 +11,17 @@ import { COORDINATOR_ROLE_IDS } from './dispatch'
 //   startup      any lane waiting at a startup screen (workspace trust, a `.mcp.json` server, a
 //                settings error): no descriptor 10 s after its spawn (review 2 N1). Its first prompt
 //                waits behind the dialog, and nothing else would say so.
+//   stranded     any lane whose composer may hold a message of Operator's that never became a turn
+//                (lib/lane-keystrokes `markStranded`). Everything else Operator sends it waits until
+//                the person sends or clears that text, and on a coordinator that includes every
+//                report announcement (review F4).
 //   coordinator  a coordinator lane between turns. Workers finishing a turn are not here: their
 //                result goes to the coordinator, so the user is not what they wait on.
 
-export type NeedsYouKind = 'asking' | 'approval' | 'startup' | 'coordinator'
+export type NeedsYouKind = 'asking' | 'approval' | 'startup' | 'stranded' | 'coordinator'
 
 /** The jump's order. */
-export const NEEDS_YOU_ORDER: readonly NeedsYouKind[] = ['asking', 'approval', 'startup', 'coordinator']
+export const NEEDS_YOU_ORDER: readonly NeedsYouKind[] = ['asking', 'approval', 'startup', 'stranded', 'coordinator']
 
 /** How long a coordinator must stay between turns before it is announced. A turn that ends and
  *  starts again at once (a queued prompt, an announce line from Operator) is not a stall. */
@@ -40,6 +44,9 @@ export interface NeedsYouLane {
   approvalTool?: string
   /** Waiting at a startup screen (`AgentSession.startupScreen`). */
   startupScreen?: boolean
+  /** Its composer may hold a message of Operator's that was never sent (lib/lane-keystrokes
+   *  `strandedSubmission`). */
+  stranded?: boolean
 }
 
 /** The tab fields `needsYouLanes` reads. */
@@ -52,6 +59,7 @@ export function needsYouLanes(
   sessions: readonly AgentSession[],
   projects: readonly Pick<Project, 'id' | 'name' | 'roster'>[],
   nameOf: (session: AgentSession, role: Role | undefined) => string,
+  strandedOf: (terminalId: string) => boolean = () => false,
 ): NeedsYouLane[] {
   const out: NeedsYouLane[] = []
   for (const tab of tabs) {
@@ -71,6 +79,7 @@ export function needsYouLanes(
       question: s.question,
       approvalTool: s.approvalTool,
       startupScreen: s.startupScreen || undefined,
+      stranded: strandedOf(tab.id) || undefined,
     })
   }
   return out
@@ -80,11 +89,12 @@ export const isCoordinatorRole = (roleId: string | undefined): boolean =>
   COORDINATOR_ROLE_IDS.includes((roleId ?? '').toLowerCase())
 
 /** Why this lane needs the user right now, or null. An ended lane needs nobody. */
-export function needsYouKind(lane: Pick<NeedsYouLane, 'status' | 'phase' | 'roleId' | 'startupScreen'>): NeedsYouKind | null {
+export function needsYouKind(lane: Pick<NeedsYouLane, 'status' | 'phase' | 'roleId' | 'startupScreen' | 'stranded'>): NeedsYouKind | null {
   if (lane.status === 'ended') return null
   if (lane.phase === 'asking') return 'asking'
   if (lane.phase === 'approval') return 'approval'
   if (lane.startupScreen) return 'startup'
+  if (lane.stranded) return 'stranded'
   if (lane.phase === 'waiting' && isCoordinatorRole(lane.roleId)) return 'coordinator'
   return null
 }
@@ -171,6 +181,7 @@ export function noticeFor(lane: NeedsYouLane, kind: NeedsYouKind): Notice {
   const body = kind === 'asking' ? (q ? clip(q, 160) : 'Has a question for you')
     : kind === 'approval' ? (lane.approvalTool ? clip(`Waiting for you to approve ${approvalObject(lane.approvalTool)}`, 160) : 'Waiting for your approval')
     : kind === 'startup' ? 'Waiting at a startup screen'
+    : kind === 'stranded' ? 'A message from Operator may be stuck in its composer'
     : 'Finished its turn and is waiting on you'
   return { terminalId: lane.terminalId, laneKey: lane.laneKey, title: clip(title, 120), body }
 }
@@ -210,8 +221,9 @@ export function notifyStep(
   for (const lane of lanes) {
     const id = lane.terminalId
     const prev = book.phase[id]
-    // A startup screen is recorded as its own phase, so the move into it reads as a transition.
-    phase[id] = lane.status === 'ended' ? 'ended' : lane.startupScreen ? 'startup' : lane.phase
+    // A startup screen and a stranded paste are recorded as their own phases, so the move into
+    // either reads as a transition.
+    phase[id] = lane.status === 'ended' ? 'ended' : lane.startupScreen ? 'startup' : lane.stranded ? 'stranded' : lane.phase
     const kind = needsYouKind(lane)
     if (!kind) continue
     const old = book.stalls[id]

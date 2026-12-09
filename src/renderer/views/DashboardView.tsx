@@ -5881,7 +5881,7 @@ export function DashboardView() {
   useEffect(() => {
     const pass = () => {
       const lanes = needsYouLanes(terminalsRef.current, sessionsRef.current, projectsRef.current,
-        (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }))
+        (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }), (id) => !!strandedSubmission(id))
       const focused = document.hasFocus()
       const enabled = notificationsEnabled()
       const r = notifyStep(notifyBookRef.current, lanes, Date.now(), focused, enabled)
@@ -5960,7 +5960,7 @@ export function DashboardView() {
    *  lanes asking first, then coordinators waiting on you; wraps. A short toast when there is none. */
   const jumpToNeedsYou = () => {
     const lanes = needsYouLanes(terminalsRef.current, sessionsRef.current, projectsRef.current,
-      (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }))
+      (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }), (id) => !!strandedSubmission(id))
     const next = nextNeedsYou(needsYouQueue(lanes, projectsRef.current.map((p) => p.id)), activeTerminalIdRef.current)
     if (next) openLane(next.terminalId)
     else pushToast({ text: 'No lane needs you right now' })
@@ -6851,7 +6851,7 @@ export function DashboardView() {
       }
     }
     actions.push(
-      { id: 'next-needs-you', group: 'Session', label: 'Go to the next lane that needs you', detail: 'Lanes asking a question, then coordinators waiting on you, in every project', hint: '⌘J', run: jumpToNeedsYou },
+      { id: 'next-needs-you', group: 'Session', label: 'Go to the next lane that needs you', detail: 'Lanes asking a question or holding an unsent message, then coordinators waiting on you, in every project', hint: '⌘J', run: jumpToNeedsYou },
       { id: 'toggle-sidebar', group: 'View', label: sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar', run: toggleSidebar },
       { id: 'gallery', group: 'View', label: 'All projects', hint: '⌘⇧O', run: handleShowGallery },
       { id: 'scratch-shell', group: 'New', label: 'Open scratch terminal', run: () => { setShellStarted(true); setShellOpen(true) } },

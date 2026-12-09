@@ -37,7 +37,7 @@ describe('the needs-you signal', () => {
   it('is its own kind, after a prompt and before a coordinator', () => {
     expect(needsYouKind(lane({ startupScreen: true }))).toBe('startup')
     expect(needsYouKind(lane({ startupScreen: true, status: 'ended' }))).toBeNull()
-    expect(NEEDS_YOU_ORDER).toEqual(['asking', 'approval', 'startup', 'coordinator'])
+    expect(NEEDS_YOU_ORDER).toEqual(['asking', 'approval', 'startup', 'stranded', 'coordinator'])
     const q = needsYouQueue([lane({ terminalId: 'c', roleId: 'operator', phase: 'waiting' }), lane({ terminalId: 's', startupScreen: true })])
     expect(q.map((l) => l.terminalId)).toEqual(['s', 'c'])
   })
