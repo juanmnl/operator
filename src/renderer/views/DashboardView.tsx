@@ -109,7 +109,7 @@ import {
 } from '../lib/session-layout'
 import { applyGridPreset, coerceGridSpec, DEFAULT_GRID_SPEC, type GridSpec } from '../../shared/layout-grid'
 import {
-  canRestartByHand, canRestartLane, pickAutoRestart, restartLaunchOptions, replaceTab, rekeyTasks,
+  canRestartByHand, canRestartLane, pickAutoRestart, servingRecently, restartLaunchOptions, replaceTab, rekeyTasks,
   autoRestartEnabled, AUTO_RESTART_TICK_MS, type RestartCandidate,
 } from '../lib/cli-update'
 import { diffMcp, mcpAutoRestart, laneUpdate, laneUpdateLabel, laneUpdateHead, laneUpdateMenuLabel, laneUpdateDetail } from '../lib/mcp-update'
@@ -4296,11 +4296,19 @@ export function DashboardView() {
     return () => { live = false; off?.() }
   }, [])
 
-  /** A tab as the restart decisions see it. Off refs, so the auto-restart timer reads the present. */
+  /** When auto-restart last found a lane serving a dev server (or could not read its ports), by
+   *  terminal id. Such a lane is passed over for `DEV_SERVER_RECHECK_MS`. */
+  const autoServingRef = useRef(new Map<string, number>())
+  const installedClaudeVersionRef = useRef(installedClaudeVersion)
+  installedClaudeVersionRef.current = installedClaudeVersion
+
+  /** A tab as the restart decisions see it. Off refs, so the auto-restart timer reads the present.
+   *  `session` is the whole tracked session, so `backgroundTasks` reaches `restartGate`. */
   const restartCandidateOf = useCallback((tab: TerminalTab): RestartCandidate => ({
     terminalId: tab.id,
     claudeVersion: tab.claudeVersion,
     mcpAuto: mcpAutoRestart(diffMcp(tab.mcpServers, mcpNowRef.current[tab.id])),
+    devServer: servingRecently(autoServingRef.current.get(tab.id)),
     ended: tab.ended,
     session: sessionsRef.current.find((s) => s.terminalId === tab.id),
     pendingSubmission: owesSubmission(submitQueue, tab.id),
@@ -4374,6 +4382,32 @@ export function DashboardView() {
   // RESTART A LANE ONTO THE INSTALLED CLAUDE CODE: end its process and resume the same session in
   // place (`spawnInPlace`).
   const restartingRef = useRef(new Set<string>())
+
+  /** AT THE MOMENT OF ACTING, for an automatic restart: does the automatic rule still pick this
+   *  lane (between turns, no background work, still out of date or with an MCP change it may take),
+   *  and is nothing serving on its ports? The port read is the one suspend makes
+   *  (lib/idle-suspend `servesDevServer`): it catches a server the transcript does not count. A
+   *  lane found serving, or whose ports cannot be read, is passed over for `DEV_SERVER_RECHECK_MS`.
+   *  The rule is read again after the port read, since a turn can start meanwhile. Marked in flight
+   *  during the read, so the tick does not pick another lane at the same time. */
+  const autoRestartStillWanted = async (terminalId: string): Promise<boolean> => {
+    const picks = () => {
+      const tab = terminalsRef.current.find((t) => t.id === terminalId)
+      return !!tab && !restartingRef.current.has(terminalId)
+        && pickAutoRestart([restartCandidateOf(tab)], installedClaudeVersionRef.current, false) === terminalId
+    }
+    if (!picks()) return false
+    restartingRef.current.add(terminalId)
+    let serving: boolean | undefined
+    try { serving = servesDevServer(await window.operator.sessionPorts?.(terminalId) ?? []) } catch { serving = undefined }
+    restartingRef.current.delete(terminalId)
+    if (serving !== false) {
+      autoServingRef.current.set(terminalId, Date.now())
+      return false
+    }
+    autoServingRef.current.delete(terminalId)
+    return picks()
+  }
   //
   // `held` (review M3): the person restarts a lane that holds Operator's writes, from the lane menu,
   // because its prompt never closes (a descriptor stuck at `waiting`). The between-turns rule is
@@ -4383,7 +4417,11 @@ export function DashboardView() {
   // lane that is working, and the restart would end its turn. The divert wakes messages parked on
   // the prompt, so they move too; the resumed lane gets their text only, and a note names what was
   // left behind.
-  const handleRestartLane = useCallback(async (terminalId: string, opts?: { held?: boolean }) => {
+  //
+  // `auto`: the auto-restart tick picked it. The tick's reading may be up to a tick old, so the whole
+  // automatic rule is checked again here (`autoRestartStillWanted`), with the lane's ports.
+  const handleRestartLane = useCallback(async (terminalId: string, opts?: { held?: boolean; auto?: boolean }) => {
+    if (opts?.auto && !(await autoRestartStillWanted(terminalId))) return
     const tab = terminalsRef.current.find((t) => t.id === terminalId)
     if (!tab || tab.ended || restartingRef.current.has(terminalId)) return
     const session = sessionsRef.current.find((s) => s.terminalId === terminalId)
@@ -4676,7 +4714,7 @@ export function DashboardView() {
     const tick = () => {
       if (!autoRestartEnabled()) return
       const lane = pickAutoRestart(terminalsRef.current.map(restartCandidateOf), installedClaudeVersion, restartingRef.current.size > 0)
-      if (lane) void handleRestartLane(lane)
+      if (lane) void handleRestartLane(lane, { auto: true })
     }
     tick()
     const timer = window.setInterval(tick, AUTO_RESTART_TICK_MS)

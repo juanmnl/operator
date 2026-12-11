@@ -63,6 +63,19 @@ export interface RestartCandidate {
   resumable: boolean
   /** Its MCP configuration changed in a way auto-restart may take (lib/mcp-update `mcpAutoRestart`). */
   mcpAuto?: boolean
+  /** Auto-restart found a dev server on its ports, or could not read them, within
+   *  `DEV_SERVER_RECHECK_MS` (`servingRecently`). */
+  devServer?: boolean
+}
+
+/** How long a lane found serving a dev server is passed over before its ports are read again.
+ *  Without it, auto-restart (one lane per tick, rail order) would pick the same serving lane every
+ *  tick and never reach the lanes after it. */
+export const DEV_SERVER_RECHECK_MS = 5 * 60_000
+
+/** Was this lane found serving, or unreadable, recently enough to pass it over? */
+export function servingRecently(foundAt: number | undefined, nowMs = Date.now()): boolean {
+  return foundAt !== undefined && nowMs - foundAt < DEV_SERVER_RECHECK_MS
 }
 
 /** May the person restart this lane now, from the header, a menu or the palette? Not while it waits
@@ -85,10 +98,11 @@ export function backgroundWork(lane: Pick<RestartCandidate, 'session'>): number 
  *  ends a running `run_in_background` command (a dev server, a test run) with it, and the resumed
  *  session then reports "Background shell command didn't finish before the previous session ended"
  *  (dev/results/background-command-notice-2026-12-11.md). Suspend refuses the same lanes
- *  (lib/idle-suspend `suspendDecision`). A dev server the transcript does not track is checked by
- *  the caller at the moment of acting (DashboardView `handleRestartLane`). */
+ *  (lib/idle-suspend `suspendDecision`). A dev server the transcript does not track (`nohup … &`
+ *  inside a foreground command) is read off the lane's ports at the moment of acting
+ *  (DashboardView `autoRestartStillWanted`); a lane found serving carries `devServer`. */
 export function restartGate(lane: RestartCandidate, nowMs = Date.now()): boolean {
-  return canRestartByHand(lane, nowMs) && backgroundWork(lane) === 0
+  return canRestartByHand(lane, nowMs) && backgroundWork(lane) === 0 && !lane.devServer
 }
 
 /** Can this lane be restarted onto the installed version right now, automatically? */
