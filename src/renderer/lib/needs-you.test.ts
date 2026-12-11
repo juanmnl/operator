@@ -476,3 +476,24 @@ describe('end to end: sessions → needsYouLanes → notifyStep, with the turn f
     expect(r.flat()).toEqual([])
   })
 })
+
+// Review #3718 L4: the Settings copy names every kind that notifies, and says a plain coordinator
+// turn end does not.
+describe('the notifications setting says what notifies', () => {
+  const prefs = (import.meta.glob('../components/prefs/PrefsView.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../components/prefs/PrefsView.tsx']
+  const copy = prefs.slice(prefs.indexOf('While Operator is in the background'), prefs.indexOf('</p>', prefs.indexOf('While Operator is in the background')))
+
+  it('names questions, approvals, the startup screen, the unsent message and a coordinator\'s question', () => {
+    expect(copy).toContain('a question or approval it is waiting on')
+    expect(copy).toContain('a screen it stopped at when it started')
+    expect(copy).toContain('a message from Operator left unsent in its input box')
+    expect(copy).toContain('a coordinator that ends its turn by asking you something')
+    expect(copy).toContain('A&nbsp;coordinator that is simply done does not notify')
+  })
+
+  it('binds each sentence\'s first word and the last word', () => {
+    // Every sentence after the first starts with a word bound to the next.
+    for (const start of copy.split(/\.\s+/).slice(1).filter(Boolean)) expect(start).toMatch(/^\S+&nbsp;/)
+    expect(copy.trimEnd()).toMatch(/&nbsp;\S+\.$/)
+  })
+})
