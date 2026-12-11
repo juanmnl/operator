@@ -5,6 +5,8 @@
 // width. Colour moved into it, since the right-click used to open the colour picker directly.
 // DashboardView builds the input and maps each `action` to its handler.
 
+import { restartConfirmLabel } from './cli-update'
+
 export type LaneAction = 'close' | 'restart' | 'restartHeld' | 'suspend' | 'colour' | 'instructions'
 
 export interface LaneActionItem {
@@ -28,7 +30,7 @@ export interface LaneActionsInput {
   closable: boolean
   /** Present when the lane runs an older Claude Code than the installed one, or its MCP servers
    *  changed since it started (lib/mcp-update). `label` wins over the version wording. */
-  restart?: { version?: string | null; label?: string; canRestart: boolean }
+  restart?: { version?: string | null; label?: string; canRestart: boolean; stops?: string | null }
   /** The suspend rules allow it now (DashboardView `canSuspendByHand`). */
   canSuspend: boolean
   /** Its session shows a prompt, question or dialog that holds Operator's messages (review M3). Restart
@@ -58,7 +60,9 @@ export function laneActionItems(l: LaneActionsInput): LaneActionItem[] {
     disabled: !l.closable,
   }]
   if (l.restart) {
-    items.push({ id: 'lane-restart', action: 'restart', label: l.restart.label ?? `Restart on Claude Code ${l.restart.version}`, disabled: !l.restart.canRestart })
+    items.push({ id: 'lane-restart', action: 'restart', label: l.restart.label ?? `Restart on Claude Code ${l.restart.version}`, disabled: !l.restart.canRestart,
+      // Arms first when it would end background commands or a dev server, and the armed text says so.
+      ...(l.restart.stops ? { confirm: true, confirmLabel: restartConfirmLabel(l.restart.stops) } : {}) })
   }
   if (l.restartHeld && !l.restart?.canRestart) {
     items.push({

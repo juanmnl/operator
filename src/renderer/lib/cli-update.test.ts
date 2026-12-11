@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   compareVersions, isOutOfDate, canRestartLane, pickAutoRestart, restartable, restartLaunchOptions,
-  restartGate, canRestartByHand, backgroundWork, servingRecently, DEV_SERVER_RECHECK_MS,
+  restartGate, canRestartByHand, backgroundWork, servingRecently, DEV_SERVER_RECHECK_MS, restartStops, restartConfirmLabel,
   replaceTab, rekeyTasks, cliUpdateLabel, autoRestartEnabled, setAutoRestartEnabled, AUTO_RESTART_KEY,
   type RestartCandidate,
 } from './cli-update'
@@ -188,10 +188,31 @@ describe('the automatic restart reads the rule and the ports again at the moment
     expect(body.trimEnd().endsWith('return picks()')).toBe(true)
   })
 
+  it('every manual surface carries what the restart stops', () => {
+    expect(view).toContain('label: laneUpdateLabel(u, restartStopsOf(tab)),')
+    expect(view).toContain('detail: laneUpdateDetail(u, tab.claudeVersion, restartStopsOf(tab)),')
+    expect(view).toContain('detail: laneUpdateDetail(update, t.claudeVersion, restartStopsOf(t)),')
+    expect(view).toContain('...(stops ? { confirm: true, confirmLabel: restartConfirmLabel(stops) } : {}),')
+    expect(view).toContain('stops: restartStopsOf(live) }')
+    expect(fn('restartStopsOf')).toContain('restartStops(backgroundWork(restartCandidateOf(t)), offerServerPorts[t.id])')
+  })
+
   it('the candidate carries the session (with backgroundTasks) and the serving mark', () => {
     const body = fn('restartCandidateOf')
     expect(body).toContain('devServer: servingRecently(autoServingRef.current.get(tab.id))')
     expect(body).toContain('session: sessionsRef.current.find((s) => s.terminalId === tab.id)')
+  })
+})
+
+describe('a restart by hand says what it stops', () => {
+  it('counts background commands and names the dev server, in plain words', () => {
+    expect(restartStops(0)).toBeNull()
+    expect(restartStops(0, undefined)).toBeNull()
+    expect(restartStops(1)).toBe('stops 1 background command')
+    expect(restartStops(3)).toBe('stops 3 background commands')
+    expect(restartStops(0, 1428)).toBe('stops the dev server on port 1428')
+    expect(restartStops(1, 1428)).toBe('stops 1 background command and the dev server on port 1428')
+    expect(restartConfirmLabel('stops the dev server on port 1428')).toBe('Restart stops the dev server on port 1428 — click again')
   })
 })
 

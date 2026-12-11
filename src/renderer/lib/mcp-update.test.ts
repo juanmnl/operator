@@ -119,6 +119,18 @@ describe('the words', () => {
     expect(laneUpdateLabel({ ...cliOnly, mcp: mcpOnly.mcp })).toBe('Claude Code 2.1.341 available · MCP server github added · Restart')
   })
 
+  it('with something running, the header says what Restart stops, and the menu item arms first', () => {
+    const u = { cli: '2.1.346', mcp: null }
+    expect(laneUpdateLabel(u, 'stops the dev server on port 1428')).toBe('Claude Code 2.1.346 available · Restart (stops the dev server on port 1428)')
+    expect(laneUpdateLabel(u, null)).toBe('Claude Code 2.1.346 available · Restart')
+    expect(laneUpdateDetail(u, '2.1.345', 'stops 1 background command')).toBe('Running 2.1.345 · stops 1 background command · resumes the same conversation')
+    const lane = { active: true, live: true, closable: true, canSuspend: false }
+    const armed = laneActionItems({ ...lane, restart: { version: '2.1.346', canRestart: true, stops: 'stops 1 background command and the dev server on port 1428' } }).find((i) => i.action === 'restart')
+    expect(armed).toMatchObject({ label: 'Restart on Claude Code 2.1.346', confirm: true, confirmLabel: 'Restart stops 1 background command and the dev server on port 1428 — click again', disabled: false })
+    const plain = laneActionItems({ ...lane, restart: { version: '2.1.346', canRestart: true, stops: null } }).find((i) => i.action === 'restart')
+    expect(plain?.confirm).toBeUndefined()
+  })
+
   it('the lane menu takes the label; its CLI wording stays when no label is given', () => {
     const lane = { active: true, live: true, closable: true, canSuspend: false }
     const item = laneActionItems({ ...lane, restart: { label: 'Restart to load MCP changes · MCP server github added', canRestart: true } }).find((i) => i.action === 'restart')

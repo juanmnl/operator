@@ -109,7 +109,7 @@ import {
 } from '../lib/session-layout'
 import { applyGridPreset, coerceGridSpec, DEFAULT_GRID_SPEC, type GridSpec } from '../../shared/layout-grid'
 import {
-  canRestartByHand, canRestartLane, pickAutoRestart, servingRecently, restartLaunchOptions, replaceTab, rekeyTasks,
+  canRestartByHand, canRestartLane, pickAutoRestart, servingRecently, backgroundWork, restartStops, restartConfirmLabel, restartLaunchOptions, replaceTab, rekeyTasks,
   autoRestartEnabled, AUTO_RESTART_TICK_MS, type RestartCandidate,
 } from '../lib/cli-update'
 import { diffMcp, mcpAutoRestart, laneUpdate, laneUpdateLabel, laneUpdateHead, laneUpdateMenuLabel, laneUpdateDetail } from '../lib/mcp-update'
@@ -4316,6 +4316,36 @@ export function DashboardView() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [])
 
+  // WHAT A RESTART BY HAND WOULD STOP. For lanes with a restart offer only (a newer Claude Code or an
+  // MCP change), the live port each one serves, read as the toolbar's chip reads the active lane's,
+  // so the header, the menus and the palette can name the dev server the click would end.
+  const restartOfferIds = useMemo(
+    () => terminals.filter((t) => laneUpdate(t, installedClaudeVersion, mcpNow[t.id])).map((t) => t.id).join(' '),
+    [terminals, installedClaudeVersion, mcpNow],
+  )
+  const [offerServerPorts, setOfferServerPorts] = useState<Readonly<Record<string, number>>>({})
+  useEffect(() => {
+    const ids = restartOfferIds ? restartOfferIds.split(' ') : []
+    if (!ids.length) { setOfferServerPorts({}); return }
+    let cancelled = false
+    const load = async () => {
+      const next: Record<string, number> = {}
+      for (const id of ids) {
+        try {
+          // A port another lane claims is that lane's and survives this one ending.
+          const port = (await window.operator.sessionPorts?.(id) ?? []).find((p) => p.attributed !== 'claimed')?.port
+          if (port) next[id] = port
+        } catch { /* not named; the count of background commands still is */ }
+      }
+      if (!cancelled) setOfferServerPorts((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+    }
+    void load()
+    const iv = window.setInterval(() => { void load() }, 15_000)
+    return () => { cancelled = true; window.clearInterval(iv) }
+  }, [restartOfferIds])
+  /** `stops 1 background command and the dev server on port 1428`, or null (lib/cli-update). */
+  const restartStopsOf = (t: TerminalTab): string | null => restartStops(backgroundWork(restartCandidateOf(t)), offerServerPorts[t.id])
+
   // RESUME A LANE'S CONVERSATION IN PLACE: `--resume` with the launch args it had, into the same tab
   // slot. The restart onto a new Claude Code and the resume of a lane suspended while idle both come
   // through here, so there is one way a lane comes back. Not `handleCloseSession`, which completes
@@ -6848,7 +6878,7 @@ export function DashboardView() {
         id: `restart-cli-${t.id}`,
         group: 'Session',
         label: laneUpdateHead(update, name),
-        detail: laneUpdateDetail(update, t.claudeVersion),
+        detail: laneUpdateDetail(update, t.claudeVersion, restartStopsOf(t)),
         run: () => { void handleRestartLane(t.id) },
       })
     }
@@ -7062,7 +7092,7 @@ export function DashboardView() {
       activeSession, activeTerminalId, handleDumpBuffer, mainView, panelOpen, previewInPanel, previewAnnotate, sidebarCollapsed, projects, terminals,
       gridOn, gridSpec, toggleGrid, changeGridSpec, editGrid, redlinesOn, toggleRedlines, previewAnchored, designView,
       selectMainView, selectPanelTab, patchLayout, togglePanel, setPanelOpen, toggleSidebar, handleShowGallery, handleCloseSession, handleOpenProject, handleLaunchRole, startProjectTasks, handleResumeProject, restoreProject, handleOpenTuning,
-      installedClaudeVersion, mcpNow, restartCandidateOf, handleRestartLane, sessions, projectActivities, activeProjectId, requestCloseProject])
+      installedClaudeVersion, mcpNow, offerServerPorts, restartCandidateOf, handleRestartLane, sessions, projectActivities, activeProjectId, requestCloseProject])
 
   const accentTarget = accentPicker ? allSidebarSessions.find((s) => s.id === accentPicker.sessionId) : undefined
   const accentTargetRole = accentTarget ? roleOf(accentTarget) : undefined
@@ -7119,11 +7149,13 @@ export function DashboardView() {
           const s = allSidebarSessions.find((x) => x.terminalId === t.id)
           const role = project.roster?.find((r) => r.id === t.roleId)
           const name = s ? sessionLabel({ session: s, role, customName: customNames[s.id], fallback: project.name }) : (role?.name ?? project.name)
+          const stops = restartStopsOf(t)
           return {
             id: `restart-cli-${t.id}`,
             label: laneUpdateMenuLabel(u, name),
             onClick: () => { void handleRestartLane(t.id) },
             disabled: !canRestartByHand(restartCandidateOf(t)),
+            ...(stops ? { confirm: true, confirmLabel: restartConfirmLabel(stops) } : {}),
             separator: i === 0,
           }
         }),
@@ -7144,7 +7176,7 @@ export function DashboardView() {
         separator: true,
       },
     ]
-  }, [railMenuProject, railMenu, railCollapsed, closingProjects, handleAddLane, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, mcpNow, restartCandidateOf, handleRestartLane])
+  }, [railMenuProject, railMenu, railCollapsed, closingProjects, handleAddLane, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, mcpNow, offerServerPorts, restartCandidateOf, handleRestartLane])
 
   /** ONE LANE'S ACTIONS (lifecycle audit B1 and task 9). One list for the toolbar's ⋯ and the rail's
    *  right-click. Close arms when the lane has anything to lose (running or suspended); ⌘W is
@@ -7173,7 +7205,7 @@ export function DashboardView() {
       live: s.status !== 'ended' || !!s.suspended,
       closable: !!s.terminalId,
       restart: live && update
-        ? { version: update.cli, label: laneUpdateMenuLabel(update), canRestart: canRestartByHand(restartCandidateOf(live)) }
+        ? { version: update.cli, label: laneUpdateMenuLabel(update), canRestart: canRestartByHand(restartCandidateOf(live)), stops: restartStopsOf(live) }
         : undefined,
       canSuspend: !!live && canSuspendByHandRef.current(live),
       // A lane whose session shows a prompt, question or dialog: restartable by hand when it never
@@ -7185,7 +7217,7 @@ export function DashboardView() {
     }).map(({ action, ...item }) => ({ ...item, onClick: run[action] }))
     // `sessions`: the suspend rules read the tracked phase through a ref, so a phase change must rebuild.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laneActionsTarget, laneActions, laneActionsName, terminals, sessions, activeSessionId, installedClaudeVersion, mcpNow, restartCandidateOf, handleRestartLane, handleCloseSession])
+  }, [laneActionsTarget, laneActions, laneActionsName, terminals, sessions, activeSessionId, installedClaudeVersion, mcpNow, offerServerPorts, restartCandidateOf, handleRestartLane, handleCloseSession])
 
   /** THE LAUNCH PATH THE IDLE ROWS USED TO CARRY. The strip lists only what is LIVE now, so the
    *  roster's quiet lanes have no row to click — and removing a control must never strand the need
@@ -7646,8 +7678,8 @@ export function DashboardView() {
                 const u = tab ? laneUpdate(tab, installedClaudeVersion, mcpNow[tab.id]) : null
                 return tab && u
                   ? {
-                    label: laneUpdateLabel(u),
-                    detail: laneUpdateDetail(u, tab.claudeVersion),
+                    label: laneUpdateLabel(u, restartStopsOf(tab)),
+                    detail: laneUpdateDetail(u, tab.claudeVersion, restartStopsOf(tab)),
                     canRestart: canRestartByHand(restartCandidateOf(tab)),
                     onRestart: () => { void handleRestartLane(tab.id) },
                   }

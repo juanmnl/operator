@@ -94,6 +94,23 @@ export function backgroundWork(lane: Pick<RestartCandidate, 'session'>): number 
   return lane.session?.backgroundTasks ?? 0
 }
 
+/** What a restart by hand would stop, in words, or null when nothing: `stops 1 background command
+ *  and the dev server on port 1428`. `backgroundTasks` also counts background agents, which are
+ *  rare; they end with the process the same way. `serverPort` is a live port on the lane
+ *  (`sessionPorts`). */
+export function restartStops(backgroundTasks: number, serverPort?: number | null): string | null {
+  const parts = [
+    ...(backgroundTasks > 0 ? [`${backgroundTasks} background command${backgroundTasks === 1 ? '' : 's'}`] : []),
+    ...(serverPort ? [`the dev server on port ${serverPort}`] : []),
+  ]
+  return parts.length ? `stops ${parts.join(' and ')}` : null
+}
+
+/** A menu's armed text for a restart that stops something: the click that follows ends it. */
+export function restartConfirmLabel(stops: string): string {
+  return `Restart ${stops} — click again`
+}
+
 /** May auto-restart take this lane now? The by-hand rules, and NO BACKGROUND WORK: ending the CLI
  *  ends a running `run_in_background` command (a dev server, a test run) with it, and the resumed
  *  session then reports "Background shell command didn't finish before the previous session ended"
