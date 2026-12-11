@@ -53,6 +53,9 @@ export interface PortAllocDeps {
   beginScan?(): void
   /** The window to allocate from (port-ranges.ts). Defaults to the installed app's. */
   range?: PortRange
+  /** Is the PREFERRED port free? May wait a moment for it: the lane's previous server can still be
+   *  exiting when its resume spawns. Defaults to `isFree`. */
+  preferFree?(port: number): Promise<boolean>
 }
 
 export interface PortAllocResult {
@@ -80,6 +83,7 @@ export async function allocatePort(
   cwd: string,
   portsByCwd: Map<string, number>,
   deps: PortAllocDeps,
+  prefer?: number,
 ): Promise<PortAllocResult> {
   const shared = portsByCwd.get(cwd)
   if (shared !== undefined) {
@@ -99,6 +103,24 @@ export async function allocatePort(
     const fresh = await scan(portsByCwd, deps)
     if (fresh !== undefined) portsByCwd.set(cwd, fresh)
     return { port: fresh, displaced: shared }
+  }
+
+  // A RESUMED LANE GETS ITS PREVIOUS PORT BACK when nothing else holds it. Its conversation names
+  // that port (the server it started, the URL it gave), and its new system prompt names the one
+  // allocated here; when they differ the lane restarts its old command on the old port, which is by
+  // then another lane's reservation. Research saw 8 of 8 restarted lanes move down by one port and
+  // one then serve on another lane's port (dev/results/background-command-notice-2026-12-11.md).
+  // The same three checks as the scan, in the same order; a sibling's shared port wins above.
+  if (prefer !== undefined) {
+    const { base, max } = deps.range ?? INSTALLED_RANGES.dev
+    const taken = new Set(portsByCwd.values())
+    if (prefer >= base && prefer <= max && !taken.has(prefer)
+        && !(await deps.leased()).has(prefer)
+        && await (deps.preferFree ?? deps.isFree)(prefer)) {
+      portsByCwd.set(cwd, prefer)
+      // Verified free like a scanned port, so `shared` stays false.
+      return { port: prefer, shared: false }
+    }
   }
 
   const port = await scan(portsByCwd, deps)
@@ -125,6 +147,25 @@ export async function allocatePort(
   }
   if (port !== undefined) portsByCwd.set(cwd, port)
   return { port }
+}
+
+/** How long a resume waits for its previous port. The old lane's server gets SIGTERM, then SIGKILL
+ *  after a grace period, and can still hold the port when the resumed lane spawns. */
+export const PREVIOUS_PORT_WAIT_MS = 2_000
+
+/** `isFree`, asked again every `stepMs` until it says yes or `waitMs` has passed. */
+export async function waitForFree(
+  port: number,
+  isFree: (port: number) => Promise<boolean>,
+  waitMs = PREVIOUS_PORT_WAIT_MS,
+  stepMs = 200,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<boolean> {
+  for (let waited = 0; ; waited += stepMs) {
+    if (await isFree(port)) return true
+    if (waited >= waitMs) return false
+    await sleep(stepMs)
+  }
 }
 
 /** The candidates a scan would have considered — the window minus what this process already

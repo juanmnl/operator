@@ -27,7 +27,7 @@ import { claimLease, releaseLease, loadLeases } from './leases'
 import { isPortLive, isPortFree, retryScanWithoutV6, beginPortScan } from './port-probe'
 import { allocateCdpPort, cdpLaunchNote, isElectronProject } from './preview-cdp-port'
 import { attributePort, evidenceSnapshot, ownDeepPids, type SessionPort } from './port-attribution'
-import { allocatePort, shouldReleaseCwdPort, provesOwnServer, DEV_SERVER_RE, OPERATOR_BINARY_RE } from './port-alloc'
+import { allocatePort, shouldReleaseCwdPort, provesOwnServer, waitForFree, DEV_SERVER_RE, OPERATOR_BINARY_RE } from './port-alloc'
 import { writeSessionSettings, writeSessionNote, type SkillMode } from './session-settings'
 import { OutputBatcher } from './pty-batch'
 import { portRangesFor, type PortRanges } from './port-ranges'
@@ -152,6 +152,10 @@ export class TerminalManager {
    *  shows it is hidden or unmounted. See `attachShell`. */
   private readonly shells = new Map<string, string>()
   private readonly portsByCwd = new Map<string, number>()
+  /** The dev port each Claude session last had, by session id, recorded when its lane ends (or read
+   *  from the previous run's last-run.json). A restart, a wake or a resume spawns with the same
+   *  session id (`--resume`), and asks for this port first (`allocatePort` `prefer`). */
+  private readonly previousPorts = new Map<string, number>()
   private next = 0
 
   constructor(private readonly onData: DataSink, private readonly onExit: ExitSink, private readonly onLanesChanged: LanesChangedSink = () => {}) {}
@@ -170,7 +174,7 @@ export class TerminalManager {
    *  part with branches worth testing and this class needs a pty and an Electron `app` to exist
    *  at all. What is left here is supplying reality: a real bind, the real lease file, and the
    *  real process table. */
-  private async allocPort(cwd: string): Promise<{ port?: number; shared: boolean }> {
+  private async allocPort(cwd: string, prefer?: number): Promise<{ port?: number; shared: boolean }> {
     // SERIALIZED, and this is the one thing making the decision async cost us. The old scan was
     // synchronous, so "pick a port" and "record it" could not be interleaved. Now there are
     // awaits between them — a lease read and a bind per candidate — and two lanes launching at
@@ -180,14 +184,14 @@ export class TerminalManager {
     // A promise chain rather than a lock: each allocation waits for the previous one to have
     // WRITTEN its reservation into `portsByCwd`, which is what makes the next scan see it. The
     // `catch` keeps one failed allocation from wedging every later launch.
-    const run = this.allocGate.then(() => this.allocPortLocked(cwd))
+    const run = this.allocGate.then(() => this.allocPortLocked(cwd, prefer))
     this.allocGate = run.then(() => undefined, () => undefined)
     return run
   }
 
   private allocGate: Promise<unknown> = Promise.resolve()
 
-  private async allocPortLocked(cwd: string): Promise<{ port?: number; shared: boolean }> {
+  private async allocPortLocked(cwd: string, prefer?: number): Promise<{ port?: number; shared: boolean }> {
     const { port, displaced, shared } = await allocatePort(cwd, this.portsByCwd, {
       isFree: isPortFree,
       leased: async () => new Set((await loadLeases()).map((l) => l.devPort)),
@@ -195,7 +199,8 @@ export class TerminalManager {
       onEmptyScan: retryScanWithoutV6,
       beginScan: beginPortScan,
       range: activePortRanges().dev,
-    })
+      preferFree: (p) => waitForFree(p, isPortFree),
+    }, prefer)
     if (displaced !== undefined) {
       // Visible on purpose. This is the 2026-09-05 failure being caught rather than repeated —
       // a stranger holding a port we had already promised to a cwd.
@@ -246,7 +251,9 @@ export class TerminalManager {
    *  app can. */
   private async buildCommand(o: SpawnOptions): Promise<{ shell: string; argv: string[]; env: NodeJS.ProcessEnv; devPort?: number; cdpPort?: number; id: string }> {
     const id = this.nextId()
-    const { port: devPort, shared: sharedPort } = await this.allocPort(o.cwd)
+    // A resumed session asks for the port it had, so its conversation and its system prompt agree.
+    const prefer = o.sessionId ? this.previousPorts.get(o.sessionId) : undefined
+    const { port: devPort, shared: sharedPort } = await this.allocPort(o.cwd, prefer)
     const cdpPort = await this.allocCdpPort(o.cwd)
     // S0 — a settings FILE, not an inline JSON string.
     //
@@ -405,6 +412,7 @@ export class TerminalManager {
       p.onExit(({ exitCode, signal }) => {
         managed.exited = true
         managed.selfExit = !managed.killing
+        this.notePreviousPort(managed)
         managed.pty = null
         // Everything the process printed goes out BEFORE its exit does.
         managed.out.close()
@@ -595,6 +603,7 @@ export class TerminalManager {
     // which is what this method used to be in its entirety.
     try { t.pty?.kill() } catch { /* already gone */ }
 
+    this.notePreviousPort(t)
     // Same as the Rust path: removing the entry is what makes a second `terminal:exit`
     // impossible, and the frontend's exit path must not run twice.
     this.terminals.delete(t.id)
@@ -662,6 +671,21 @@ export class TerminalManager {
       selfExit: t.selfExit,
       devPort: t.devPort,
     }))
+  }
+
+  /** Remember the port a lane's session had, for its next spawn (`previousPorts`). Lanes only. */
+  private notePreviousPort(t: Managed): void {
+    if (t.laneKey && t.sessionId && t.devPort) this.previousPorts.set(t.sessionId, t.devPort)
+  }
+
+  /** The previous run's lanes and their ports (last-run.json), so a relaunch restore asks for them
+   *  too. A port this run already recorded for the session is newer and kept. */
+  rememberPorts(lanes: Iterable<{ claudeSessionId?: string; devPort?: number }>): void {
+    for (const l of lanes) {
+      if (l.claudeSessionId && Number.isInteger(l.devPort) && !this.previousPorts.has(l.claudeSessionId)) {
+        this.previousPorts.set(l.claudeSessionId, l.devPort as number)
+      }
+    }
   }
 
   /** Record a lane's MCP print at spawn (ipc.ts, after `spawn`). */
@@ -919,10 +943,10 @@ export class TerminalManager {
 
   /** Every lane in the table that has not exited, for last-run.json. A lane that ended (on its
    *  own, or killed) is not here; one being killed is, until its exit. */
-  liveLanes(): Array<{ terminalId: string; key: string; cwd: string; claudeSessionId?: string; projectId?: string; roleId?: string; startedAt: string }> {
+  liveLanes(): Array<{ terminalId: string; key: string; cwd: string; claudeSessionId?: string; projectId?: string; roleId?: string; startedAt: string; devPort?: number }> {
     return [...this.terminals.values()]
       .filter((t) => t.laneKey && !t.exited)
-      .map((t) => ({ terminalId: t.id, key: t.laneKey!, cwd: t.cwd, claudeSessionId: t.sessionId, projectId: t.projectId, roleId: t.roleId, startedAt: t.startedAt ?? '' }))
+      .map((t) => ({ terminalId: t.id, key: t.laneKey!, cwd: t.cwd, claudeSessionId: t.sessionId, projectId: t.projectId, roleId: t.roleId, startedAt: t.startedAt ?? '', ...(t.devPort ? { devPort: t.devPort } : {}) }))
   }
 
   /** The cwd of every pty that has not exited, lanes and plain shells alike. Read by the worktree

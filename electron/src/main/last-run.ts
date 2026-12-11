@@ -57,6 +57,8 @@ export interface LastRunLane {
   roleId?: string
   cwd: string
   startedAt: string
+  /** Its dev port in that run. The next run's resume asks for it first (terminals `rememberPorts`). */
+  devPort?: number
   /** Carried lanes only: offered on the card, never auto-resumed (they came from a clean quit, or
    *  their auto-resume was already handed out). */
   offerOnly?: boolean
@@ -263,6 +265,7 @@ export interface LiveLane {
   projectId?: string
   roleId?: string
   startedAt: string
+  devPort?: number
 }
 
 export interface RecorderDeps {
@@ -359,6 +362,12 @@ export class LastRunRecorder {
     }
   }
 
+  /** The previous run's lanes with their dev ports, whatever the verdict but another instance's. */
+  previousPorts(): Array<{ claudeSessionId?: string; devPort?: number }> {
+    if (!this.previous || this.previous.verdict === 'other-instance') return []
+    return this.previous.info.lanes.filter((l) => l.devPort).map((l) => ({ claudeSessionId: l.claudeSessionId, devPort: l.devPort }))
+  }
+
   /** For the renderer. `autoResume` is answered true once per app run, so a reload of the renderer
    *  cannot start the same lanes a second time. */
   previousRun(): PreviousRunInfo | null {
@@ -439,7 +448,7 @@ export class LastRunRecorder {
       }
       // Live and not released: a release it had was cancelled by new work, or it was resumed.
       this.released.delete(l.key)
-      lanes.push({ key: l.key, terminalId: l.terminalId, cwd: l.cwd, claudeSessionId: l.claudeSessionId, ...(l.resumeInto ? { resumeInto: l.resumeInto } : {}), projectId: l.projectId, roleId: l.roleId, startedAt: l.startedAt })
+      lanes.push({ key: l.key, terminalId: l.terminalId, cwd: l.cwd, claudeSessionId: l.claudeSessionId, ...(l.resumeInto ? { resumeInto: l.resumeInto } : {}), projectId: l.projectId, roleId: l.roleId, startedAt: l.startedAt, ...(l.devPort ? { devPort: l.devPort } : {}) })
     }
     this.lanes = lanes
     const live = new Set(lanes.map((l) => l.key))
