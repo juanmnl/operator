@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   compareVersions, isOutOfDate, canRestartLane, pickAutoRestart, restartable, restartLaunchOptions,
+  restartGate, canRestartByHand, backgroundWork,
   replaceTab, rekeyTasks, cliUpdateLabel, autoRestartEnabled, setAutoRestartEnabled, AUTO_RESTART_KEY,
   type RestartCandidate,
 } from './cli-update'
@@ -123,6 +124,27 @@ describe('pickAutoRestart', () => {
 
   it('takes nothing when the installed version is unknown', () => {
     expect(pickAutoRestart([lane('t1')], null, false)).toBeNull()
+  })
+
+  // dev/results/background-command-notice-2026-12-11.md: 17 notices in 11 lanes, each a restart that
+  // ended a `run_in_background` dev server or test run between turns.
+  it('passes over a lane with a background command or async agent running, and takes the next', () => {
+    const busy = lane('bg', { session: { status: 'active', phase: 'waiting', backgroundTasks: 1 } })
+    expect(pickAutoRestart([busy, lane('ok')], '2.1.268', false)).toBe('ok')
+    expect(pickAutoRestart([busy], '2.1.268', false)).toBeNull()
+    expect(restartable(busy, '2.1.268')).toBe(false)
+    expect(restartGate(busy)).toBe(false)
+    // Once its command finished, the counter is back to 0 and the lane is taken.
+    expect(pickAutoRestart([lane('bg', { session: { status: 'active', phase: 'waiting', backgroundTasks: 0 } })], '2.1.268', false)).toBe('bg')
+  })
+
+  it('the person may still restart it by hand; the gate for that ignores background work only', () => {
+    const busy = lane('bg', { session: { status: 'active', phase: 'idle', backgroundTasks: 2 } })
+    expect(backgroundWork(busy)).toBe(2)
+    expect(canRestartByHand(busy)).toBe(true)
+    expect(canRestartByHand({ ...busy, session: { status: 'active', phase: 'running', backgroundTasks: 2 } })).toBe(false)
+    expect(canRestartByHand({ ...busy, resumable: false })).toBe(false)
+    expect(backgroundWork(lane('none', { session: undefined }))).toBe(0)
   })
 })
 

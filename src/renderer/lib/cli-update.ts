@@ -57,7 +57,7 @@ export interface RestartCandidate {
   terminalId: string
   claudeVersion?: string | null
   ended?: boolean
-  session?: Pick<AgentSession, 'status' | 'phase' | 'usageLimitAt' | 'dialogOpen' | 'startupScreen'>
+  session?: Pick<AgentSession, 'status' | 'phase' | 'usageLimitAt' | 'dialogOpen' | 'startupScreen' | 'backgroundTasks'>
   pendingSubmission: boolean
   /** Has a Claude session id to `--resume`. A lane without one would restart into a blank session. */
   resumable: boolean
@@ -65,16 +65,33 @@ export interface RestartCandidate {
   mcpAuto?: boolean
 }
 
-/** Can this lane be restarted right now, whatever the reason? Not while it waits for a usage limit
- *  to reset: the restart ends the process, which cancels the wait (lib/idle-suspend). */
-export function restartGate(lane: RestartCandidate, nowMs = Date.now()): boolean {
+/** May the person restart this lane now, from the header, a menu or the palette? Not while it waits
+ *  for a usage limit to reset: the restart ends the process, which cancels the wait
+ *  (lib/idle-suspend). Background commands do not block it; the control says it stops them. */
+export function canRestartByHand(lane: RestartCandidate, nowMs = Date.now()): boolean {
   return !lane.ended
     && lane.resumable
     && canRestartLane(lane.session, lane.pendingSubmission)
     && !waitingForUsageLimit(lane.session?.usageLimitAt, nowMs)
 }
 
-/** Can this lane be restarted onto the installed version right now? */
+/** Background commands (`run_in_background`) and async agents the lane's CLI started and that have
+ *  not finished, as main's transcript tracker counts them. */
+export function backgroundWork(lane: Pick<RestartCandidate, 'session'>): number {
+  return lane.session?.backgroundTasks ?? 0
+}
+
+/** May auto-restart take this lane now? The by-hand rules, and NO BACKGROUND WORK: ending the CLI
+ *  ends a running `run_in_background` command (a dev server, a test run) with it, and the resumed
+ *  session then reports "Background shell command didn't finish before the previous session ended"
+ *  (dev/results/background-command-notice-2026-12-11.md). Suspend refuses the same lanes
+ *  (lib/idle-suspend `suspendDecision`). A dev server the transcript does not track is checked by
+ *  the caller at the moment of acting (DashboardView `handleRestartLane`). */
+export function restartGate(lane: RestartCandidate, nowMs = Date.now()): boolean {
+  return canRestartByHand(lane, nowMs) && backgroundWork(lane) === 0
+}
+
+/** Can this lane be restarted onto the installed version right now, automatically? */
 export function restartable(lane: RestartCandidate, installed: string | null | undefined, nowMs = Date.now()): boolean {
   return isOutOfDate(lane.claudeVersion, installed) && restartGate(lane, nowMs)
 }

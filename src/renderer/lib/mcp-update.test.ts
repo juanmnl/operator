@@ -80,6 +80,12 @@ describe('auto-restart picks MCP lanes by the CLI rules, and a lane out of date 
     expect(pickAutoRestart([lane('t1')], null, false)).toBeNull()
   })
 
+  it('never an MCP lane with background work: a restart would end its dev server or test run', () => {
+    const bg = { status: 'active' as const, phase: 'waiting' as const, backgroundTasks: 1 }
+    expect(pickAutoRestart([lane('t1', { mcpAuto: true, session: bg })], null, false)).toBeNull()
+    expect(pickAutoRestart([lane('t1', { mcpAuto: true, claudeVersion: '2.1.339', session: bg }), lane('t2', { mcpAuto: true })], '2.1.340', false)).toBe('t2')
+  })
+
   it('one pick for a lane with both reasons; the next tick sees a restart in flight', () => {
     const both = lane('t1', { claudeVersion: '2.1.339', mcpAuto: true })
     expect(pickAutoRestart([both, lane('t2', { mcpAuto: true })], '2.1.340', false)).toBe('t1')

@@ -109,7 +109,7 @@ import {
 } from '../lib/session-layout'
 import { applyGridPreset, coerceGridSpec, DEFAULT_GRID_SPEC, type GridSpec } from '../../shared/layout-grid'
 import {
-  restartGate, canRestartLane, pickAutoRestart, restartLaunchOptions, replaceTab, rekeyTasks,
+  canRestartByHand, canRestartLane, pickAutoRestart, restartLaunchOptions, replaceTab, rekeyTasks,
   autoRestartEnabled, AUTO_RESTART_TICK_MS, type RestartCandidate,
 } from '../lib/cli-update'
 import { diffMcp, mcpAutoRestart, laneUpdate, laneUpdateLabel, laneUpdateHead, laneUpdateMenuLabel, laneUpdateDetail } from '../lib/mcp-update'
@@ -6801,7 +6801,7 @@ export function DashboardView() {
     // started, while they can be restarted.
     for (const t of terminals) {
       const update = laneUpdate(t, installedClaudeVersion, mcpNow[t.id])
-      if (!update || !restartGate(restartCandidateOf(t))) continue
+      if (!update || !canRestartByHand(restartCandidateOf(t))) continue
       const s = allSidebarSessions.find((x) => x.terminalId === t.id)
       const project = t.projectId ? projects.find((p) => p.id === t.projectId) : undefined
       const role = t.roleId ? project?.roster?.find((r) => r.id === t.roleId) : undefined
@@ -7085,7 +7085,7 @@ export function DashboardView() {
             id: `restart-cli-${t.id}`,
             label: laneUpdateMenuLabel(u, name),
             onClick: () => { void handleRestartLane(t.id) },
-            disabled: !restartGate(restartCandidateOf(t)),
+            disabled: !canRestartByHand(restartCandidateOf(t)),
             separator: i === 0,
           }
         }),
@@ -7135,7 +7135,7 @@ export function DashboardView() {
       live: s.status !== 'ended' || !!s.suspended,
       closable: !!s.terminalId,
       restart: live && update
-        ? { version: update.cli, label: laneUpdateMenuLabel(update), canRestart: restartGate(restartCandidateOf(live)) }
+        ? { version: update.cli, label: laneUpdateMenuLabel(update), canRestart: canRestartByHand(restartCandidateOf(live)) }
         : undefined,
       canSuspend: !!live && canSuspendByHandRef.current(live),
       // A lane whose session shows a prompt, question or dialog: restartable by hand when it never
@@ -7610,7 +7610,7 @@ export function DashboardView() {
                   ? {
                     label: laneUpdateLabel(u),
                     detail: laneUpdateDetail(u, tab.claudeVersion),
-                    canRestart: restartGate(restartCandidateOf(tab)),
+                    canRestart: canRestartByHand(restartCandidateOf(tab)),
                     onRestart: () => { void handleRestartLane(tab.id) },
                   }
                   : null
