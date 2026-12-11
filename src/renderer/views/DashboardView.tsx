@@ -5990,8 +5990,9 @@ export function DashboardView() {
 
   // A LANE THAT NEEDS YOU, while the window is unfocused: a macOS notification and the Dock badge.
   // lib/needs-you decides which lanes and when; main shows them, and shows nothing while the window
-  // has focus. A timer rather than a session effect alone: a coordinator is announced only after it
-  // has stayed between turns for COORDINATOR_SETTLE_MS, and nothing changes when that time passes.
+  // has focus. A timer rather than a session effect alone: a coordinator's question is announced only
+  // after it has stayed between turns for COORDINATOR_SETTLE_MS, and nothing changes when that time
+  // passes. A coordinator that ends its turn without asking anything is not announced.
   //
   // FOCUS IS `document.hasFocus()`, not the window's blur event: blur also fires when focus moves into
   // the Preview iframe, which is still the user looking at Operator. hasFocus counts nested frames.
@@ -6000,7 +6001,8 @@ export function DashboardView() {
   useEffect(() => {
     const pass = () => {
       const lanes = needsYouLanes(terminalsRef.current, sessionsRef.current, projectsRef.current,
-        (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }), (id) => !!strandedSubmission(id))
+        (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }), (id) => !!strandedSubmission(id),
+        (id) => notifyBookRef.current.turnFloor?.[id])
       const focused = document.hasFocus()
       const enabled = notificationsEnabled()
       const r = notifyStep(notifyBookRef.current, lanes, Date.now(), focused, enabled)
@@ -6076,10 +6078,12 @@ export function DashboardView() {
   const openLaneRef = useRef(openLane)
   openLaneRef.current = openLane
   /** ⌘J and the palette: open the next lane that needs you, across every project (lib/needs-you):
-   *  lanes asking first, then coordinators waiting on you; wraps. A short toast when there is none. */
+   *  lanes asking first, then coordinators that asked you something, then any coordinator between
+   *  turns; wraps. A short toast when there is none. */
   const jumpToNeedsYou = () => {
     const lanes = needsYouLanes(terminalsRef.current, sessionsRef.current, projectsRef.current,
-      (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }), (id) => !!strandedSubmission(id))
+      (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }), (id) => !!strandedSubmission(id),
+        (id) => notifyBookRef.current.turnFloor?.[id])
     const next = nextNeedsYou(needsYouQueue(lanes, projectsRef.current.map((p) => p.id)), activeTerminalIdRef.current)
     if (next) openLane(next.terminalId)
     else pushToast({ text: 'No lane needs you right now' })

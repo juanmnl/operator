@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import {
   needsYouKind, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, noticeFor, emptyNotifyBook, notificationsEnabledFrom,
-  markShown, badgeOf,
+  markShown, badgeOf, endsWithQuestion, endingQuestion, turnEndQuestion, NEEDS_YOU_ORDER, NOTIFYING_KINDS,
   COORDINATOR_SETTLE_MS, type NeedsYouLane, type NotifyBook,
 } from './needs-you'
+import type { AgentSession, NarrationEntry } from '../../shared/types'
 
 const lane = (terminalId: string, phase: string, extra: Partial<NeedsYouLane> = {}): NeedsYouLane => ({
   terminalId, laneKey: `k-${terminalId}`, projectId: 'p1', projectName: 'thing', laneName: terminalId, roleId: 'code', status: 'active', phase, ...extra,
@@ -30,6 +31,9 @@ describe('needsYouKind', () => {
     expect(needsYouKind(lane('a', 'asking'))).toBe('asking')
     expect(needsYouKind(coord('c', 'asking'))).toBe('asking')
     expect(needsYouKind(coord('c', 'waiting'))).toBe('coordinator')
+    expect(needsYouKind(coord('c', 'waiting', { decision: 'Merge it?' }))).toBe('decision')
+    // A worker's question is not the person's to answer.
+    expect(needsYouKind(lane('w', 'waiting', { decision: 'Merge it?' }))).toBeNull()
     expect(needsYouKind(coord('c', 'waiting', { roleId: 'Orchestrator' }))).toBe('coordinator')
     expect(needsYouKind(lane('w', 'waiting'))).toBeNull()
     expect(needsYouKind(coord('c', 'running'))).toBeNull()
@@ -56,23 +60,59 @@ describe('notifyStep — when to notify', () => {
     expect(r.flatMap((x) => x.notices)).toEqual([])
   })
 
-  it('a coordinator finishing its turn notifies only after it has settled', () => {
+  it('a coordinator whose turn ends on a question notifies only after it has settled, once', () => {
+    const asks = { decision: 'Merge it into main?' }
+    const r = run([
+      { lanes: [coord('c', 'running')], now: 0 },
+      { lanes: [coord('c', 'waiting', asks)], now: 1000 },
+      { lanes: [coord('c', 'waiting', asks)], now: 1000 + COORDINATOR_SETTLE_MS - 1 },
+      { lanes: [coord('c', 'waiting', asks)], now: 1000 + COORDINATOR_SETTLE_MS },
+      { lanes: [coord('c', 'waiting', asks)], now: 1000 + COORDINATOR_SETTLE_MS * 3 },
+    ])
+    expect(r.map((x) => x.notices)).toEqual([[], [], [], ['c'], []])
+    expect(r.map((x) => x.badge)).toEqual([0, 0, 0, 1, 1])
+  })
+
+  // User report 2026-12-11: a notification every time a coordinator was simply done.
+  it('a coordinator whose turn ends on a statement notifies nothing and is not in the badge, but is in the jump', () => {
     const r = run([
       { lanes: [coord('c', 'running')], now: 0 },
       { lanes: [coord('c', 'waiting')], now: 1000 },
-      { lanes: [coord('c', 'waiting')], now: 1000 + COORDINATOR_SETTLE_MS - 1 },
       { lanes: [coord('c', 'waiting')], now: 1000 + COORDINATOR_SETTLE_MS },
       { lanes: [coord('c', 'waiting')], now: 1000 + COORDINATOR_SETTLE_MS * 3 },
     ])
-    expect(r.map((x) => x.notices)).toEqual([[], [], [], ['c'], []])
+    expect(r.flatMap((x) => x.notices)).toEqual([])
+    expect(r.map((x) => x.badge)).toEqual([0, 0, 0, 0])
+    expect(needsYouQueue([coord('c', 'waiting')]).map((l) => l.terminalId)).toEqual(['c'])
   })
 
-  it('a coordinator turn that continues inside the settle window does not notify', () => {
+  it('a turn on a question that continues inside the settle window does not notify (a queued prompt)', () => {
+    const asks = { decision: 'Merge it into main?' }
+    const r = run([
+      { lanes: [coord('c', 'running')], now: 0 },
+      { lanes: [coord('c', 'waiting', asks)], now: 1000 },
+      { lanes: [coord('c', 'running')], now: 2000 },
+      { lanes: [coord('c', 'running')], now: 1000 + COORDINATOR_SETTLE_MS + 1 },
+    ])
+    expect(r.flatMap((x) => x.notices)).toEqual([])
+  })
+
+  it('the question arriving a pass after the phase still notifies, timed from the turn end', () => {
+    const asks = { decision: 'Merge it into main?' }
     const r = run([
       { lanes: [coord('c', 'running')], now: 0 },
       { lanes: [coord('c', 'waiting')], now: 1000 },
-      { lanes: [coord('c', 'running')], now: 2000 },
-      { lanes: [coord('c', 'running')], now: 1000 + COORDINATOR_SETTLE_MS + 1 },
+      { lanes: [coord('c', 'waiting', asks)], now: 2000 },
+      { lanes: [coord('c', 'waiting', asks)], now: 1000 + COORDINATOR_SETTLE_MS },
+    ])
+    expect(r.map((x) => x.notices)).toEqual([[], [], [], ['c']])
+  })
+
+  it('a coordinator already waiting on a question when first seen is not news', () => {
+    const asks = { decision: 'Merge it into main?' }
+    const r = run([
+      { lanes: [coord('c', 'waiting', asks)], now: 0 },
+      { lanes: [coord('c', 'waiting', asks)], now: 60_000 },
     ])
     expect(r.flatMap((x) => x.notices)).toEqual([])
   })
@@ -164,9 +204,21 @@ describe('noticeFor', () => {
     expect(n).toEqual({ terminalId: 't3', laneKey: 'k-t3', title: 'thing · Code', body: 'Which branch?' })
   })
 
-  it('has fixed bodies when there is no question text, and for a coordinator', () => {
+  it('has fixed bodies when there is no question text', () => {
     expect(noticeFor(lane('t3', 'asking'), 'asking').body).toBe('Has a question for you')
-    expect(noticeFor(coord('t0', 'waiting'), 'coordinator').body).toBe('Finished its turn and is waiting on you')
+    expect(noticeFor(coord('t0', 'waiting'), 'decision').body).toBe('Is waiting on your decision')
+  })
+
+  it('a coordinator\'s question: its first line, clipped like a question', () => {
+    expect(noticeFor(coord('t0', 'waiting', { decision: 'Merge it into main?' }), 'decision').body).toBe('Merge it into main?')
+    expect([...noticeFor(coord('t0', 'waiting', { decision: `${'x'.repeat(400)}?` }), 'decision').body]).toHaveLength(160)
+  })
+
+  it('only a plain coordinator turn end is a kind that does not notify; decision comes before it in the jump', () => {
+    expect(NEEDS_YOU_ORDER.filter((k) => !NOTIFYING_KINDS.has(k))).toEqual(['coordinator'])
+    expect(NEEDS_YOU_ORDER.indexOf('decision')).toBe(NEEDS_YOU_ORDER.indexOf('coordinator') - 1)
+    const q = needsYouQueue([coord('c1', 'waiting'), coord('c2', 'waiting', { decision: 'Ship?' }), lane('a', 'asking')])
+    expect(q.map((l) => l.terminalId)).toEqual(['a', 'c2', 'c1'])
   })
 
   it('clips a long question', () => {
@@ -226,5 +278,124 @@ describe('the jump (⌘J)', () => {
 
   it('is null when nothing needs you', () => {
     expect(nextNeedsYou(needsYouQueue([lane('w', 'running'), coord('c', 'running')]), 'w')).toBeNull()
+  })
+})
+
+describe('endsWithQuestion: the last paragraph of the answer asks the person something', () => {
+  it('a question mark at the end, after trailing space, quotes, brackets, emphasis and backticks', () => {
+    expect(endsWithQuestion('Done. Should I merge it into main?')).toBe(true)
+    expect(endsWithQuestion('Should I merge it?  \n\n')).toBe(true)
+    expect(endsWithQuestion('**Should I merge it?**')).toBe(true)
+    expect(endsWithQuestion('_Merge now?_')).toBe(true)
+    expect(endsWithQuestion('Run `npm test` again?')).toBe(true)
+    expect(endsWithQuestion('He asked "merge it?"')).toBe(true)
+    expect(endsWithQuestion('(merge it into main?)')).toBe(true)
+  })
+
+  it('only the last paragraph counts', () => {
+    expect(endsWithQuestion('Should I merge it?\n\nI went ahead and merged it.')).toBe(false)
+    expect(endsWithQuestion('Merged.\n\nWant me to release it too?')).toBe(true)
+    expect(endingQuestion('Merged.\n\nWant me to release it?\nOr leave it for now?')).toBe('Want me to release it?\nOr leave it for now?')
+  })
+
+  it('a statement, or a question mark inside the text, is not a question', () => {
+    expect(endsWithQuestion('Dispatched to Code. Waiting for its report.')).toBe(false)
+    expect(endsWithQuestion('The flag `--resume?` is not valid.')).toBe(false)
+    expect(endsWithQuestion('')).toBe(false)
+  })
+
+  it('a message that ends in a fenced code block is not a question, even with ? inside the code', () => {
+    expect(endsWithQuestion('Here is the check:\n\n```ts\nconst ok = a?.b ?? c?\n```')).toBe(false)
+    expect(endsWithQuestion('Is this right?\n```\nx?\n```')).toBe(false)
+    // An unclosed fence still ends the message in code.
+    expect(endsWithQuestion('Run this:\n```\nwhat?')).toBe(false)
+    // A question after the block counts.
+    expect(endsWithQuestion('```\nx\n```\nShall I commit it?')).toBe(true)
+  })
+
+  it('the Spanish form: a paragraph with ¿ that closes with ?', () => {
+    expect(endsWithQuestion('Listo. ¿Hago el merge a main?')).toBe(true)
+    expect(endsWithQuestion('¿Hago el merge a main? Dime y sigo.')).toBe(true)
+    expect(endsWithQuestion('Hice el merge. Listo.')).toBe(false)
+  })
+})
+
+describe('turnEndQuestion: only the answer prose that ended the latest turn', () => {
+  const at = (ms: number) => new Date(ms).toISOString()
+  const text = (t: string, ms: number): NarrationEntry => ({ kind: 'text', text: t, timestamp: at(ms) })
+  const thinking = (t: string, ms: number): NarrationEntry => ({ kind: 'thinking', text: t, timestamp: at(ms) })
+  const tool = (ms: number): NarrationEntry => ({ kind: 'tool', text: 'Bash', timestamp: at(ms) })
+  const user = (ms: number): NarrationEntry => ({ kind: 'user', text: 'go on', timestamp: at(ms) })
+
+  it('the newest prose, with thinking after it skipped', () => {
+    expect(turnEndQuestion([user(0), text('Merge it?\nOr wait for QA?', 10)])).toBe('Merge it?')
+    expect(turnEndQuestion([user(0), text('Merge it?', 10), thinking('should I wait?', 11)])).toBe('Merge it?')
+  })
+
+  it('the line is plain text: markers and bold dropped', () => {
+    expect(turnEndQuestion([text('Done.\n\n**Should I merge it?**', 10)])).toBe('Should I merge it?')
+    expect(turnEndQuestion([text('- Release it now?', 10)])).toBe('Release it now?')
+  })
+
+  it('thinking does not count: a question only thought is not asked', () => {
+    expect(turnEndQuestion([user(0), thinking('Should I ask them?', 10)])).toBeUndefined()
+    expect(turnEndQuestion([user(0), text('Merged.', 10), thinking('Should I release?', 11)])).toBeUndefined()
+  })
+
+  it('a tool call after the question means the turn went on; a prompt after it began a new turn', () => {
+    expect(turnEndQuestion([user(0), text('Merge it?', 10), tool(11)])).toBeUndefined()
+    expect(turnEndQuestion([text('Merge it?', 10), user(20)])).toBeUndefined()
+    expect(turnEndQuestion([])).toBeUndefined()
+    expect(turnEndQuestion(undefined)).toBeUndefined()
+  })
+
+  it('a question older than the turn that just ended does not count', () => {
+    // The last turn (begun by a task notification, which the narration leaves out) wrote no prose:
+    // the question from the turn before is still the newest entry.
+    expect(turnEndQuestion([user(0), text('Merge it?', 10)], 50)).toBeUndefined()
+    expect(turnEndQuestion([user(0), text('Merge it?', 60)], 50)).toBe('Merge it?')
+  })
+})
+
+describe('end to end: sessions → needsYouLanes → notifyStep, with the turn floor from the book', () => {
+  const projects = [{ id: 'p1', name: 'thing', roster: [{ id: 'operator', name: 'Operator' }] }] as never
+  const tabs = [{ id: 'c', key: 'k-c', projectId: 'p1', roleId: 'operator' }]
+  const session = (phase: string, messages: NarrationEntry[]): AgentSession =>
+    ({ id: 's', terminalId: 'c', phase, status: 'active', messages, projectName: 'thing' }) as unknown as AgentSession
+  const text = (t: string, ms: number): NarrationEntry => ({ kind: 'text', text: t, timestamp: new Date(ms).toISOString() })
+
+  function drive(steps: Array<{ phase: string; messages: NarrationEntry[]; now: number }>) {
+    let book = emptyNotifyBook()
+    const out: string[][] = []
+    for (const st of steps) {
+      const lanes = needsYouLanes(tabs, [session(st.phase, st.messages)], projects, () => 'Operator', () => false, (id) => book.turnFloor?.[id])
+      const r = notifyStep(book, lanes, st.now, false, true)
+      book = r.book
+      out.push(r.notices.map((n) => n.body))
+    }
+    return out
+  }
+
+  it('a question written in the turn that ended notifies with its first line', () => {
+    const q = [text('Merged.\n\nRelease it now?', 5_000)]
+    const r = drive([
+      { phase: 'waiting', messages: [], now: 0 },
+      { phase: 'running', messages: [], now: 1_000 },
+      { phase: 'waiting', messages: q, now: 6_000 },
+      { phase: 'waiting', messages: q, now: 6_000 + COORDINATOR_SETTLE_MS },
+    ])
+    expect(r).toEqual([[], [], [], ['Release it now?']])
+  })
+
+  it('a stale question from an earlier turn, still the newest entry, does not notify', () => {
+    const q = [text('Release it now?', 500)]
+    const r = drive([
+      { phase: 'waiting', messages: q, now: 1_000 },
+      // A turn the narration has no prose for (a task notification), then back to waiting.
+      { phase: 'running', messages: q, now: 2_000 },
+      { phase: 'waiting', messages: q, now: 3_000 },
+      { phase: 'waiting', messages: q, now: 3_000 + COORDINATOR_SETTLE_MS },
+    ])
+    expect(r.flat()).toEqual([])
   })
 })
