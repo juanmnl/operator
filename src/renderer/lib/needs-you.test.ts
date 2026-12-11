@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   needsYouKind, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, noticeFor, emptyNotifyBook, notificationsEnabledFrom,
   markShown, badgeOf, endsWithQuestion, endingQuestion, turnEndQuestion, NEEDS_YOU_ORDER, NOTIFYING_KINDS,
+  CLOSING_PARAGRAPH_MAX, QUESTION_WINDOW,
   COORDINATOR_SETTLE_MS, type NeedsYouLane, type NotifyBook,
 } from './needs-you'
 import type { AgentSession, NarrationEntry } from '../../shared/types'
@@ -292,10 +293,35 @@ describe('endsWithQuestion: the last paragraph of the answer asks the person som
     expect(endsWithQuestion('(merge it into main?)')).toBe(true)
   })
 
-  it('only the last paragraph counts', () => {
-    expect(endsWithQuestion('Should I merge it?\n\nI went ahead and merged it.')).toBe(false)
+  it('the last paragraph that asks', () => {
     expect(endsWithQuestion('Merged.\n\nWant me to release it too?')).toBe(true)
     expect(endingQuestion('Merged.\n\nWant me to release it?\nOr leave it for now?')).toBe('Want me to release it?\nOr leave it for now?')
+  })
+
+  // Review #3718 M2: 56 of 2,785 real turn endings asked one or two paragraphs before a closing line.
+  it('a question followed by up to two short closing paragraphs that ask nothing', () => {
+    const decisions = '**Decisions for you:**\n1. **Where do owners see it?** Contabilidad only, or also home?\n2. Rename the badge?'
+    expect(endingQuestion(`${decisions}\n\nAnswer those and I'll start v1 once PRs #639 and #640 have merged.`)).toBe(decisions)
+    expect(endsWithQuestion('Two things to decide: cover A or B?\n\nIf the screenshots look right, say "merge".')).toBe(true)
+    expect(endsWithQuestion('Should Code start it next?\n\nDesign is still on the mockups.\n\nFiles are in `dev/results/`.')).toBe(true)
+  })
+
+  it('not further back than the last three paragraphs', () => {
+    expect(QUESTION_WINDOW).toBe(3)
+    expect(endsWithQuestion('Should Code start it next?\n\nOne.\n\nTwo.\n\nThree.')).toBe(false)
+  })
+
+  it(`not past a closing paragraph longer than ${CLOSING_PARAGRAPH_MAX} characters`, () => {
+    expect(CLOSING_PARAGRAPH_MAX).toBe(300)
+    const at = (n: number) => `Should I merge it?\n\n${'x'.repeat(n - 1)}.`
+    expect(endsWithQuestion(at(CLOSING_PARAGRAPH_MAX))).toBe(true)
+    expect(endsWithQuestion(at(CLOSING_PARAGRAPH_MAX + 1))).toBe(false)
+  })
+
+  it('a code block or a table after the question cancels it', () => {
+    expect(endsWithQuestion('Should I run it?\n\n```\nnpm test\n```\n\nDone.')).toBe(false)
+    expect(endsWithQuestion('Which one?\n\n| a | b |\n|---|---|\n| 1 | 2 |')).toBe(false)
+    expect(endsWithQuestion('Which one?\n\n| a | b |\n\nPick one.')).toBe(false)
   })
 
   it('a statement, or a question mark inside the text, is not a question', () => {

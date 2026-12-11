@@ -42,16 +42,32 @@ export const COORDINATOR_SETTLE_MS = 4_000
  *  brackets, markdown emphasis, inline code. */
 const TRAILING = /[\s"'”’»)\]}*_~`]+$/u
 
-/** The paragraphs of a message, with each fenced code block as one paragraph of its own, marked
- *  `code`, so a question mark inside code never reads as the message asking something. */
-function paragraphs(text: string): Array<{ text: string; code: boolean }> {
-  const out: Array<{ text: string; code: boolean }> = []
+/** How far back the question may sit: the last three paragraphs. */
+export const QUESTION_WINDOW = 3
+
+/** The longest paragraph, in characters, that may follow the question and still leave it the one
+ *  the turn ends on. Measured over 7 days of this Mac's transcripts (2,785 turn endings with prose,
+ *  dev/results/notify-on-decision-fixes-2026-12-11.md): 56 turns asked in one of the two paragraphs
+ *  before a last one that asked nothing, and the longest paragraph after the question was at most
+ *  160 characters in 33 of them, 200 in 45, 240 in 48, 300 in 51 and 400 in 54. Every one read up to
+ *  312 was a real request followed by a status line, a file list or "say merge"; past 300 they are
+ *  report sections ("Not verified", a test procedure). */
+export const CLOSING_PARAGRAPH_MAX = 300
+
+/** The paragraphs of a message. A fenced code block is one paragraph of its own, and a paragraph
+ *  holding a table row is one too; both are marked `block`, so a question mark inside code never
+ *  reads as the message asking something, and a block after a question means the turn went on. */
+function paragraphs(text: string): Array<{ text: string; block: boolean }> {
+  const out: Array<{ text: string; block: boolean }> = []
   let cur: string[] = []
   let fence: string[] | null = null
-  const flush = () => { if (cur.join('').trim()) out.push({ text: cur.join('\n'), code: false }); cur = [] }
+  const flush = () => {
+    if (cur.join('').trim()) out.push({ text: cur.join('\n'), block: cur.some((l) => /^\s*\|/.test(l)) })
+    cur = []
+  }
   for (const line of text.split(/\r?\n/)) {
     if (/^\s*(```|~~~)/.test(line)) {
-      if (fence) { fence.push(line); out.push({ text: fence.join('\n'), code: true }); fence = null }
+      if (fence) { fence.push(line); out.push({ text: fence.join('\n'), block: true }); fence = null }
       else { flush(); fence = [line] }
       continue
     }
@@ -60,21 +76,29 @@ function paragraphs(text: string): Array<{ text: string; code: boolean }> {
     else cur.push(line)
   }
   // An unclosed fence still ends the message in code.
-  if (fence) out.push({ text: fence.join('\n'), code: true })
+  if (fence) out.push({ text: fence.join('\n'), block: true })
   else flush()
   return out
 }
 
-/** The question a message ends on, or undefined: its last non-empty paragraph, when that paragraph
- *  ends with "?" once closing quotes, brackets, emphasis and backticks are trimmed, or holds a
- *  Spanish "¿…?" pair. A paragraph that is a fenced code block is never a question. */
+const asks = (p: string) => p.replace(TRAILING, '').endsWith('?') || /¿[^]*\?/u.test(p)
+
+/** The question a message ends on, or undefined: the paragraph that asks, among the last
+ *  `QUESTION_WINDOW`, when every paragraph after it is short (`CLOSING_PARAGRAPH_MAX`) and asks
+ *  nothing, as in "Decisions for you: …?" then "Answer those and I'll start" (review #3718 M2). A
+ *  paragraph asks when it ends with "?" once closing quotes, brackets, emphasis and backticks are
+ *  trimmed, or holds a Spanish "¿…?" pair. A code block or a table is never the question, and one
+ *  after the question means the turn went on. */
 export function endingQuestion(text: string): string | undefined {
   const all = paragraphs(text)
-  const last = all[all.length - 1]
-  if (!last || last.code) return undefined
-  const p = last.text.trim()
-  const asks = p.replace(TRAILING, '').endsWith('?') || /¿[^]*\?/u.test(p)
-  return asks ? p : undefined
+  for (let k = 1; k <= QUESTION_WINDOW && k <= all.length; k++) {
+    const para = all[all.length - k]
+    if (para.block) return undefined
+    const p = para.text.trim()
+    if (asks(p)) return p
+    if ([...p].length > CLOSING_PARAGRAPH_MAX) return undefined
+  }
+  return undefined
 }
 
 /** Does this message end by asking the person something? See `endingQuestion`. */
