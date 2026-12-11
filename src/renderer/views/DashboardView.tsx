@@ -110,7 +110,7 @@ import {
 import { applyGridPreset, coerceGridSpec, DEFAULT_GRID_SPEC, type GridSpec } from '../../shared/layout-grid'
 import {
   canRestartByHand, canRestartLane, pickAutoRestart, servingRecently, backgroundWork, restartStops, restartConfirmLabel, restartLaunchOptions, replaceTab, rekeyTasks,
-  autoRestartEnabled, AUTO_RESTART_TICK_MS, type RestartCandidate,
+  autoRestartEnabled, AUTO_RESTART_TICK_MS, PendingManualRestarts, type RestartCandidate,
 } from '../lib/cli-update'
 import { diffMcp, mcpAutoRestart, laneUpdate, laneUpdateLabel, laneUpdateHead, laneUpdateMenuLabel, laneUpdateDetail } from '../lib/mcp-update'
 
@@ -4412,6 +4412,8 @@ export function DashboardView() {
   // RESTART A LANE ONTO THE INSTALLED CLAUDE CODE: end its process and resume the same session in
   // place (`spawnInPlace`).
   const restartingRef = useRef(new Set<string>())
+  /** Manual clicks that land during an automatic restart's port read (`PendingManualRestarts`). */
+  const pendingManualRef = useRef(new PendingManualRestarts())
 
   /** AT THE MOMENT OF ACTING, for an automatic restart: does the automatic rule still pick this
    *  lane (between turns, no background work, still out of date or with an MCP change it may take),
@@ -4419,8 +4421,11 @@ export function DashboardView() {
    *  (lib/idle-suspend `servesDevServer`): it catches a server the transcript does not count. A
    *  lane found serving, or whose ports cannot be read, is passed over for `DEV_SERVER_RECHECK_MS`.
    *  The rule is read again after the port read, since a turn can start meanwhile. Marked in flight
-   *  during the read, so the tick does not pick another lane at the same time. */
-  const autoRestartStillWanted = async (terminalId: string): Promise<boolean> => {
+   *  during the read, so the tick does not pick another lane at the same time.
+   *
+   *  A manual Restart clicked during the read is kept (`pendingManualRef`) and wins: the answer is
+   *  then `{ manual }`, whatever the read found, and the caller runs it as the person's restart. */
+  const autoRestartStillWanted = async (terminalId: string): Promise<boolean | { manual: { held: boolean } }> => {
     const picks = () => {
       const tab = terminalsRef.current.find((t) => t.id === terminalId)
       return !!tab && !restartingRef.current.has(terminalId)
@@ -4428,15 +4433,15 @@ export function DashboardView() {
     }
     if (!picks()) return false
     restartingRef.current.add(terminalId)
+    pendingManualRef.current.begin(terminalId)
     let serving: boolean | undefined
     try { serving = servesDevServer(await window.operator.sessionPorts?.(terminalId) ?? []) } catch { serving = undefined }
     restartingRef.current.delete(terminalId)
-    if (serving !== false) {
-      autoServingRef.current.set(terminalId, Date.now())
-      return false
-    }
-    autoServingRef.current.delete(terminalId)
-    return picks()
+    const manual = pendingManualRef.current.settle(terminalId)
+    if (serving !== false) autoServingRef.current.set(terminalId, Date.now())
+    else autoServingRef.current.delete(terminalId)
+    if (manual) return { manual }
+    return serving === false && picks()
   }
   //
   // `held` (review M3): the person restarts a lane that holds Operator's writes, from the lane menu,
@@ -4450,13 +4455,24 @@ export function DashboardView() {
   //
   // `auto`: the auto-restart tick picked it. The tick's reading may be up to a tick old, so the whole
   // automatic rule is checked again here (`autoRestartStillWanted`), with the lane's ports.
+  //
+  // A manual click while that port read is in flight is not dropped (review #3708 L1): it is kept,
+  // and when the read settles this call goes on as the person's restart, with the same checks as
+  // any click, and the automatic one stands down. No await between those checks and the restart.
   const handleRestartLane = useCallback(async (terminalId: string, opts?: { held?: boolean; auto?: boolean }) => {
-    if (opts?.auto && !(await autoRestartStillWanted(terminalId))) return
+    let askedHeld = !!opts?.held
+    if (opts?.auto) {
+      const wanted = await autoRestartStillWanted(terminalId)
+      if (!wanted) return
+      if (wanted !== true) askedHeld = wanted.manual.held
+    } else if (pendingManualRef.current.defer(terminalId, askedHeld)) {
+      return
+    }
     const tab = terminalsRef.current.find((t) => t.id === terminalId)
     if (!tab || tab.ended || restartingRef.current.has(terminalId)) return
     const session = sessionsRef.current.find((s) => s.terminalId === terminalId)
     // Re-checked at the moment of acting: a turn can start between drawing the button and the click.
-    const held = !!opts?.held && heldRestartOffered(session, submitQueue.mainHold(terminalId), Date.now())
+    const held = askedHeld && heldRestartOffered(session, submitQueue.mainHold(terminalId), Date.now())
     if (!held && !canRestartLane(session, owesSubmission(submitQueue, terminalId))) return
     const savedRow = savedSessionsRef.current.find((s) => s.key === tab.key)
     const claudeSessionId = claudeIdOf(terminalId) ?? savedRow?.claudeSessionId
