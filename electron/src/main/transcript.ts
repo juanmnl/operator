@@ -953,6 +953,8 @@ export class Track {
       text: cap(text, PROMPT_TEXT_CAP),
       timestamp: typeof v.timestamp === 'string' ? v.timestamp : nowIso(),
       images: [],
+      // Not a turn: kept for reading, marked so the renderer does not take it for a new prompt.
+      ...(reprime ? { aside: 'compaction' as const } : echo ? { aside: 'echo' as const } : {}),
     })
   }
 

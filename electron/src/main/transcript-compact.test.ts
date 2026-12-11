@@ -298,3 +298,31 @@ describe('local slash commands (2.1.276 record shape)', () => {
     expect(phase()).toBe('running')
   })
 })
+
+// Review #3718 M1: the idle re-prime was narrated as a plain `user` entry, newer than the lane's last
+// answer, so the renderer read it as a new turn and a coordinator's unanswered question lost its
+// badge about 55 minutes after it was asked. Records that start no turn are now marked `aside`.
+describe('narration entries that start no turn are marked', () => {
+  const narration = async (lines: string) => (await tailer(lines)).t.sessions()[0].messages ?? []
+
+  it('the idle re-prime (2.1.299 records) is an `aside: compaction` user entry after the answer', async () => {
+    const m = await narration(fixture('compact-idle'))
+    const last = m[m.length - 1]
+    expect(last.kind).toBe('user')
+    expect(last.aside).toBe('compaction')
+    expect(last.text.startsWith('This session is being continued')).toBe(true)
+    // The answer before it is untouched, and nothing after it is a turn.
+    expect(m[m.length - 2]).toMatchObject({ kind: 'text', text: '[text]' })
+    expect(m[m.length - 2].aside).toBeUndefined()
+  })
+
+  it('an unsent `!` command and its output are `aside: echo`; a real prompt is not marked', async () => {
+    const turnEnd = L({ type: 'system', subtype: 'turn_duration', isSidechain: false, isMeta: false, timestamp: '2026-10-02T14:11:00.000Z' })
+    const caveat = L({ type: 'user', isSidechain: false, isMeta: true, timestamp: '2026-10-02T14:11:25.248Z', message: { role: 'user', content: '<local-command-caveat>Caveat: local command.</local-command-caveat>' } })
+    const input = L({ type: 'user', isSidechain: false, timestamp: '2026-10-02T14:11:25.249Z', message: { role: 'user', content: '<bash-input>git status</bash-input>' } })
+    const output = L({ type: 'user', isSidechain: false, timestamp: '2026-10-02T14:11:25.400Z', message: { role: 'user', content: '<bash-stdout>On branch main</bash-stdout><bash-stderr></bash-stderr>' } })
+    const prompt = L({ type: 'user', isSidechain: false, timestamp: '2026-10-02T14:12:00.000Z', message: { role: 'user', content: 'merge it' } })
+    const m = await narration(turnEnd + caveat + input + output + prompt)
+    expect(m.map((e) => [e.kind, e.aside])).toEqual([['user', 'echo'], ['user', 'echo'], ['user', undefined]])
+  })
+})

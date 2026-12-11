@@ -349,6 +349,17 @@ describe('turnEndQuestion: only the answer prose that ended the latest turn', ()
     expect(turnEndQuestion(undefined)).toBeUndefined()
   })
 
+  // Review #3718 M1, entries in the shape the tailer gives the 2.1.299 idle compaction
+  // (transcript-compact.test.ts): the summary is a `user` entry marked `aside: 'compaction'`.
+  it('an idle compaction summary or a local command echo after the question does not end it', () => {
+    const reprime: NarrationEntry = { kind: 'user', text: 'This session is being continued from a previous conversation…', timestamp: at(3_300_000), aside: 'compaction' }
+    const echo: NarrationEntry = { kind: 'user', text: '<bash-input>ls</bash-input>', timestamp: at(3_400_000), aside: 'echo' }
+    expect(turnEndQuestion([user(0), text('Merge it?', 10), reprime], 5)).toBe('Merge it?')
+    expect(turnEndQuestion([user(0), text('Merge it?', 10), reprime, echo], 5)).toBe('Merge it?')
+    // A real prompt after it still ends it.
+    expect(turnEndQuestion([user(0), text('Merge it?', 10), reprime, user(3_500_000)], 5)).toBeUndefined()
+  })
+
   it('a question older than the turn that just ended does not count', () => {
     // The last turn (begun by a task notification, which the narration leaves out) wrote no prose:
     // the question from the turn before is still the newest entry.
@@ -385,6 +396,26 @@ describe('end to end: sessions → needsYouLanes → notifyStep, with the turn f
       { phase: 'waiting', messages: q, now: 6_000 + COORDINATOR_SETTLE_MS },
     ])
     expect(r).toEqual([[], [], [], ['Release it now?']])
+  })
+
+  it('an unanswered question keeps its badge and its place across an idle compaction, and is not announced again', () => {
+    const q = [text('Merged.\n\nRelease it now?', 5_000)]
+    const reprime: NarrationEntry = { kind: 'user', text: 'This session is being continued from a previous conversation…', timestamp: new Date(3_305_000).toISOString(), aside: 'compaction' }
+    let book = emptyNotifyBook()
+    const step = (phase: string, messages: NarrationEntry[], now: number) => {
+      const lanes = needsYouLanes(tabs, [session(phase, messages)], projects, () => 'Operator', () => false, (id) => book.turnFloor?.[id])
+      const r = notifyStep(book, lanes, now, false, true)
+      book = r.book
+      for (const n of r.notices) book = markShown(book, n.terminalId, book.stalls[n.terminalId]?.since)
+      return { notices: r.notices.length, badge: badgeOf(book, false, true), kind: book.stalls.c?.kind, queue: needsYouQueue(lanes).length }
+    }
+    step('waiting', [], 0)
+    step('running', [], 1_000)
+    step('waiting', q, 6_000)
+    expect(step('waiting', q, 6_000 + COORDINATOR_SETTLE_MS)).toEqual({ notices: 1, badge: 1, kind: 'decision', queue: 1 })
+    // About 55 minutes later Claude Code compacts the idle lane; the phase stays `waiting`.
+    expect(step('waiting', [...q, reprime], 3_310_000)).toEqual({ notices: 0, badge: 1, kind: 'decision', queue: 1 })
+    expect(step('waiting', [...q, reprime], 3_320_000)).toEqual({ notices: 0, badge: 1, kind: 'decision', queue: 1 })
   })
 
   it('a stale question from an earlier turn, still the newest entry, does not notify', () => {

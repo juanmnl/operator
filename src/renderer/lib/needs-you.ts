@@ -90,7 +90,9 @@ export const endsWithQuestion = (text: string): boolean => endingQuestion(text) 
 export function turnEndQuestion(messages: readonly NarrationEntry[] | undefined, turnFloor?: number): string | undefined {
   for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
     const m = messages![i]
-    if (m.kind === 'thinking') continue
+    // Thinking is not asked; a compaction summary or a local command's echo starts no turn, so a
+    // question before it is still the one the person has not answered (review #3718 M1).
+    if (m.kind === 'thinking' || m.aside) continue
     if (m.kind !== 'text') return undefined
     if (turnFloor !== undefined) {
       const at = Date.parse(m.timestamp)

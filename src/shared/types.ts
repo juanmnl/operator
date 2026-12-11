@@ -920,6 +920,11 @@ export interface NarrationEntry {
   images?: string[]
   /** Set only on `kind: 'tool'`. Absent on every entry written before this existed. */
   tool?: ToolBlock
+  /** A `user` entry that is not a prompt to the model and starts no turn: `compaction`, the summary
+   *  Claude Code writes back after compacting (`isCompactSummary`, about 55 minutes into an idle
+   *  wait), or `echo`, a local command's record no answer follows (an unsent `!` command). Readers
+   *  of "what ended the last turn" skip it (lib/needs-you `turnEndQuestion`). */
+  aside?: 'compaction' | 'echo'
 }
 
 export interface TodoItem {
