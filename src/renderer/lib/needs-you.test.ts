@@ -283,13 +283,14 @@ describe('the jump (⌘J)', () => {
 })
 
 describe('endsWithQuestion: the last paragraph of the answer asks the person something', () => {
-  it('a question mark at the end, after trailing space, quotes, brackets, emphasis and backticks', () => {
+  it('a question mark at the end, after trailing space, brackets and emphasis', () => {
     expect(endsWithQuestion('Done. Should I merge it into main?')).toBe(true)
     expect(endsWithQuestion('Should I merge it?  \n\n')).toBe(true)
     expect(endsWithQuestion('**Should I merge it?**')).toBe(true)
     expect(endsWithQuestion('_Merge now?_')).toBe(true)
     expect(endsWithQuestion('Run `npm test` again?')).toBe(true)
-    expect(endsWithQuestion('He asked "merge it?"')).toBe(true)
+    expect(endsWithQuestion('Should I name it "Ready"?')).toBe(true)
+    expect(endsWithQuestion('¿Le pongo «Listo»?')).toBe(true)
     expect(endsWithQuestion('(merge it into main?)')).toBe(true)
   })
 
@@ -322,6 +323,14 @@ describe('endsWithQuestion: the last paragraph of the answer asks the person som
     expect(endsWithQuestion('Should I run it?\n\n```\nnpm test\n```\n\nDone.')).toBe(false)
     expect(endsWithQuestion('Which one?\n\n| a | b |\n|---|---|\n| 1 | 2 |')).toBe(false)
     expect(endsWithQuestion('Which one?\n\n| a | b |\n\nPick one.')).toBe(false)
+  })
+
+  // Review #3718 L3.
+  it('a question mark inside a closing quote or code span is quoted, not asked', () => {
+    expect(endsWithQuestion('The old wording was "Ready?"')).toBe(false)
+    expect(endsWithQuestion('The old wording was “Ready?”')).toBe(false)
+    expect(endsWithQuestion('The ad line stays «¿Qué necesitas para abrir?»')).toBe(false)
+    expect(endsWithQuestion('Removed the flag `--force?`')).toBe(false)
   })
 
   it('a statement, or a question mark inside the text, is not a question', () => {

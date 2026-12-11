@@ -38,9 +38,10 @@ export const COORDINATOR_SETTLE_MS = 4_000
 
 // --- did the turn end on a question? -------------------------------------------------------------
 
-/** Characters that may follow a question mark at the end of a paragraph: closing quotes and
- *  brackets, markdown emphasis, inline code. */
-const TRAILING = /[\s"'”’»)\]}*_~`]+$/u
+/** Characters that may follow a question mark at the end of a paragraph: closing brackets and
+ *  markdown emphasis. Not a closing quote or backtick: a "?" inside a quote or a code span (`the old
+ *  wording was "Ready?"`, `` the flag `--force?` ``) is quoted, not asked (review #3718 L3). */
+const TRAILING = /[\s)\]}*_~]+$/u
 
 /** How far back the question may sit: the last three paragraphs. */
 export const QUESTION_WINDOW = 3
@@ -88,8 +89,7 @@ const asks = (p: string) => p.replace(TRAILING, '').endsWith('?')
 /** The question a message ends on, or undefined: the paragraph that asks, among the last
  *  `QUESTION_WINDOW`, when every paragraph after it is short (`CLOSING_PARAGRAPH_MAX`) and asks
  *  nothing, as in "Decisions for you: …?" then "Answer those and I'll start" (review #3718 M2). A
- *  paragraph asks when it ends with "?" once closing quotes, brackets, emphasis and backticks are
- *  trimmed. A code block or a table is never the question, and one
+ *  paragraph asks when it ends with "?" once closing brackets and emphasis are trimmed. A code block or a table is never the question, and one
  *  after the question means the turn went on. */
 export function endingQuestion(text: string): string | undefined {
   const all = paragraphs(text)
