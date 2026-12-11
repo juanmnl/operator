@@ -1,4 +1,4 @@
-import type { AgentSession, Project, Role } from '../../shared/types'
+import type { AgentSession, NarrationEntry, Project, Role } from '../../shared/types'
 import { COORDINATOR_ROLE_IDS } from './dispatch'
 
 // WHICH LANES NEED THE USER, and when to say so outside the window. Pure: the macOS notification,
@@ -15,17 +15,129 @@ import { COORDINATOR_ROLE_IDS } from './dispatch'
 //                (lib/lane-keystrokes `markStranded`). Everything else Operator sends it waits until
 //                the person sends or clears that text, and on a coordinator that includes every
 //                report announcement (review F4).
-//   coordinator  a coordinator lane between turns. Workers finishing a turn are not here: their
-//                result goes to the coordinator, so the user is not what they wait on.
+//   decision     a coordinator lane between turns whose turn ended on a question to the person: the
+//                last paragraph of its answer asks something (`endsWithQuestion`).
+//   coordinator  any other coordinator lane between turns: it dispatched and waits for a report, or
+//                it is done. In the jump and the rail as before, but it raises no notification and
+//                no badge (user report 2026-12-11: a notification for every finished turn).
+//                Workers finishing a turn are in neither: their result goes to the coordinator, so
+//                the user is not what they wait on.
 
-export type NeedsYouKind = 'asking' | 'approval' | 'startup' | 'stranded' | 'coordinator'
+export type NeedsYouKind = 'asking' | 'approval' | 'startup' | 'stranded' | 'decision' | 'coordinator'
 
 /** The jump's order. */
-export const NEEDS_YOU_ORDER: readonly NeedsYouKind[] = ['asking', 'approval', 'startup', 'stranded', 'coordinator']
+export const NEEDS_YOU_ORDER: readonly NeedsYouKind[] = ['asking', 'approval', 'startup', 'stranded', 'decision', 'coordinator']
 
-/** How long a coordinator must stay between turns before it is announced. A turn that ends and
- *  starts again at once (a queued prompt, an announce line from Operator) is not a stall. */
+/** The kinds that announce themselves: a notification, and a place in the Dock badge. A plain
+ *  coordinator turn end is only in the jump and the rail. */
+export const NOTIFYING_KINDS: ReadonlySet<NeedsYouKind> = new Set(['asking', 'approval', 'startup', 'stranded', 'decision'])
+
+/** How long a coordinator must stay between turns before its question is announced. A turn that
+ *  ends and starts again at once (a queued prompt, an announce line from Operator) is not a stall. */
 export const COORDINATOR_SETTLE_MS = 4_000
+
+// --- did the turn end on a question? -------------------------------------------------------------
+
+/** Characters that may follow a question mark at the end of a paragraph: closing brackets and
+ *  markdown emphasis. Not a closing quote or backtick: a "?" inside a quote or a code span (`the old
+ *  wording was "Ready?"`, `` the flag `--force?` ``) is quoted, not asked (review #3718 L3). */
+const TRAILING = /[\s)\]}*_~]+$/u
+
+/** How far back the question may sit: the last three paragraphs. */
+export const QUESTION_WINDOW = 3
+
+/** The longest paragraph, in characters, that may follow the question and still leave it the one
+ *  the turn ends on. Measured over 7 days of this Mac's transcripts (2,785 turn endings with prose,
+ *  dev/results/notify-on-decision-fixes-2026-12-11.md): 56 turns asked in one of the two paragraphs
+ *  before a last one that asked nothing, and the longest paragraph after the question was at most
+ *  160 characters in 33 of them, 200 in 45, 240 in 48, 300 in 51 and 400 in 54. Every one read up to
+ *  312 was a real request followed by a status line, a file list or "say merge"; past 300 they are
+ *  report sections ("Not verified", a test procedure). */
+export const CLOSING_PARAGRAPH_MAX = 300
+
+/** The paragraphs of a message. A fenced code block is one paragraph of its own, and a paragraph
+ *  holding a table row is one too; both are marked `block`, so a question mark inside code never
+ *  reads as the message asking something, and a block after a question means the turn went on. */
+function paragraphs(text: string): Array<{ text: string; block: boolean }> {
+  const out: Array<{ text: string; block: boolean }> = []
+  let cur: string[] = []
+  let fence: string[] | null = null
+  const flush = () => {
+    if (cur.join('').trim()) out.push({ text: cur.join('\n'), block: cur.some((l) => /^\s*\|/.test(l)) })
+    cur = []
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      if (fence) { fence.push(line); out.push({ text: fence.join('\n'), block: true }); fence = null }
+      else { flush(); fence = [line] }
+      continue
+    }
+    if (fence) { fence.push(line); continue }
+    if (!line.trim()) flush()
+    else cur.push(line)
+  }
+  // An unclosed fence still ends the message in code.
+  if (fence) out.push({ text: fence.join('\n'), block: true })
+  else flush()
+  return out
+}
+
+// A Spanish question ends with "?" like any other. A "¿…?" in the middle of a paragraph was, in 7 days
+// of transcripts, a quoted label or a draft line, not a question to the person (review #3718 L1).
+const asks = (p: string) => p.replace(TRAILING, '').endsWith('?')
+
+/** The question a message ends on, or undefined: the paragraph that asks, among the last
+ *  `QUESTION_WINDOW`, when every paragraph after it is short (`CLOSING_PARAGRAPH_MAX`) and asks
+ *  nothing, as in "Decisions for you: …?" then "Answer those and I'll start" (review #3718 M2). A
+ *  paragraph asks when it ends with "?" once closing brackets and emphasis are trimmed. A code block or a table is never the question, and one
+ *  after the question means the turn went on. */
+export function endingQuestion(text: string): string | undefined {
+  const all = paragraphs(text)
+  for (let k = 1; k <= QUESTION_WINDOW && k <= all.length; k++) {
+    const para = all[all.length - k]
+    if (para.block) return undefined
+    const p = para.text.trim()
+    if (asks(p)) return p
+    if ([...p].length > CLOSING_PARAGRAPH_MAX) return undefined
+  }
+  return undefined
+}
+
+/** The line of a question paragraph a notification shows: the last one that asks, since the first
+ *  is often a lead-in ("Still waiting on you:", "**Two calls for you:**"; review #3718 L2). Plain
+ *  text: no heading, quote or list marker, no bold. */
+export function questionLine(paragraph: string): string {
+  const lines = paragraph.split('\n').map((l) => l.trim()).filter(Boolean)
+  const line = [...lines].reverse().find(asks) ?? lines[0] ?? ''
+  return line.replace(/^(#+|>|[-*+]|\d+[.)])\s+/, '').replace(/\*\*|__/g, '').trim()
+}
+
+/** Does this message end by asking the person something? See `endingQuestion`. */
+export const endsWithQuestion = (text: string): boolean => endingQuestion(text) !== undefined
+
+/** The question the lane's latest turn ended on, from its narration tail (`AgentSession.messages`,
+ *  oldest first). Only the newest assistant prose counts, and only if nothing came after it but
+ *  thinking: a tool call after it means the turn went on past the question, and a prompt after it
+ *  means a new turn began. `turnFloor` (ms) is the latest time the lane was seen between turns before
+ *  its last turn began (`NotifyBook.turnFloor`). Prose older than that is an earlier turn's, still the
+ *  newest entry because the last turn wrote none (one started by a `<task-notification>`, which the
+ *  narration leaves out). The question's line (`questionLine`), or undefined. */
+export function turnEndQuestion(messages: readonly NarrationEntry[] | undefined, turnFloor?: number): string | undefined {
+  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
+    const m = messages![i]
+    // Thinking is not asked; a compaction summary or a local command's echo starts no turn, so a
+    // question before it is still the one the person has not answered (review #3718 M1).
+    if (m.kind === 'thinking' || m.aside) continue
+    if (m.kind !== 'text') return undefined
+    if (turnFloor !== undefined) {
+      const at = Date.parse(m.timestamp)
+      if (!Number.isFinite(at) || at <= turnFloor) return undefined
+    }
+    const q = endingQuestion(m.text)
+    return q === undefined ? undefined : questionLine(q)
+  }
+  return undefined
+}
 
 /** What these functions need to know about one lane. */
 export interface NeedsYouLane {
@@ -47,6 +159,8 @@ export interface NeedsYouLane {
   /** Its composer may hold a message of Operator's that was never sent (lib/lane-keystrokes
    *  `strandedSubmission`). */
   stranded?: boolean
+  /** A coordinator's turn ended on this question to the person (`turnEndQuestion`): the line that asks. */
+  decision?: string
 }
 
 /** The tab fields `needsYouLanes` reads. */
@@ -60,6 +174,7 @@ export function needsYouLanes(
   projects: readonly Pick<Project, 'id' | 'name' | 'roster'>[],
   nameOf: (session: AgentSession, role: Role | undefined) => string,
   strandedOf: (terminalId: string) => boolean = () => false,
+  turnFloorOf: (terminalId: string) => number | undefined = () => undefined,
 ): NeedsYouLane[] {
   const out: NeedsYouLane[] = []
   for (const tab of tabs) {
@@ -80,6 +195,8 @@ export function needsYouLanes(
       approvalTool: s.approvalTool,
       startupScreen: s.startupScreen || undefined,
       stranded: strandedOf(tab.id) || undefined,
+      // Read for coordinators only: a worker's question goes to its coordinator, not the person.
+      decision: isCoordinatorRole(tab.roleId) && s.phase === 'waiting' ? turnEndQuestion(s.messages, turnFloorOf(tab.id)) : undefined,
     })
   }
   return out
@@ -89,13 +206,13 @@ export const isCoordinatorRole = (roleId: string | undefined): boolean =>
   COORDINATOR_ROLE_IDS.includes((roleId ?? '').toLowerCase())
 
 /** Why this lane needs the user right now, or null. An ended lane needs nobody. */
-export function needsYouKind(lane: Pick<NeedsYouLane, 'status' | 'phase' | 'roleId' | 'startupScreen' | 'stranded'>): NeedsYouKind | null {
+export function needsYouKind(lane: Pick<NeedsYouLane, 'status' | 'phase' | 'roleId' | 'startupScreen' | 'stranded' | 'decision'>): NeedsYouKind | null {
   if (lane.status === 'ended') return null
   if (lane.phase === 'asking') return 'asking'
   if (lane.phase === 'approval') return 'approval'
   if (lane.startupScreen) return 'startup'
   if (lane.stranded) return 'stranded'
-  if (lane.phase === 'waiting' && isCoordinatorRole(lane.roleId)) return 'coordinator'
+  if (lane.phase === 'waiting' && isCoordinatorRole(lane.roleId)) return lane.decision ? 'decision' : 'coordinator'
   return null
 }
 
@@ -135,15 +252,24 @@ export interface Stall {
   shown?: boolean
   /** The window had focus after the notification, so the badge no longer counts it. */
   acknowledged: boolean
+  /** A coordinator stall (`decision` or `coordinator`) that began when a turn ended, rather than
+   *  one Operator found already there. Carried when the stall moves between those two kinds, which
+   *  it does when the turn's last message reaches the renderer after its phase. */
+  turnEnd?: boolean
 }
 
 export interface NotifyBook {
   /** Last phase seen per lane, to tell a fresh stall from one that was already there. */
   phase: Record<string, string>
   stalls: Record<string, Stall>
+  /** When each lane was last seen not busy. */
+  idleAt?: Record<string, number>
+  /** Per lane, `idleAt` as it stood when its current or latest turn was first seen busy: prose
+   *  stamped at or before it belongs to an earlier turn (`turnEndQuestion`). */
+  turnFloor?: Record<string, number>
 }
 
-export const emptyNotifyBook = (): NotifyBook => ({ phase: {}, stalls: {} })
+export const emptyNotifyBook = (): NotifyBook => ({ phase: {}, stalls: {}, idleAt: {}, turnFloor: {} })
 
 /** `laneKey` is what main keys the notification and the click's open request by; `terminalId` is
  *  the stall's key in the book. */
@@ -151,18 +277,21 @@ export interface Notice { terminalId: string; laneKey: string; title: string; bo
 
 const BUSY = new Set(['running', 'compacting'])
 
+const turnEndKind = (kind: NeedsYouKind) => kind === 'decision' || kind === 'coordinator'
+
 /** Is this a stall the user has not seen begin? Only a transition counts: a lane already asking or
  *  waiting the first time Operator sees it (a launch, a reload) is not news. A coordinator counts
  *  only when a turn ends; a question answered with Esc, or a prompt denied, that drops it straight
  *  to waiting was the user's own doing. */
 function fresh(kind: NeedsYouKind, prev: string | undefined): boolean {
   if (prev === undefined) return false
-  return kind === 'coordinator' ? BUSY.has(prev) : prev !== kind
+  return turnEndKind(kind) ? BUSY.has(prev) : prev !== kind
 }
 
-/** When a stall is announced: a question or a prompt at once, a coordinator after it has settled. */
+/** When a stall is announced: a question or a prompt at once, a coordinator's question after it has
+ *  settled. A plain coordinator turn end is never announced. */
 export const dueAt = (s: Pick<Stall, 'kind' | 'since'>): number =>
-  s.kind === 'coordinator' ? s.since + COORDINATOR_SETTLE_MS : s.since
+  turnEndKind(s.kind) ? s.since + COORDINATOR_SETTLE_MS : s.since
 
 /** What a permission prompt asks the person to approve, as the coordinator line and the
  *  notification name it. ExitPlanMode's prompt is the lane's plan, and "approve ExitPlanMode" says
@@ -174,7 +303,8 @@ export function approvalObject(tool: string | undefined): string | undefined {
 }
 
 /** What a notification says: project and lane in the title, and only the question's first line in
- *  the body. No file contents, no transcript text. */
+ *  the body: the open AskUserQuestion's, or the line a coordinator's turn ended on. No file contents,
+ *  and no other transcript text. */
 export function noticeFor(lane: NeedsYouLane, kind: NeedsYouKind): Notice {
   const title = `${lane.projectName} · ${lane.laneName}`
   const q = (lane.question ?? '').split('\n')[0].trim()
@@ -182,7 +312,9 @@ export function noticeFor(lane: NeedsYouLane, kind: NeedsYouKind): Notice {
     : kind === 'approval' ? (lane.approvalTool ? clip(`Waiting for you to approve ${approvalObject(lane.approvalTool)}`, 160) : 'Waiting for your approval')
     : kind === 'startup' ? 'Waiting at a startup screen'
     : kind === 'stranded' ? 'A message from Operator may be stuck in its composer'
-    : 'Finished its turn and is waiting on you'
+    : kind === 'decision' ? (lane.decision ? clip(lane.decision, 160) : 'Is waiting on your decision')
+    // Never sent (`NOTIFYING_KINDS`); worded in case a caller shows it anyway.
+    : 'Finished its turn'
   return { terminalId: lane.terminalId, laneKey: lane.laneKey, title: clip(title, 120), body }
 }
 
@@ -217,19 +349,39 @@ export function notifyStep(
 ): { book: NotifyBook; notices: Notice[]; badge: number } {
   const phase: Record<string, string> = {}
   const stalls: Record<string, Stall> = {}
+  const idleAt: Record<string, number> = {}
+  const turnFloor: Record<string, number> = {}
   const notices: Notice[] = []
   for (const lane of lanes) {
     const id = lane.terminalId
     const prev = book.phase[id]
+    // The turn floor: set when a turn is first seen busy, to the last time the lane was seen idle
+    // (or now, the first time Operator sees it, already busy). Kept until the next turn.
+    const busy = lane.status !== 'ended' && BUSY.has(lane.phase)
+    if (!busy) idleAt[id] = now
+    else if (book.idleAt?.[id] !== undefined) idleAt[id] = book.idleAt[id]
+    const floor = busy && (prev === undefined || !BUSY.has(prev)) ? (book.idleAt?.[id] ?? now) : book.turnFloor?.[id]
+    if (floor !== undefined) turnFloor[id] = floor
     // A startup screen and a stranded paste are recorded as their own phases, so the move into
     // either reads as a transition.
     phase[id] = lane.status === 'ended' ? 'ended' : lane.startupScreen ? 'startup' : lane.stranded ? 'stranded' : lane.phase
     const kind = needsYouKind(lane)
     if (!kind) continue
     const old = book.stalls[id]
-    let s: Stall = old && old.kind === kind
-      ? { ...old }
-      : { kind, since: now, decided: !fresh(kind, prev), notified: false, acknowledged: false }
+    let s: Stall
+    if (old && old.kind === kind) s = { ...old }
+    else if (old && turnEndKind(old.kind) && turnEndKind(kind)) {
+      // The same turn end, read again: the question reached the renderer after the phase did (or
+      // went). Keeps its start, so the settle time still runs from the turn end.
+      // A question already announced (or judged seen) is not announced again if it comes back.
+      const turnEnd = !!old.turnEnd && !(old.kind === 'decision' && old.decided)
+      s = { kind, since: old.since, decided: !turnEnd, notified: false, acknowledged: false, turnEnd }
+    } else {
+      const isNew = fresh(kind, prev)
+      s = { kind, since: now, decided: !isNew, notified: false, acknowledged: false, ...(turnEndKind(kind) ? { turnEnd: isNew } : {}) }
+    }
+    // A plain turn end never notifies, so it never reaches the badge either.
+    if (!NOTIFYING_KINDS.has(kind)) s.decided = true
     if (!s.decided && now >= dueAt(s)) {
       s = { ...s, decided: true }
       if (enabled && !focused) {
@@ -240,7 +392,7 @@ export function notifyStep(
     if (focused && s.notified) s.acknowledged = true
     stalls[id] = s
   }
-  const next = { phase, stalls }
+  const next = { phase, stalls, idleAt, turnFloor }
   return { book: next, notices, badge: badgeOf(next, focused, enabled) }
 }
 

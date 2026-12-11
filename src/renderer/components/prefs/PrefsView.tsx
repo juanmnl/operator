@@ -587,7 +587,7 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designVi
             Sounds
           </h3>
           <p data-section-desc style={sectionDesc}>
-            A soft chime when a session finishes its turn and is waiting on you, so you can look away.
+            A soft chime whenever a session finishes its turn, so you can look&nbsp;away.
           </p>
           <button
             onClick={toggleSounds}
@@ -621,7 +621,7 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designVi
             Notifications
           </h3>
           <p data-section-desc style={sectionDesc}>
-            While Operator is in the background: a macOS notification and a Dock badge when a lane asks you a question or a coordinator finishes its turn. Clicking one opens that lane.
+            While Operator is in the background: a macOS notification and a Dock badge when a lane cannot go on without you. That&nbsp;is a question or approval it is waiting on, a screen it stopped at when it started (such as trusting the folder), a message from Operator left unsent in its input box, or a coordinator that ends its turn by asking you something. A&nbsp;coordinator that is simply done does not notify; ⌘J still finds it. Clicking&nbsp;a notification opens that&nbsp;lane.
           </p>
           <button
             onClick={toggleNotifications}

@@ -60,7 +60,13 @@ describe('wiring', () => {
   const item = (import.meta.glob('../components/sidebar/SessionItem.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../components/sidebar/SessionItem.tsx']
 
   it('the notifier and ⌘J both read the flag', () => {
-    expect(view.match(/needsYouLanes\([^;]*\(id\) => !!strandedSubmission\(id\)\)/g)).toHaveLength(2)
+    expect(view.match(/needsYouLanes\([^;]*\(id\) => !!strandedSubmission\(id\),/g)).toHaveLength(2)
+  })
+
+  // Notify on decision (2026-12-11): both callers pass the turn floor, so a coordinator's stale
+  // question from an earlier turn reads the same in the notifier and in ⌘J.
+  it('the notifier and ⌘J both pass the turn floor from the notify book', () => {
+    expect(view.match(/needsYouLanes\([^;]*\(id\) => notifyBookRef\.current\.turnFloor\?\.\[id\]\)/g)).toHaveLength(2)
   })
 
   it('the rail row shows it as a needs-you word', () => {
