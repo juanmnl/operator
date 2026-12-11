@@ -390,7 +390,11 @@ function boot(): void {
     openReleases: () => new Set((artifacts?.pendingReleases(String(process.pid)) ?? []).map((r) => r.terminalId)),
   })
   void lastRun.open({ releasesOf: (pid, since) => artifacts?.releasesOfRun(pid, since) ?? [] })
-    .then((verdict) => console.error(`[last-run] previous run: ${verdict}`))
+    .then((verdict) => {
+      console.error(`[last-run] previous run: ${verdict}`)
+      // A restored lane asks for the dev port it had in that run (terminals `previousPorts`).
+      terminals?.rememberPorts(lastRun?.previousPorts() ?? [])
+    })
   lastRunTimer = setInterval(() => { void lastRun?.sync() }, LAST_RUN_SYNC_MS)
   lastRunTimer.unref?.()
 

@@ -109,7 +109,7 @@ import {
 } from '../lib/session-layout'
 import { applyGridPreset, coerceGridSpec, DEFAULT_GRID_SPEC, type GridSpec } from '../../shared/layout-grid'
 import {
-  restartGate, canRestartLane, pickAutoRestart, restartLaunchOptions, replaceTab, rekeyTasks,
+  canRestartByHand, canRestartLane, pickAutoRestart, servingRecently, backgroundWork, restartStops, restartConfirmLabel, restartLaunchOptions, replaceTab, rekeyTasks,
   autoRestartEnabled, AUTO_RESTART_TICK_MS, type RestartCandidate,
 } from '../lib/cli-update'
 import { diffMcp, mcpAutoRestart, laneUpdate, laneUpdateLabel, laneUpdateHead, laneUpdateMenuLabel, laneUpdateDetail } from '../lib/mcp-update'
@@ -4296,17 +4296,55 @@ export function DashboardView() {
     return () => { live = false; off?.() }
   }, [])
 
-  /** A tab as the restart decisions see it. Off refs, so the auto-restart timer reads the present. */
+  /** When auto-restart last found a lane serving a dev server (or could not read its ports), by
+   *  terminal id. Such a lane is passed over for `DEV_SERVER_RECHECK_MS`. */
+  const autoServingRef = useRef(new Map<string, number>())
+  const installedClaudeVersionRef = useRef(installedClaudeVersion)
+  installedClaudeVersionRef.current = installedClaudeVersion
+
+  /** A tab as the restart decisions see it. Off refs, so the auto-restart timer reads the present.
+   *  `session` is the whole tracked session, so `backgroundTasks` reaches `restartGate`. */
   const restartCandidateOf = useCallback((tab: TerminalTab): RestartCandidate => ({
     terminalId: tab.id,
     claudeVersion: tab.claudeVersion,
     mcpAuto: mcpAutoRestart(diffMcp(tab.mcpServers, mcpNowRef.current[tab.id])),
+    devServer: servingRecently(autoServingRef.current.get(tab.id)),
     ended: tab.ended,
     session: sessionsRef.current.find((s) => s.terminalId === tab.id),
     pendingSubmission: owesSubmission(submitQueue, tab.id),
     resumable: !!(claudeIdOf(tab.id) ?? savedSessionsRef.current.find((s) => s.key === tab.key)?.claudeSessionId),
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [])
+
+  // WHAT A RESTART BY HAND WOULD STOP. For lanes with a restart offer only (a newer Claude Code or an
+  // MCP change), the live port each one serves, read as the toolbar's chip reads the active lane's,
+  // so the header, the menus and the palette can name the dev server the click would end.
+  const restartOfferIds = useMemo(
+    () => terminals.filter((t) => laneUpdate(t, installedClaudeVersion, mcpNow[t.id])).map((t) => t.id).join(' '),
+    [terminals, installedClaudeVersion, mcpNow],
+  )
+  const [offerServerPorts, setOfferServerPorts] = useState<Readonly<Record<string, number>>>({})
+  useEffect(() => {
+    const ids = restartOfferIds ? restartOfferIds.split(' ') : []
+    if (!ids.length) { setOfferServerPorts({}); return }
+    let cancelled = false
+    const load = async () => {
+      const next: Record<string, number> = {}
+      for (const id of ids) {
+        try {
+          // A port another lane claims is that lane's and survives this one ending.
+          const port = (await window.operator.sessionPorts?.(id) ?? []).find((p) => p.attributed !== 'claimed')?.port
+          if (port) next[id] = port
+        } catch { /* not named; the count of background commands still is */ }
+      }
+      if (!cancelled) setOfferServerPorts((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+    }
+    void load()
+    const iv = window.setInterval(() => { void load() }, 15_000)
+    return () => { cancelled = true; window.clearInterval(iv) }
+  }, [restartOfferIds])
+  /** `stops 1 background command and the dev server on port 1428`, or null (lib/cli-update). */
+  const restartStopsOf = (t: TerminalTab): string | null => restartStops(backgroundWork(restartCandidateOf(t)), offerServerPorts[t.id])
 
   // RESUME A LANE'S CONVERSATION IN PLACE: `--resume` with the launch args it had, into the same tab
   // slot. The restart onto a new Claude Code and the resume of a lane suspended while idle both come
@@ -4374,6 +4412,32 @@ export function DashboardView() {
   // RESTART A LANE ONTO THE INSTALLED CLAUDE CODE: end its process and resume the same session in
   // place (`spawnInPlace`).
   const restartingRef = useRef(new Set<string>())
+
+  /** AT THE MOMENT OF ACTING, for an automatic restart: does the automatic rule still pick this
+   *  lane (between turns, no background work, still out of date or with an MCP change it may take),
+   *  and is nothing serving on its ports? The port read is the one suspend makes
+   *  (lib/idle-suspend `servesDevServer`): it catches a server the transcript does not count. A
+   *  lane found serving, or whose ports cannot be read, is passed over for `DEV_SERVER_RECHECK_MS`.
+   *  The rule is read again after the port read, since a turn can start meanwhile. Marked in flight
+   *  during the read, so the tick does not pick another lane at the same time. */
+  const autoRestartStillWanted = async (terminalId: string): Promise<boolean> => {
+    const picks = () => {
+      const tab = terminalsRef.current.find((t) => t.id === terminalId)
+      return !!tab && !restartingRef.current.has(terminalId)
+        && pickAutoRestart([restartCandidateOf(tab)], installedClaudeVersionRef.current, false) === terminalId
+    }
+    if (!picks()) return false
+    restartingRef.current.add(terminalId)
+    let serving: boolean | undefined
+    try { serving = servesDevServer(await window.operator.sessionPorts?.(terminalId) ?? []) } catch { serving = undefined }
+    restartingRef.current.delete(terminalId)
+    if (serving !== false) {
+      autoServingRef.current.set(terminalId, Date.now())
+      return false
+    }
+    autoServingRef.current.delete(terminalId)
+    return picks()
+  }
   //
   // `held` (review M3): the person restarts a lane that holds Operator's writes, from the lane menu,
   // because its prompt never closes (a descriptor stuck at `waiting`). The between-turns rule is
@@ -4383,7 +4447,11 @@ export function DashboardView() {
   // lane that is working, and the restart would end its turn. The divert wakes messages parked on
   // the prompt, so they move too; the resumed lane gets their text only, and a note names what was
   // left behind.
-  const handleRestartLane = useCallback(async (terminalId: string, opts?: { held?: boolean }) => {
+  //
+  // `auto`: the auto-restart tick picked it. The tick's reading may be up to a tick old, so the whole
+  // automatic rule is checked again here (`autoRestartStillWanted`), with the lane's ports.
+  const handleRestartLane = useCallback(async (terminalId: string, opts?: { held?: boolean; auto?: boolean }) => {
+    if (opts?.auto && !(await autoRestartStillWanted(terminalId))) return
     const tab = terminalsRef.current.find((t) => t.id === terminalId)
     if (!tab || tab.ended || restartingRef.current.has(terminalId)) return
     const session = sessionsRef.current.find((s) => s.terminalId === terminalId)
@@ -4676,7 +4744,7 @@ export function DashboardView() {
     const tick = () => {
       if (!autoRestartEnabled()) return
       const lane = pickAutoRestart(terminalsRef.current.map(restartCandidateOf), installedClaudeVersion, restartingRef.current.size > 0)
-      if (lane) void handleRestartLane(lane)
+      if (lane) void handleRestartLane(lane, { auto: true })
     }
     tick()
     const timer = window.setInterval(tick, AUTO_RESTART_TICK_MS)
@@ -6801,7 +6869,7 @@ export function DashboardView() {
     // started, while they can be restarted.
     for (const t of terminals) {
       const update = laneUpdate(t, installedClaudeVersion, mcpNow[t.id])
-      if (!update || !restartGate(restartCandidateOf(t))) continue
+      if (!update || !canRestartByHand(restartCandidateOf(t))) continue
       const s = allSidebarSessions.find((x) => x.terminalId === t.id)
       const project = t.projectId ? projects.find((p) => p.id === t.projectId) : undefined
       const role = t.roleId ? project?.roster?.find((r) => r.id === t.roleId) : undefined
@@ -6810,7 +6878,7 @@ export function DashboardView() {
         id: `restart-cli-${t.id}`,
         group: 'Session',
         label: laneUpdateHead(update, name),
-        detail: laneUpdateDetail(update, t.claudeVersion),
+        detail: laneUpdateDetail(update, t.claudeVersion, restartStopsOf(t)),
         run: () => { void handleRestartLane(t.id) },
       })
     }
@@ -7024,7 +7092,7 @@ export function DashboardView() {
       activeSession, activeTerminalId, handleDumpBuffer, mainView, panelOpen, previewInPanel, previewAnnotate, sidebarCollapsed, projects, terminals,
       gridOn, gridSpec, toggleGrid, changeGridSpec, editGrid, redlinesOn, toggleRedlines, previewAnchored, designView,
       selectMainView, selectPanelTab, patchLayout, togglePanel, setPanelOpen, toggleSidebar, handleShowGallery, handleCloseSession, handleOpenProject, handleLaunchRole, startProjectTasks, handleResumeProject, restoreProject, handleOpenTuning,
-      installedClaudeVersion, mcpNow, restartCandidateOf, handleRestartLane, sessions, projectActivities, activeProjectId, requestCloseProject])
+      installedClaudeVersion, mcpNow, offerServerPorts, restartCandidateOf, handleRestartLane, sessions, projectActivities, activeProjectId, requestCloseProject])
 
   const accentTarget = accentPicker ? allSidebarSessions.find((s) => s.id === accentPicker.sessionId) : undefined
   const accentTargetRole = accentTarget ? roleOf(accentTarget) : undefined
@@ -7081,11 +7149,13 @@ export function DashboardView() {
           const s = allSidebarSessions.find((x) => x.terminalId === t.id)
           const role = project.roster?.find((r) => r.id === t.roleId)
           const name = s ? sessionLabel({ session: s, role, customName: customNames[s.id], fallback: project.name }) : (role?.name ?? project.name)
+          const stops = restartStopsOf(t)
           return {
             id: `restart-cli-${t.id}`,
             label: laneUpdateMenuLabel(u, name),
             onClick: () => { void handleRestartLane(t.id) },
-            disabled: !restartGate(restartCandidateOf(t)),
+            disabled: !canRestartByHand(restartCandidateOf(t)),
+            ...(stops ? { confirm: true, confirmLabel: restartConfirmLabel(stops) } : {}),
             separator: i === 0,
           }
         }),
@@ -7106,7 +7176,7 @@ export function DashboardView() {
         separator: true,
       },
     ]
-  }, [railMenuProject, railMenu, railCollapsed, closingProjects, handleAddLane, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, mcpNow, restartCandidateOf, handleRestartLane])
+  }, [railMenuProject, railMenu, railCollapsed, closingProjects, handleAddLane, projectActivities, handleOpenFolderPrefs, requestCloseProject, terminals, sessions, allSidebarSessions, customNames, installedClaudeVersion, mcpNow, offerServerPorts, restartCandidateOf, handleRestartLane])
 
   /** ONE LANE'S ACTIONS (lifecycle audit B1 and task 9). One list for the toolbar's ⋯ and the rail's
    *  right-click. Close arms when the lane has anything to lose (running or suspended); ⌘W is
@@ -7135,7 +7205,7 @@ export function DashboardView() {
       live: s.status !== 'ended' || !!s.suspended,
       closable: !!s.terminalId,
       restart: live && update
-        ? { version: update.cli, label: laneUpdateMenuLabel(update), canRestart: restartGate(restartCandidateOf(live)) }
+        ? { version: update.cli, label: laneUpdateMenuLabel(update), canRestart: canRestartByHand(restartCandidateOf(live)), stops: restartStopsOf(live) }
         : undefined,
       canSuspend: !!live && canSuspendByHandRef.current(live),
       // A lane whose session shows a prompt, question or dialog: restartable by hand when it never
@@ -7147,7 +7217,7 @@ export function DashboardView() {
     }).map(({ action, ...item }) => ({ ...item, onClick: run[action] }))
     // `sessions`: the suspend rules read the tracked phase through a ref, so a phase change must rebuild.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laneActionsTarget, laneActions, laneActionsName, terminals, sessions, activeSessionId, installedClaudeVersion, mcpNow, restartCandidateOf, handleRestartLane, handleCloseSession])
+  }, [laneActionsTarget, laneActions, laneActionsName, terminals, sessions, activeSessionId, installedClaudeVersion, mcpNow, offerServerPorts, restartCandidateOf, handleRestartLane, handleCloseSession])
 
   /** THE LAUNCH PATH THE IDLE ROWS USED TO CARRY. The strip lists only what is LIVE now, so the
    *  roster's quiet lanes have no row to click — and removing a control must never strand the need
@@ -7608,9 +7678,9 @@ export function DashboardView() {
                 const u = tab ? laneUpdate(tab, installedClaudeVersion, mcpNow[tab.id]) : null
                 return tab && u
                   ? {
-                    label: laneUpdateLabel(u),
-                    detail: laneUpdateDetail(u, tab.claudeVersion),
-                    canRestart: restartGate(restartCandidateOf(tab)),
+                    label: laneUpdateLabel(u, restartStopsOf(tab)),
+                    detail: laneUpdateDetail(u, tab.claudeVersion, restartStopsOf(tab)),
+                    canRestart: canRestartByHand(restartCandidateOf(tab)),
                     onRestart: () => { void handleRestartLane(tab.id) },
                   }
                   : null

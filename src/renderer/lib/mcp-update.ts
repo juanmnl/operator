@@ -103,11 +103,12 @@ export function laneUpdate(
 
 /** The header affordance's text when the lane is out of date on the CLI, its MCP servers, or both.
  *  One restart takes both. */
-export function laneUpdateLabel(u: LaneUpdate): string {
+export function laneUpdateLabel(u: LaneUpdate, stops?: string | null): string {
   return [
     ...(u.cli ? [`Claude Code ${u.cli} available`] : []),
     ...(u.mcp ? mcpChangeParts(u.mcp) : []),
-    'Restart',
+    // What the click ends with the process (lib/cli-update `restartStops`), on the control itself.
+    stops ? `Restart (${stops})` : 'Restart',
   ].join(' · ')
 }
 
@@ -124,10 +125,11 @@ export function laneUpdateMenuLabel(u: LaneUpdate, laneName?: string): string {
 }
 
 /** The longer text: what changed and what the restart does. */
-export function laneUpdateDetail(u: LaneUpdate, runningCli?: string | null): string {
+export function laneUpdateDetail(u: LaneUpdate, runningCli?: string | null, stops?: string | null): string {
   return [
     ...(u.cli && runningCli ? [`Running ${runningCli}`] : []),
     ...(u.mcp ? mcpChangeParts(u.mcp) : []),
+    ...(stops ? [stops] : []),
     'resumes the same conversation',
   ].join(' · ')
 }

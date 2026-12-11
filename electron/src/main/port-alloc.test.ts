@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { createServer, type Server } from 'node:net'
-import { allocatePort, shouldReleaseCwdPort, provesOwnServer, PORT_BASE, type PortAllocDeps } from './port-alloc'
+import { allocatePort, shouldReleaseCwdPort, provesOwnServer, waitForFree, PORT_BASE, PORT_MAX, PREVIOUS_PORT_WAIT_MS, type PortAllocDeps } from './port-alloc'
 import { isPortFree } from './port-probe'
 
 /** Deps that say yes to everything — each test overrides only the probe it is about, so the
@@ -306,5 +306,54 @@ describe('provesOwnServer — proof-positive, or false', () => {
       { pid: 103, ppid: 102, command: 'b' },
     ]
     expect(provesOwnServer(1425, ev({ ps }))).toBe(false)
+  })
+})
+
+// dev/results/background-command-notice-2026-12-11.md: after a restart, 8 of 8 lanes with a server
+// moved down by one port, and one then served on another lane's reservation, because its
+// conversation named the old port and its new system prompt the new one.
+describe('allocatePort — a resumed lane gets its previous port back', () => {
+  it('when nothing holds it, even with a lower port free', async () => {
+    const map = new Map<string, number>([['/other', PORT_BASE + 1]])
+    const r = await allocatePort('/a', map, deps(), PORT_BASE + 8)
+    expect(r).toEqual({ port: PORT_BASE + 8, shared: false })
+    expect(map.get('/a')).toBe(PORT_BASE + 8)
+  })
+
+  it('not when another cwd in this process has it, a lease claims it, or something is bound there', async () => {
+    const want = PORT_BASE + 8
+    expect((await allocatePort('/a', new Map([['/other', want]]), deps(), want)).port).toBe(PORT_BASE)
+    expect((await allocatePort('/a', new Map(), deps({ leased: async () => new Set([want]) }), want)).port).toBe(PORT_BASE)
+    expect((await allocatePort('/a', new Map(), deps({ preferFree: async () => false }), want)).port).toBe(PORT_BASE)
+    // Without `preferFree`, the plain bind check decides.
+    expect((await allocatePort('/a', new Map(), deps({ isFree: async (p) => p !== want }), want)).port).toBe(PORT_BASE)
+  })
+
+  it('not outside the window', async () => {
+    expect((await allocatePort('/a', new Map(), deps(), PORT_MAX + 1)).port).toBe(PORT_BASE)
+    expect((await allocatePort('/a', new Map(), deps(), PORT_BASE - 1)).port).toBe(PORT_BASE)
+  })
+
+  it('a sibling lane in the same cwd still shares its port: that rule comes first', async () => {
+    const map = new Map([['/a', PORT_BASE + 3]])
+    expect((await allocatePort('/a', map, deps(), PORT_BASE + 8))).toEqual({ port: PORT_BASE + 3, shared: true })
+  })
+})
+
+describe('waitForFree — the old server may still be exiting', () => {
+  it('asks again until the port is free, within the wait', async () => {
+    let calls = 0
+    const slept: number[] = []
+    const free = await waitForFree(1420, async () => ++calls >= 3, 2_000, 200, async (ms) => { slept.push(ms) })
+    expect(free).toBe(true)
+    expect(calls).toBe(3)
+    expect(slept).toEqual([200, 200])
+  })
+
+  it('gives up after the wait', async () => {
+    let calls = 0
+    const free = await waitForFree(1420, async () => { calls++; return false }, PREVIOUS_PORT_WAIT_MS, 200, async () => {})
+    expect(free).toBe(false)
+    expect(calls).toBe(PREVIOUS_PORT_WAIT_MS / 200 + 1)
   })
 })

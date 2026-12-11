@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   compareVersions, isOutOfDate, canRestartLane, pickAutoRestart, restartable, restartLaunchOptions,
+  restartGate, canRestartByHand, backgroundWork, servingRecently, DEV_SERVER_RECHECK_MS, restartStops, restartConfirmLabel,
   replaceTab, rekeyTasks, cliUpdateLabel, autoRestartEnabled, setAutoRestartEnabled, AUTO_RESTART_KEY,
   type RestartCandidate,
 } from './cli-update'
@@ -123,6 +124,95 @@ describe('pickAutoRestart', () => {
 
   it('takes nothing when the installed version is unknown', () => {
     expect(pickAutoRestart([lane('t1')], null, false)).toBeNull()
+  })
+
+  // dev/results/background-command-notice-2026-12-11.md: 17 notices in 11 lanes, each a restart that
+  // ended a `run_in_background` dev server or test run between turns.
+  it('passes over a lane with a background command or async agent running, and takes the next', () => {
+    const busy = lane('bg', { session: { status: 'active', phase: 'waiting', backgroundTasks: 1 } })
+    expect(pickAutoRestart([busy, lane('ok')], '2.1.268', false)).toBe('ok')
+    expect(pickAutoRestart([busy], '2.1.268', false)).toBeNull()
+    expect(restartable(busy, '2.1.268')).toBe(false)
+    expect(restartGate(busy)).toBe(false)
+    // Once its command finished, the counter is back to 0 and the lane is taken.
+    expect(pickAutoRestart([lane('bg', { session: { status: 'active', phase: 'waiting', backgroundTasks: 0 } })], '2.1.268', false)).toBe('bg')
+  })
+
+  it('the person may still restart it by hand; the gate for that ignores background work only', () => {
+    const busy = lane('bg', { session: { status: 'active', phase: 'idle', backgroundTasks: 2 } })
+    expect(backgroundWork(busy)).toBe(2)
+    expect(canRestartByHand(busy)).toBe(true)
+    expect(canRestartByHand({ ...busy, session: { status: 'active', phase: 'running', backgroundTasks: 2 } })).toBe(false)
+    expect(canRestartByHand({ ...busy, resumable: false })).toBe(false)
+    expect(backgroundWork(lane('none', { session: undefined }))).toBe(0)
+  })
+})
+
+describe('a lane found serving a dev server', () => {
+  const NOW = Date.parse('2026-12-11T17:13:52Z')
+  const lane = (terminalId: string, over: Partial<RestartCandidate> = {}): RestartCandidate => ({
+    terminalId, claudeVersion: '2.1.345', session: { status: 'active', phase: 'waiting' }, pendingSubmission: false, resumable: true, ...over,
+  })
+
+  it('is passed over for DEV_SERVER_RECHECK_MS, so the lanes after it in the rail are reached', () => {
+    expect(servingRecently(undefined, NOW)).toBe(false)
+    expect(servingRecently(NOW - 60_000, NOW)).toBe(true)
+    expect(servingRecently(NOW - DEV_SERVER_RECHECK_MS, NOW)).toBe(false)
+    const serving = lane('mantel', { devServer: true })
+    expect(restartGate(serving, NOW)).toBe(false)
+    expect(pickAutoRestart([serving, lane('hub')], '2.1.346', false, NOW)).toBe('hub')
+    // By hand it is still allowed.
+    expect(canRestartByHand(serving, NOW)).toBe(true)
+  })
+})
+
+describe('the automatic restart reads the rule and the ports again at the moment of acting (DashboardView)', () => {
+  const view = (import.meta.glob('../views/DashboardView.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../views/DashboardView.tsx']
+  const fn = (name: string) => {
+    const at = view.indexOf(`const ${name} = `)
+    expect(at).toBeGreaterThan(-1)
+    return view.slice(at, view.indexOf('\n  }', at))
+  }
+
+  it('the tick marks its restart as automatic, and only that path re-checks', () => {
+    expect(view).toContain('if (lane) void handleRestartLane(lane, { auto: true })')
+    expect(view).toContain('if (opts?.auto && !(await autoRestartStillWanted(terminalId))) return')
+  })
+
+  it('re-picks with the automatic rule, reads the ports as suspend does, and picks again after the read', () => {
+    const body = fn('autoRestartStillWanted')
+    expect(body).toMatch(/pickAutoRestart\(\[restartCandidateOf\(tab\)\], installedClaudeVersionRef\.current, false\) === terminalId/)
+    expect(body).toContain('servesDevServer(await window.operator.sessionPorts?.(terminalId) ?? [])')
+    // Serving or unreadable: passed over for a while, not restarted.
+    expect(body).toMatch(/if \(serving !== false\) \{\n\s+autoServingRef\.current\.set\(terminalId, Date\.now\(\)\)\n\s+return false/)
+    expect(body.trimEnd().endsWith('return picks()')).toBe(true)
+  })
+
+  it('every manual surface carries what the restart stops', () => {
+    expect(view).toContain('label: laneUpdateLabel(u, restartStopsOf(tab)),')
+    expect(view).toContain('detail: laneUpdateDetail(u, tab.claudeVersion, restartStopsOf(tab)),')
+    expect(view).toContain('detail: laneUpdateDetail(update, t.claudeVersion, restartStopsOf(t)),')
+    expect(view).toContain('...(stops ? { confirm: true, confirmLabel: restartConfirmLabel(stops) } : {}),')
+    expect(view).toContain('stops: restartStopsOf(live) }')
+    expect(fn('restartStopsOf')).toContain('restartStops(backgroundWork(restartCandidateOf(t)), offerServerPorts[t.id])')
+  })
+
+  it('the candidate carries the session (with backgroundTasks) and the serving mark', () => {
+    const body = fn('restartCandidateOf')
+    expect(body).toContain('devServer: servingRecently(autoServingRef.current.get(tab.id))')
+    expect(body).toContain('session: sessionsRef.current.find((s) => s.terminalId === tab.id)')
+  })
+})
+
+describe('a restart by hand says what it stops', () => {
+  it('counts background commands and names the dev server, in plain words', () => {
+    expect(restartStops(0)).toBeNull()
+    expect(restartStops(0, undefined)).toBeNull()
+    expect(restartStops(1)).toBe('stops 1 background command')
+    expect(restartStops(3)).toBe('stops 3 background commands')
+    expect(restartStops(0, 1428)).toBe('stops the dev server on port 1428')
+    expect(restartStops(1, 1428)).toBe('stops 1 background command and the dev server on port 1428')
+    expect(restartConfirmLabel('stops the dev server on port 1428')).toBe('Restart stops the dev server on port 1428 — click again')
   })
 })
 

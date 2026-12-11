@@ -57,24 +57,72 @@ export interface RestartCandidate {
   terminalId: string
   claudeVersion?: string | null
   ended?: boolean
-  session?: Pick<AgentSession, 'status' | 'phase' | 'usageLimitAt' | 'dialogOpen' | 'startupScreen'>
+  session?: Pick<AgentSession, 'status' | 'phase' | 'usageLimitAt' | 'dialogOpen' | 'startupScreen' | 'backgroundTasks'>
   pendingSubmission: boolean
   /** Has a Claude session id to `--resume`. A lane without one would restart into a blank session. */
   resumable: boolean
   /** Its MCP configuration changed in a way auto-restart may take (lib/mcp-update `mcpAutoRestart`). */
   mcpAuto?: boolean
+  /** Auto-restart found a dev server on its ports, or could not read them, within
+   *  `DEV_SERVER_RECHECK_MS` (`servingRecently`). */
+  devServer?: boolean
 }
 
-/** Can this lane be restarted right now, whatever the reason? Not while it waits for a usage limit
- *  to reset: the restart ends the process, which cancels the wait (lib/idle-suspend). */
-export function restartGate(lane: RestartCandidate, nowMs = Date.now()): boolean {
+/** How long a lane found serving a dev server is passed over before its ports are read again.
+ *  Without it, auto-restart (one lane per tick, rail order) would pick the same serving lane every
+ *  tick and never reach the lanes after it. */
+export const DEV_SERVER_RECHECK_MS = 5 * 60_000
+
+/** Was this lane found serving, or unreadable, recently enough to pass it over? */
+export function servingRecently(foundAt: number | undefined, nowMs = Date.now()): boolean {
+  return foundAt !== undefined && nowMs - foundAt < DEV_SERVER_RECHECK_MS
+}
+
+/** May the person restart this lane now, from the header, a menu or the palette? Not while it waits
+ *  for a usage limit to reset: the restart ends the process, which cancels the wait
+ *  (lib/idle-suspend). Background commands do not block it; the control says it stops them. */
+export function canRestartByHand(lane: RestartCandidate, nowMs = Date.now()): boolean {
   return !lane.ended
     && lane.resumable
     && canRestartLane(lane.session, lane.pendingSubmission)
     && !waitingForUsageLimit(lane.session?.usageLimitAt, nowMs)
 }
 
-/** Can this lane be restarted onto the installed version right now? */
+/** Background commands (`run_in_background`) and async agents the lane's CLI started and that have
+ *  not finished, as main's transcript tracker counts them. */
+export function backgroundWork(lane: Pick<RestartCandidate, 'session'>): number {
+  return lane.session?.backgroundTasks ?? 0
+}
+
+/** What a restart by hand would stop, in words, or null when nothing: `stops 1 background command
+ *  and the dev server on port 1428`. `backgroundTasks` also counts background agents, which are
+ *  rare; they end with the process the same way. `serverPort` is a live port on the lane
+ *  (`sessionPorts`). */
+export function restartStops(backgroundTasks: number, serverPort?: number | null): string | null {
+  const parts = [
+    ...(backgroundTasks > 0 ? [`${backgroundTasks} background command${backgroundTasks === 1 ? '' : 's'}`] : []),
+    ...(serverPort ? [`the dev server on port ${serverPort}`] : []),
+  ]
+  return parts.length ? `stops ${parts.join(' and ')}` : null
+}
+
+/** A menu's armed text for a restart that stops something: the click that follows ends it. */
+export function restartConfirmLabel(stops: string): string {
+  return `Restart ${stops} — click again`
+}
+
+/** May auto-restart take this lane now? The by-hand rules, and NO BACKGROUND WORK: ending the CLI
+ *  ends a running `run_in_background` command (a dev server, a test run) with it, and the resumed
+ *  session then reports "Background shell command didn't finish before the previous session ended"
+ *  (dev/results/background-command-notice-2026-12-11.md). Suspend refuses the same lanes
+ *  (lib/idle-suspend `suspendDecision`). A dev server the transcript does not track (`nohup … &`
+ *  inside a foreground command) is read off the lane's ports at the moment of acting
+ *  (DashboardView `autoRestartStillWanted`); a lane found serving carries `devServer`. */
+export function restartGate(lane: RestartCandidate, nowMs = Date.now()): boolean {
+  return canRestartByHand(lane, nowMs) && backgroundWork(lane) === 0 && !lane.devServer
+}
+
+/** Can this lane be restarted onto the installed version right now, automatically? */
 export function restartable(lane: RestartCandidate, installed: string | null | undefined, nowMs = Date.now()): boolean {
   return isOutOfDate(lane.claudeVersion, installed) && restartGate(lane, nowMs)
 }

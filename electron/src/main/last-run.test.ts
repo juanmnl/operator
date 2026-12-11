@@ -203,6 +203,26 @@ describe('the next boot', () => {
   const recorder = (self = SELF, lanes: LiveLane[] = []) =>
     new LastRunRecorder({ file, self, lanes: () => lanes, openReleases: () => new Set(), now: () => NOW })
 
+  it('hands the previous run\'s dev ports to the next spawn of each session (terminals `rememberPorts`)', async () => {
+    writeFileSync(file, JSON.stringify(record({
+      lanes: [
+        { key: 'k-qa', terminalId: 't60', cwd: '/r', claudeSessionId: 'c1', startedAt: '2026-10-01T00:00:00.000Z', devPort: 1428 },
+        { key: 'k-code', terminalId: 't128', cwd: '/r-wt', claudeSessionId: 'c2', startedAt: '2026-10-02T00:00:00.000Z' },
+      ],
+    })))
+    const rec = recorder()
+    await rec.open({ isRunning: dead })
+    expect(rec.previousPorts()).toEqual([{ claudeSessionId: 'c1', devPort: 1428 }])
+  })
+
+  it('records a live lane\'s dev port, so the next boot has it', async () => {
+    const rec = recorder(SELF, [{ terminalId: 't1', key: 'k', cwd: '/r', claudeSessionId: 'c9', startedAt: NOW, devPort: 1421 }])
+    await rec.open({ isRunning: dead })
+    await rec.sync()
+    const body = JSON.parse(readFileSync(file, 'utf8')) as LastRun
+    expect(body.lanes[0].devPort).toBe(1421)
+  })
+
   it('a crashed run is unclean, and its lanes are handed out for auto-resume exactly once, oldest first', async () => {
     writeFileSync(file, JSON.stringify(record()))
     const rec = recorder()
