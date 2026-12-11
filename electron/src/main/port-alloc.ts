@@ -53,9 +53,14 @@ export interface PortAllocDeps {
   beginScan?(): void
   /** The window to allocate from (port-ranges.ts). Defaults to the installed app's. */
   range?: PortRange
-  /** Is the PREFERRED port free? May wait a moment for it: the lane's previous server can still be
-   *  exiting when its resume spawns. Defaults to `isFree`. */
-  preferFree?(port: number): Promise<boolean>
+  /** Ports set aside for a lane that is waiting, outside the allocation chain, for its previous
+   *  port to come free (a restart in place, terminals `allocPort`). Nobody else is handed one. */
+  held?(): ReadonlySet<number>
+}
+
+/** Every port this process has reserved or set aside: `portsByCwd` and `held`. */
+function takenPorts(portsByCwd: Map<string, number>, deps: Pick<PortAllocDeps, 'held'>): Set<number> {
+  return new Set([...portsByCwd.values(), ...(deps.held?.() ?? [])])
 }
 
 export interface PortAllocResult {
@@ -110,13 +115,14 @@ export async function allocatePort(
   // allocated here; when they differ the lane restarts its old command on the old port, which is by
   // then another lane's reservation. Research saw 8 of 8 restarted lanes move down by one port and
   // one then serve on another lane's port (dev/results/background-command-notice-2026-12-11.md).
-  // The same three checks as the scan, in the same order; a sibling's shared port wins above.
+  // The same three checks as the scan, in the same order, and ONE bind check: any wait for the port
+  // happens before the chain (terminals `allocPort`), never inside it, where it would hold up every
+  // later spawn. A sibling's shared port wins above.
   if (prefer !== undefined) {
     const { base, max } = deps.range ?? INSTALLED_RANGES.dev
-    const taken = new Set(portsByCwd.values())
-    if (prefer >= base && prefer <= max && !taken.has(prefer)
+    if (prefer >= base && prefer <= max && !takenPorts(portsByCwd, deps).has(prefer)
         && !(await deps.leased()).has(prefer)
-        && await (deps.preferFree ?? deps.isFree)(prefer)) {
+        && await deps.isFree(prefer)) {
       portsByCwd.set(cwd, prefer)
       // Verified free like a scanned port, so `shared` stays false.
       return { port: prefer, shared: false }
@@ -133,9 +139,9 @@ export async function allocatePort(
     // The same exclusions the scan applied, handed down: the fallback is a retry of THIS scan,
     // not a licence to ignore what it already ruled out.
     const leased = await deps.leased()
-    const taken = new Set(portsByCwd.values())
+    const taken = takenPorts(portsByCwd, deps)
     const fallback = await deps.onEmptyScan(
-      windowPorts(portsByCwd, deps.range ?? INSTALLED_RANGES.dev),
+      windowPorts(taken, deps.range ?? INSTALLED_RANGES.dev),
       (p) => leased.has(p) || taken.has(p),
     )
     if (fallback !== undefined) {
@@ -149,9 +155,24 @@ export async function allocatePort(
   return { port }
 }
 
-/** How long a resume waits for its previous port. The old lane's server gets SIGTERM, then SIGKILL
- *  after a grace period, and can still hold the port when the resumed lane spawns. */
+/** How long a restart in place waits for its previous port. The old lane's server gets SIGTERM, then
+ *  SIGKILL after a grace period, and can still hold the port when the resumed lane spawns. */
 export const PREVIOUS_PORT_WAIT_MS = 2_000
+
+/** How recently this process must have ended the lane for its restart to wait for the port. */
+export const RESTART_WAIT_WINDOW_MS = 30_000
+
+/** A session's previous dev port. `killedAt` is set when THIS process killed the lane (terminals
+ *  `kill`); a lane that exited by itself, or one read from the previous run's last-run.json, has none. */
+export interface PreviousPort { port: number; killedAt?: number }
+
+/** Should this spawn wait for its previous port to come free? Only for a restart in place: this
+ *  process killed the lane moments ago, so the lane's own server may still be exiting. A relaunch
+ *  restore, a crash auto-resume, a wake or a dispatch resume long after the kill checks the port once
+ *  and falls through to the scan: whatever holds the port then is not the lane's old server. */
+export function waitsForPreviousPort(prev: PreviousPort | undefined, nowMs = Date.now()): boolean {
+  return prev?.killedAt !== undefined && nowMs - prev.killedAt < RESTART_WAIT_WINDOW_MS
+}
 
 /** `isFree`, asked again every `stepMs` until it says yes or `waitMs` has passed. */
 export async function waitForFree(
@@ -170,8 +191,7 @@ export async function waitForFree(
 
 /** The candidates a scan would have considered — the window minus what this process already
  *  holds. Handed to `onEmptyScan` so the retry covers the same set. */
-function windowPorts(portsByCwd: Map<string, number>, { base, max }: PortRange): number[] {
-  const taken = new Set(portsByCwd.values())
+function windowPorts(taken: ReadonlySet<number>, { base, max }: PortRange): number[] {
   const out: number[] = []
   for (let p = base; p <= max; p++) if (!taken.has(p)) out.push(p)
   return out
@@ -181,7 +201,7 @@ function windowPorts(portsByCwd: Map<string, number>, { base, max }: PortRange):
  *  is bound to. */
 async function scan(portsByCwd: Map<string, number>, deps: PortAllocDeps): Promise<number | undefined> {
   deps.beginScan?.()
-  const taken = new Set(portsByCwd.values())
+  const taken = takenPorts(portsByCwd, deps)
   // ONE read of the lease file for the whole scan, not one per candidate: this runs on the spawn
   // path, and re-reading a JSON file a hundred times is a visible pause before a lane appears.
   const leased = await deps.leased()

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { createServer, type Server } from 'node:net'
-import { allocatePort, shouldReleaseCwdPort, provesOwnServer, waitForFree, PORT_BASE, PORT_MAX, PREVIOUS_PORT_WAIT_MS, type PortAllocDeps } from './port-alloc'
+import { allocatePort, shouldReleaseCwdPort, provesOwnServer, waitForFree, waitsForPreviousPort, PORT_BASE, PORT_MAX, PREVIOUS_PORT_WAIT_MS, RESTART_WAIT_WINDOW_MS, type PortAllocDeps } from './port-alloc'
 import { isPortFree } from './port-probe'
 
 /** Deps that say yes to everything — each test overrides only the probe it is about, so the
@@ -324,9 +324,34 @@ describe('allocatePort — a resumed lane gets its previous port back', () => {
     const want = PORT_BASE + 8
     expect((await allocatePort('/a', new Map([['/other', want]]), deps(), want)).port).toBe(PORT_BASE)
     expect((await allocatePort('/a', new Map(), deps({ leased: async () => new Set([want]) }), want)).port).toBe(PORT_BASE)
-    expect((await allocatePort('/a', new Map(), deps({ preferFree: async () => false }), want)).port).toBe(PORT_BASE)
-    // Without `preferFree`, the plain bind check decides.
     expect((await allocatePort('/a', new Map(), deps({ isFree: async (p) => p !== want }), want)).port).toBe(PORT_BASE)
+  })
+
+  // Review #3708 L6: a wait in here held up every spawn queued behind it.
+  it('checks the port once, with no wait, and falls through to the scan', async () => {
+    const want = PORT_BASE + 8
+    const asked: number[] = []
+    const r = await allocatePort('/a', new Map(), deps({ isFree: async (p) => { asked.push(p); return p !== want } }), want)
+    expect(r.port).toBe(PORT_BASE)
+    expect(asked.filter((p) => p === want)).toEqual([want])
+  })
+
+  it('a port held aside for a waiting restart is never handed to another lane, by preference or scan', async () => {
+    const held = () => new Set([PORT_BASE, PORT_BASE + 8])
+    expect((await allocatePort('/a', new Map(), deps({ held }), PORT_BASE + 8)).port).toBe(PORT_BASE + 1)
+    expect((await allocatePort('/b', new Map(), deps({ held }))).port).toBe(PORT_BASE + 1)
+  })
+
+  it('the empty-scan fallback is told about held ports too', async () => {
+    let considered: readonly number[] = []
+    let excluded = false
+    await allocatePort('/a', new Map(), deps({
+      isFree: async () => false,
+      held: () => new Set([PORT_BASE + 2]),
+      onEmptyScan: async (ports, isExcluded) => { considered = ports; excluded = isExcluded(PORT_BASE + 2); return undefined },
+    }))
+    expect(considered).not.toContain(PORT_BASE + 2)
+    expect(excluded).toBe(true)
   })
 
   it('not outside the window', async () => {
@@ -355,5 +380,17 @@ describe('waitForFree — the old server may still be exiting', () => {
     const free = await waitForFree(1420, async () => { calls++; return false }, PREVIOUS_PORT_WAIT_MS, 200, async () => {})
     expect(free).toBe(false)
     expect(calls).toBe(PREVIOUS_PORT_WAIT_MS / 200 + 1)
+  })
+})
+
+describe('waitsForPreviousPort — only a restart in place waits', () => {
+  const now = 1_000_000
+  it('waits when this process killed the lane moments ago', () => {
+    expect(waitsForPreviousPort({ port: 1420, killedAt: now - 1_000 }, now)).toBe(true)
+  })
+  it('does not wait for a port from the last run, a self-exit, an old kill, or no port', () => {
+    expect(waitsForPreviousPort({ port: 1420 }, now)).toBe(false)
+    expect(waitsForPreviousPort({ port: 1420, killedAt: now - RESTART_WAIT_WINDOW_MS }, now)).toBe(false)
+    expect(waitsForPreviousPort(undefined, now)).toBe(false)
   })
 })
