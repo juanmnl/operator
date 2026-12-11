@@ -153,7 +153,10 @@ describe('review 2 N2: the held restart', () => {
 
   it('is offered when the lane\'s session holds typing, or main alone has held it 10 s (review F1); not for the queue\'s own hold', () => {
     expect(view).toMatch(/restartHeld: !!live && heldRestartOffered\(s, submitQueue\.mainHold\(live\.id\), Date\.now\(\)\),/)
-    expect(view).toMatch(/const held = !!opts\?\.held && heldRestartOffered\(session, submitQueue\.mainHold\(terminalId\), Date\.now\(\)\)\n/)
+    // `askedHeld` is the click's `opts.held`, or that of a click kept during an automatic port read
+    // (review #3708 L1); either way it is re-checked here, at the moment of acting.
+    expect(view).toContain('let askedHeld = !!opts?.held')
+    expect(view).toMatch(/const held = askedHeld && heldRestartOffered\(session, submitQueue\.mainHold\(terminalId\), Date\.now\(\)\)\n/)
     expect(view).not.toMatch(/restartHeld:[^\n]*heldForDialog/)
   })
 

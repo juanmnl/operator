@@ -78,6 +78,34 @@ export function servingRecently(foundAt: number | undefined, nowMs = Date.now())
   return foundAt !== undefined && nowMs - foundAt < DEV_SERVER_RECHECK_MS
 }
 
+/** Manual restarts clicked while an automatic restart reads the lane's ports (review #3708 L1).
+ *  The read marks the lane in flight, and a click then used to be dropped without a word. Now the
+ *  click is kept, and when the read settles the automatic restart stands down and the click runs,
+ *  once, however many came in (DashboardView `handleRestartLane`). */
+export class PendingManualRestarts {
+  /** Lanes whose port read is in flight, with the click that came in during it, if any. */
+  private readonly reads = new Map<string, { held: boolean } | null>()
+
+  begin(terminalId: string): void {
+    this.reads.set(terminalId, null)
+  }
+
+  /** A click on a lane whose port read is in flight: kept, and true. False when no read is in
+   *  flight, so the click goes ahead as usual. `held` sticks once any click asked for it. */
+  defer(terminalId: string, held: boolean): boolean {
+    if (!this.reads.has(terminalId)) return false
+    this.reads.set(terminalId, { held: held || !!this.reads.get(terminalId)?.held })
+    return true
+  }
+
+  /** The read settled: forgets the lane and hands back the click kept during the read, if any. */
+  settle(terminalId: string): { held: boolean } | null {
+    const click = this.reads.get(terminalId) ?? null
+    this.reads.delete(terminalId)
+    return click
+  }
+}
+
 /** May the person restart this lane now, from the header, a menu or the palette? Not while it waits
  *  for a usage limit to reset: the restart ends the process, which cancels the wait
  *  (lib/idle-suspend). Background commands do not block it; the control says it stops them. */

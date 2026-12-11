@@ -3,7 +3,7 @@ import {
   compareVersions, isOutOfDate, canRestartLane, pickAutoRestart, restartable, restartLaunchOptions,
   restartGate, canRestartByHand, backgroundWork, servingRecently, DEV_SERVER_RECHECK_MS, restartStops, restartConfirmLabel,
   replaceTab, rekeyTasks, cliUpdateLabel, autoRestartEnabled, setAutoRestartEnabled, AUTO_RESTART_KEY,
-  type RestartCandidate,
+  PendingManualRestarts, type RestartCandidate,
 } from './cli-update'
 import { buildArgs } from './launch-args'
 import { joinReattach } from './session-reattach'
@@ -176,7 +176,8 @@ describe('the automatic restart reads the rule and the ports again at the moment
 
   it('the tick marks its restart as automatic, and only that path re-checks', () => {
     expect(view).toContain('if (lane) void handleRestartLane(lane, { auto: true })')
-    expect(view).toContain('if (opts?.auto && !(await autoRestartStillWanted(terminalId))) return')
+    const body = fn('handleRestartLane')
+    expect(body).toMatch(/if \(opts\?\.auto\) \{\n\s+const wanted = await autoRestartStillWanted\(terminalId\)\n\s+if \(!wanted\) return/)
   })
 
   it('re-picks with the automatic rule, reads the ports as suspend does, and picks again after the read', () => {
@@ -184,8 +185,28 @@ describe('the automatic restart reads the rule and the ports again at the moment
     expect(body).toMatch(/pickAutoRestart\(\[restartCandidateOf\(tab\)\], installedClaudeVersionRef\.current, false\) === terminalId/)
     expect(body).toContain('servesDevServer(await window.operator.sessionPorts?.(terminalId) ?? [])')
     // Serving or unreadable: passed over for a while, not restarted.
-    expect(body).toMatch(/if \(serving !== false\) \{\n\s+autoServingRef\.current\.set\(terminalId, Date\.now\(\)\)\n\s+return false/)
-    expect(body.trimEnd().endsWith('return picks()')).toBe(true)
+    expect(body).toContain('if (serving !== false) autoServingRef.current.set(terminalId, Date.now())')
+    expect(body.trimEnd().endsWith('return serving === false && picks()')).toBe(true)
+  })
+
+  // Review #3708 L1: a click during the automatic port read hit the in-flight mark and was dropped.
+  it('a manual click during the read is kept, and runs once the read settles; the automatic restart stands down', () => {
+    const wanted = fn('autoRestartStillWanted')
+    // The in-flight mark is taken and cleared around the read, on every path (the read cannot throw
+    // past its catch), and the kept click is collected right after.
+    expect(wanted).toMatch(/restartingRef\.current\.add\(terminalId\)\n\s+pendingManualRef\.current\.begin\(terminalId\)/)
+    expect(wanted).toMatch(/try \{ serving = [^\n]+ \} catch \{ serving = undefined \}\n\s+restartingRef\.current\.delete\(terminalId\)\n\s+const manual = pendingManualRef\.current\.settle\(terminalId\)/)
+    // The kept click wins over the read's verdict.
+    expect(wanted).toMatch(/if \(manual\) return \{ manual \}\n\s+return serving === false && picks\(\)/)
+    const handle = fn('handleRestartLane')
+    // A click (not the tick) defers when a read is in flight; the tick's call carries it on.
+    expect(handle).toContain('} else if (pendingManualRef.current.defer(terminalId, askedHeld)) {\n      return\n    }')
+    expect(handle).toContain('if (wanted !== true) askedHeld = wanted.manual.held')
+    // Then the same checks as any click, with no await before the restart is marked in flight.
+    const afterCheck = handle.slice(handle.indexOf('const tab = terminalsRef.current.find'), handle.indexOf('restartingRef.current.add(terminalId)'))
+    expect(afterCheck).not.toContain('await ')
+    expect(afterCheck).toContain('const held = askedHeld && heldRestartOffered(')
+    expect(afterCheck).toContain('if (!held && !canRestartLane(session, owesSubmission(submitQueue, terminalId))) return')
   })
 
   it('every manual surface carries what the restart stops', () => {
@@ -201,6 +222,41 @@ describe('the automatic restart reads the rule and the ports again at the moment
     const body = fn('restartCandidateOf')
     expect(body).toContain('devServer: servingRecently(autoServingRef.current.get(tab.id))')
     expect(body).toContain('session: sessionsRef.current.find((s) => s.terminalId === tab.id)')
+  })
+})
+
+describe('PendingManualRestarts: a click during the automatic port read is kept, not dropped', () => {
+  it('defers a click only while a read is in flight', () => {
+    const p = new PendingManualRestarts()
+    expect(p.defer('t1', false)).toBe(false)
+    p.begin('t1')
+    expect(p.defer('t2', false)).toBe(false)
+    expect(p.defer('t1', false)).toBe(true)
+  })
+
+  it('hands back one click however many came in, and forgets the lane', () => {
+    const p = new PendingManualRestarts()
+    p.begin('t1')
+    p.defer('t1', false)
+    p.defer('t1', false)
+    expect(p.settle('t1')).toEqual({ held: false })
+    // Settled: nothing left to run a second time, and a later click goes ahead as usual.
+    expect(p.settle('t1')).toBeNull()
+    expect(p.defer('t1', false)).toBe(false)
+  })
+
+  it('a read with no click hands back nothing, so the automatic restart decides', () => {
+    const p = new PendingManualRestarts()
+    p.begin('t1')
+    expect(p.settle('t1')).toBeNull()
+  })
+
+  it('a held restart asked for by any of the clicks stays held', () => {
+    const p = new PendingManualRestarts()
+    p.begin('t1')
+    p.defer('t1', true)
+    p.defer('t1', false)
+    expect(p.settle('t1')).toEqual({ held: true })
   })
 })
 
