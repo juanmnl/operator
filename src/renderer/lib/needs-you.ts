@@ -101,6 +101,15 @@ export function endingQuestion(text: string): string | undefined {
   return undefined
 }
 
+/** The line of a question paragraph a notification shows: the last one that asks, since the first
+ *  is often a lead-in ("Still waiting on you:", "**Two calls for you:**"; review #3718 L2). Plain
+ *  text: no heading, quote or list marker, no bold. */
+export function questionLine(paragraph: string): string {
+  const lines = paragraph.split('\n').map((l) => l.trim()).filter(Boolean)
+  const line = [...lines].reverse().find(asks) ?? lines[0] ?? ''
+  return line.replace(/^(#+|>|[-*+]|\d+[.)])\s+/, '').replace(/\*\*|__/g, '').trim()
+}
+
 /** Does this message end by asking the person something? See `endingQuestion`. */
 export const endsWithQuestion = (text: string): boolean => endingQuestion(text) !== undefined
 
@@ -110,7 +119,7 @@ export const endsWithQuestion = (text: string): boolean => endingQuestion(text) 
  *  means a new turn began. `turnFloor` (ms) is the latest time the lane was seen between turns before
  *  its last turn began (`NotifyBook.turnFloor`). Prose older than that is an earlier turn's, still the
  *  newest entry because the last turn wrote none (one started by a `<task-notification>`, which the
- *  narration leaves out). The first line of the question, or undefined. */
+ *  narration leaves out). The question's line (`questionLine`), or undefined. */
 export function turnEndQuestion(messages: readonly NarrationEntry[] | undefined, turnFloor?: number): string | undefined {
   for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
     const m = messages![i]
@@ -123,8 +132,7 @@ export function turnEndQuestion(messages: readonly NarrationEntry[] | undefined,
       if (!Number.isFinite(at) || at <= turnFloor) return undefined
     }
     const q = endingQuestion(m.text)
-    // Read as plain text in a notification: no heading, quote or list marker, no emphasis.
-    return q === undefined ? undefined : q.split('\n')[0].replace(/^\s*(#+|>|[-*+]|\d+[.)])\s+/, '').replace(/\*\*|__/g, '').trim()
+    return q === undefined ? undefined : questionLine(q)
   }
   return undefined
 }
@@ -149,7 +157,7 @@ export interface NeedsYouLane {
   /** Its composer may hold a message of Operator's that was never sent (lib/lane-keystrokes
    *  `strandedSubmission`). */
   stranded?: boolean
-  /** A coordinator's turn ended on this question to the person (`turnEndQuestion`): its first line. */
+  /** A coordinator's turn ended on this question to the person (`turnEndQuestion`): the line that asks. */
   decision?: string
 }
 

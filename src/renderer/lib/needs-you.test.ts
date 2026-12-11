@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   needsYouKind, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, noticeFor, emptyNotifyBook, notificationsEnabledFrom,
   markShown, badgeOf, endsWithQuestion, endingQuestion, turnEndQuestion, NEEDS_YOU_ORDER, NOTIFYING_KINDS,
-  CLOSING_PARAGRAPH_MAX, QUESTION_WINDOW,
+  CLOSING_PARAGRAPH_MAX, QUESTION_WINDOW, questionLine,
   COORDINATOR_SETTLE_MS, type NeedsYouLane, type NotifyBook,
 } from './needs-you'
 import type { AgentSession, NarrationEntry } from '../../shared/types'
@@ -354,8 +354,18 @@ describe('turnEndQuestion: only the answer prose that ended the latest turn', ()
   const user = (ms: number): NarrationEntry => ({ kind: 'user', text: 'go on', timestamp: at(ms) })
 
   it('the newest prose, with thinking after it skipped', () => {
-    expect(turnEndQuestion([user(0), text('Merge it?\nOr wait for QA?', 10)])).toBe('Merge it?')
+    expect(turnEndQuestion([user(0), text('Merge it?\nOr wait for QA?', 10)])).toBe('Or wait for QA?')
     expect(turnEndQuestion([user(0), text('Merge it?', 10), thinking('should I wait?', 11)])).toBe('Merge it?')
+  })
+
+  // Review #3718 L2: the first line was often a lead-in.
+  it('the line shown is the last one that asks, not the lead-in', () => {
+    expect(turnEndQuestion([text('Still waiting on you:\n1. **#702:** should I merge it now?\n2. **Site builder:** should Code start it next?', 10)]))
+      .toBe('Site builder: should Code start it next?')
+    expect(turnEndQuestion([text('**Two calls for you:**\n- **M20:** segment or select everywhere?\n- **L16:** keep the boxed card?\n\nCode is rebasing.', 10)]))
+      .toBe('L16: keep the boxed card?')
+    expect(questionLine('### Ship it now?')).toBe('Ship it now?')
+    expect(questionLine('> Ship it now?')).toBe('Ship it now?')
   })
 
   it('the line is plain text: markers and bold dropped', () => {
