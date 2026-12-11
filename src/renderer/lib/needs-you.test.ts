@@ -339,10 +339,11 @@ describe('endsWithQuestion: the last paragraph of the answer asks the person som
     expect(endsWithQuestion('```\nx\n```\nShall I commit it?')).toBe(true)
   })
 
-  it('the Spanish form: a paragraph with ¿ that closes with ?', () => {
+  it('a Spanish question counts because it ends with ?; a ¿…? in mid-paragraph does not (review #3718 L1)', () => {
     expect(endsWithQuestion('Listo. ¿Hago el merge a main?')).toBe(true)
-    expect(endsWithQuestion('¿Hago el merge a main? Dime y sigo.')).toBe(true)
     expect(endsWithQuestion('Hice el merge. Listo.')).toBe(false)
+    expect(endsWithQuestion('El anuncio dice «¿Qué necesitas para abrir?» en la primera lámina.')).toBe(false)
+    expect(endsWithQuestion('¿Hago el merge a main? Dime y sigo.')).toBe(false)
   })
 })
 

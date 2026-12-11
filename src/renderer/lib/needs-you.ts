@@ -81,13 +81,15 @@ function paragraphs(text: string): Array<{ text: string; block: boolean }> {
   return out
 }
 
-const asks = (p: string) => p.replace(TRAILING, '').endsWith('?') || /¿[^]*\?/u.test(p)
+// A Spanish question ends with "?" like any other. A "¿…?" in the middle of a paragraph was, in 7 days
+// of transcripts, a quoted label or a draft line, not a question to the person (review #3718 L1).
+const asks = (p: string) => p.replace(TRAILING, '').endsWith('?')
 
 /** The question a message ends on, or undefined: the paragraph that asks, among the last
  *  `QUESTION_WINDOW`, when every paragraph after it is short (`CLOSING_PARAGRAPH_MAX`) and asks
  *  nothing, as in "Decisions for you: …?" then "Answer those and I'll start" (review #3718 M2). A
  *  paragraph asks when it ends with "?" once closing quotes, brackets, emphasis and backticks are
- *  trimmed, or holds a Spanish "¿…?" pair. A code block or a table is never the question, and one
+ *  trimmed. A code block or a table is never the question, and one
  *  after the question means the turn went on. */
 export function endingQuestion(text: string): string | undefined {
   const all = paragraphs(text)
