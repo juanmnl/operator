@@ -196,6 +196,7 @@ export function registerIpc(d: Deps): void {
         claudeVersion: spawned.claudeVersion,
         sessionsDir: descDir === defaultSessionsDir() ? undefined : descDir,
         ...(resumeInto ? { resumeInto } : {}),
+        ...(resumeId ? { resumed: true } : {}),
       })
       // The MCP servers its files name now, recorded as what it started with (mcp-config.ts). Bounded
       // like the version: a slow disk costs the lane its MCP restart offer, never its launch.
