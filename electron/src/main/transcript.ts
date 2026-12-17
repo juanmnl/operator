@@ -566,6 +566,10 @@ export class Track {
   promptMark: Omit<Marked<unknown>, 'ev'> | null = null
   /** The offset of the record being applied. */
   private recordAt = 0
+  /** How far each file was read since events were last sent, by the conversation id it was read
+   *  under: what `Transcript` stores as sent once they go out. Kept per id because a read that
+   *  crosses a `continued-in` move ends with no file to name (review #4215 L2). */
+  readMarks = new Map<string, { file: string; offset: number }>()
   /** `SendMessage` tool_use id → the address it was sent to, held until its result arrives. Only
    *  `SendMessage` calls are tracked, so a lane's ordinary tool traffic costs nothing here. */
   openSends = new Map<string, string>()
@@ -907,10 +911,12 @@ export class Track {
       }
       this.caughtUp = this.offset >= size
       if (processed) this.dirty = true
+      this.readMarks.set(this.followedId(), { file: this.file, offset: this.offset })
       // The session moved to another file: read that one from its start. It opens with a copy of
       // this one's history, so the derived state is rebuilt from it, as after a rotation. Once the old
       // file is read to its end, as when it was read in one piece.
       if (this.moveTo && this.caughtUp) {
+        const movedTo = this.moveTo
         this.caughtUp = false
         this.continuedIn = this.moveTo
         this.moveTo = null
@@ -918,8 +924,10 @@ export class Track {
         this.adopted = false
         this.file = null
         this.offset = 0
-        // The copied history is not new either; what was written after the move is.
-        this.replay = { sinceMs: this.moveAtMs || Date.now(), belowOffset: Number.MAX_SAFE_INTEGER }
+        // The copied history is not new either; what was written after the move is. Unless a run
+        // already sent from the new file: then its stored position is the boundary there, looked up
+        // on its first read (review #4215 L2).
+        this.replay = { sinceMs: this.moveAtMs || Date.now(), belowOffset: Number.MAX_SAFE_INTEGER, ...(this.sentOf ? { lookup: movedTo } : {}) }
         this.resetForReread()
         this.dirty = true
       }
@@ -1693,8 +1701,8 @@ export class Transcript extends EventEmitter {
 
       if (t.pending.length) { this.emit('chat', t.sessionId, t.pending.slice()); t.pending.length = 0 }
       // Where these events were read up to is stored first, so a later resume sends none of them
-      // again and the ones after it once (`SentPositions`). Not between files: after a move the
-      // file being read is not known yet, and a resume there falls back to its spawn time.
+      // again and the ones after it once (`SentPositions`). Every file read since, under the id it
+      // was read as: a move's last read stores the old file's position (`readMarks`).
       // AND NOTHING ALREADY SENT. Another track on the same conversation (a restart in place: the
       // old track's last tick and the new track's first) may have sent a record since this one read
       // it. Judged against the stored position before this track stores its own (review #4215 L1).
@@ -1709,8 +1717,9 @@ export class Transcript extends EventEmitter {
       const replies = take(t.pendingReplies)
       const deliveries = take(t.pendingDeliveries)
       const skipped = take(t.pendingSkipped)
-      if (t.file && (promptDue || dispatches.length || replies.length || deliveries.length || skipped.length)) {
-        this.sent.set(t.followedId(), t.file, t.offset)
+      if (promptDue || dispatches.length || replies.length || deliveries.length || skipped.length) {
+        for (const [id, m] of t.readMarks) this.sent.set(id, m.file, m.offset)
+        t.readMarks.clear()
       }
       for (const d of dispatches) this.emit('dispatch', d)
       for (const r of replies) this.emit('reply', r)

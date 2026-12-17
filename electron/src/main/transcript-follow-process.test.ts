@@ -445,6 +445,39 @@ describe('the resume target (review F1)', () => {
     vi.restoreAllMocks()
   })
 
+  // REVIEW #4215 L2 (probe P3): the read that crosses a `continued-in` move stored no position, and
+  // the moved file's position was written under the moved id and never read, so a resume sent the
+  // last directive before the move and every one after it again.
+  it('a resume after a continued-in move sends nothing either file already sent (review #4215 P3)', async () => {
+    const store = join(SANDBOX, 'operator-home', 'transcript-sent-p3.json')
+    const A = '7a1c0000-0000-4000-8000-00000000000e'
+    const B = '7a1c0000-0000-4000-8000-00000000000f'
+    const now = Date.now()
+    writeFileSync(fileOf(A), prompt(A, 'p', iso(now - 120_000)) + say(A, 'OPERATOR-DISPATCH [qa] d0', iso(now - 110_000)))
+    const run1 = new Transcript(new SentPositions(store))
+    const opts = { isAlive: () => true, isActive: () => false }
+    run1.register('m1', { claudeSessionId: A, cwd: '/Users/dev/thing', projectId: 'p1' })
+    const e1 = events(run1)
+    await run1.tick(opts)
+    appendFileSync(fileOf(A), say(A, 'OPERATOR-DISPATCH [qa] d1 just before the move', iso(now - 40_000))
+      + rec(A, { type: 'continued-in', timestamp: iso(now - 30_000), continuedInSessionId: B }))
+    // The moved file opens with a copy of the history under the new id.
+    writeFileSync(fileOf(B), prompt(B, 'p', iso(now - 120_000)) + say(B, 'OPERATOR-DISPATCH [qa] d2 in the moved file', iso(now - 20_000)))
+    await run1.tick(opts)
+    await run1.tick(opts)
+    expect(e1.dispatch).toEqual(['d0', 'd1 just before the move', 'd2 in the moved file'])
+
+    // A restart resumes the launch id (a move is not an adoption).
+    const run2 = new Transcript(new SentPositions(store))
+    run2.register('m2', { claudeSessionId: A, cwd: '/Users/dev/thing', projectId: 'p1', resumed: true })
+    const e2 = events(run2)
+    await run2.tick(opts)
+    await run2.tick(opts)
+    await run2.tick(opts)
+    expect(run2.gateLane('m2')?.sessionIds[0]).toBe(B)
+    expect(e2.dispatch).toEqual([])
+  })
+
   it('a stored position past the end of the file is not this file\'s: the spawn time is the boundary', async () => {
     const store = join(SANDBOX, 'operator-home', 'transcript-sent-lb.json')
     const S = '7a1c0000-0000-4000-8000-00000000000a'
