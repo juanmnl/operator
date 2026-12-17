@@ -39,6 +39,10 @@ export interface GateOptions<E> {
   /** Kept too long to route, and how many were dropped past `limit`, since the last release.
    *  Called on release, before the fresh events are sent. */
   onExpired?: (expired: E[], dropped: number) => void
+  /** Events that never expire and do not count toward `limit` or get dropped by it: ones that only
+   *  record something and are never typed anywhere, so routing them late is right and losing them
+   *  loses the record (review #4218 N1). */
+  exempt?: (e: E) => boolean
 }
 
 /** `deliver` returns false when there is no window to deliver to; the event is then kept and the
@@ -48,16 +52,18 @@ export function createRendererGate<E>(deliver: (e: E) => boolean, opts: GateOpti
   const limit = opts.limit ?? HELD_LIMIT
   const maxAgeMs = opts.maxAgeMs ?? HELD_MAX_AGE_MS
   const now = opts.now ?? Date.now
+  const exempt = opts.exempt ?? (() => false)
   let ready = false
   let kept: Array<{ e: E; at: number }> = []
   let dropped = 0
 
   const keep = (e: E, at = now()) => {
     kept.push({ e, at })
-    if (kept.length > limit) {
-      console.error(`[shell] no renderer ready for ${kept.length} events; dropping the oldest`)
-      dropped += kept.length - limit
-      kept = kept.slice(-limit)
+    let over = kept.filter((k) => !exempt(k.e)).length - limit
+    if (over > 0) {
+      console.error(`[shell] no renderer ready for ${over + limit} events; dropping the oldest`)
+      dropped += over
+      kept = kept.filter((k) => exempt(k.e) || over-- <= 0)
     }
   }
 
@@ -70,8 +76,9 @@ export function createRendererGate<E>(deliver: (e: E) => boolean, opts: GateOpti
     hold() { ready = false },
     release() {
       const t = now()
-      const expired = kept.filter((k) => t - k.at > maxAgeMs).map((k) => k.e)
-      const out = kept.filter((k) => t - k.at <= maxAgeMs)
+      const old = (k: { e: E; at: number }) => t - k.at > maxAgeMs && !exempt(k.e)
+      const expired = kept.filter(old).map((k) => k.e)
+      const out = kept.filter((k) => !old(k))
       const lost = dropped
       kept = []
       dropped = 0

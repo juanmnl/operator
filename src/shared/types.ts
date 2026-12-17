@@ -764,6 +764,14 @@ export interface DispatchRecord {
     // Nothing was typed into the lane yet. A `held` record whose message did not survive (the app
     // quit with it held) becomes `undelivered` at the next launch.
     | 'held'
+    // Found unsent when its lane was resumed, written longer before the resume than main's limit
+    // (transcript `UNSENT_MAX_AGE_MS`) or at an unknown time. Never sent and never retried: shown so
+    // the person can send it again by hand if it still applies (review #4215 M1). Terminal.
+    | 'stale'
+  /** On a `stale` record only: the id the skipped directive or reply would have carried. Kept apart
+   *  from `id` and `replyId` so that the same directive sent live later is its own record, and used
+   *  only so the same skip is not logged twice (review #4218 R1). */
+  skippedId?: string
   /** THE BRAKE'S OWN SENTENCE, when one stopped this. `evaluateDelivery`'s `block()` already
    *  writes these as prose to a human — "…so that pair is suspended for 5 minutes. Other lanes
    *  are unaffected." — and until now they were shown NOWHERE. Persisted rather than regenerated:
@@ -787,6 +795,25 @@ export interface OperatorReply {
    *  roster on arrival — the parser stays liberal, exactly as it is for a dispatch. */
   to: string
   text: string
+}
+
+/** A directive or reply a resumed lane wrote and no run of Operator sent, too old to send now
+ *  (main transcript `SkippedEvent`). It reaches the Comms log as a `stale` record and nothing else. */
+export interface SkippedDirective {
+  /** The id the dispatch or reply would have carried (`directiveId`). */
+  id: string
+  kind: 'dispatch' | 'reply'
+  sessionId: string
+  terminalId: string
+  projectId: string
+  /** The role or addressee as written. */
+  to: string
+  text: string
+  writtenAt?: string
+  /** How long before the resume it was written; absent when the record has no timestamp. */
+  ageMs?: number
+  /** The age past which it is not sent. */
+  limitMs: number
 }
 
 /** One stored reply, as read back per project (chat.db). */

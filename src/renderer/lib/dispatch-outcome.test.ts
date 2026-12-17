@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import type { DispatchRecord, OwedSubmission } from '../../shared/types'
-import { canDismissDispatch, chipForOutcome, needsHuman, waitingCounts, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded, HELD_LOST_NOTE, type ChipTone } from './dispatch-outcome'
+import type { DispatchRecord, OwedSubmission, SkippedDirective } from '../../shared/types'
+import { canDismissDispatch, chipForOutcome, needsHuman, waitingCounts, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded, skippedDirectiveRecord, findDispatch, replyRecorded, withOutcome, skipLogged, HELD_LOST_NOTE, type ChipTone } from './dispatch-outcome'
 
 // Ported from `project-channel.test.ts`, which was deleted whole with the channel. The claim at
 // the time — "every describe tests a function that no longer exists" — was wrong about this one
@@ -182,5 +182,72 @@ describe('needsHuman / waitingCounts', () => {
       rec('undelivered'), rec('undelivered', { id: 'r', replyId: 'x' }),
       rec('unassigned'), rec('sent'), rec('rejected'),
     ])).toEqual({ held: 2, undelivered: 1, unassigned: 1, total: 4 })
+  })
+})
+
+describe('a directive found unsent at a resume and too old to send (review #4215 M1)', () => {
+  const k = (o: Partial<SkippedDirective>): SkippedDirective => ({
+    id: 'abc', kind: 'dispatch', sessionId: 's', terminalId: 't1', projectId: 'p1', to: 'code', text: 'fix it',
+    writtenAt: '2026-12-12T10:00:00.000Z', ageMs: 5 * 86_400_000, limitMs: 30 * 60_000, ...o,
+  })
+
+  it('is a terminal record that names its age, sender and target, and offers nothing that would send it', () => {
+    const r = skippedDirectiveRecord(k({}), 'operator', '2026-12-17T10:00:00.000Z')
+    expect(r).toMatchObject({ id: 'stale:abc', skippedId: 'abc', outcome: 'stale', fromRoleId: 'operator', toRoleId: 'code', task: 'fix it' })
+    expect(r.note).toContain('5 days before the resume')
+    expect(r.note).toContain('from operator to code')
+    expect(r.note).toContain('older than 30 min')
+    expect(needsHuman(r)).toBe(false)
+    expect(canDismissDispatch(r.outcome)).toBe(false)
+    expect(chipForOutcome('stale')).toEqual({ label: 'not sent · too old when found', tone: 'warn' })
+  })
+
+  it('a reply carries no `replyId`, and an unknown age says so', () => {
+    const r = skippedDirectiveRecord(k({ kind: 'reply', to: 'operator', ageMs: undefined }), undefined, '2026-12-17T10:00:00.000Z')
+    expect(r.replyId).toBeUndefined()
+    expect(r.toRoleId).toBeUndefined()
+    expect(r.note).toContain('at an unknown time')
+    expect(r.note).toContain('from a lane to operator')
+  })
+})
+
+// REVIEW #4218 R1: the stale record carried the directive's own id (and a reply's as `replyId`), so the
+// same directive sent live later, as its note asks, collided with it.
+describe('a stale record and the same directive sent again live', () => {
+  const now = '2026-12-17T10:00:00.000Z'
+  const skip = (kind: 'dispatch' | 'reply'): SkippedDirective => ({
+    id: 'dir1', kind, sessionId: 's', terminalId: 't1', projectId: 'p1', to: kind === 'reply' ? 'operator' : 'code',
+    text: 'fix it', ageMs: 5 * 86_400_000, limitMs: 30 * 60_000,
+  })
+
+  it('a re-sent reply is not taken as already delivered', () => {
+    const records = [skippedDirectiveRecord(skip('reply'), 'qa', now)]
+    expect(replyRecorded(records, 'dir1')).toBe(false)
+    // Once it is delivered, its own record is the guard.
+    const delivered: DispatchRecord = { id: 'r-1', at: now, fromRoleId: 'qa', toRoleId: 'operator', task: 'fix it', replyId: 'dir1', outcome: 'sent' }
+    expect(replyRecorded([...records, delivered], 'dir1')).toBe(true)
+  })
+
+  it('a re-sent coordinator dispatch changes its own row, never the stale one', () => {
+    const stale = skippedDirectiveRecord(skip('dispatch'), 'operator', now)
+    const live: DispatchRecord = { id: 'dir1', at: now, fromRoleId: 'operator', toRoleId: 'code', task: 'fix it', outcome: 'sent' }
+    const after = withOutcome([stale, live], 'dir1', 'undelivered')
+    expect(after.map((d) => d.outcome)).toEqual(['stale', 'undelivered'])
+    expect(new Set(after.map((d) => d.id)).size).toBe(2)
+    expect(findDispatch(after, 'dir1')?.outcome).toBe('undelivered')
+  })
+
+  it('a held dispatch is the one approve and dismiss find', () => {
+    const stale = skippedDirectiveRecord(skip('dispatch'), 'qa', now)
+    const held: DispatchRecord = { id: 'dir1', at: now, fromRoleId: 'qa', toRoleId: 'code', task: 'fix it', outcome: 'pending-approval' }
+    expect(findDispatch([stale, held], 'dir1')).toBe(held)
+    expect(findDispatch([stale], 'dir1')).toBeUndefined()
+    expect(findDispatch([stale], stale.id)).toBeUndefined()
+  })
+
+  it('the same skip is logged once, by the directive id it would have carried', () => {
+    const records = [skippedDirectiveRecord(skip('dispatch'), 'qa', now)]
+    expect(skipLogged(records, 'dir1')).toBe(true)
+    expect(skipLogged([{ id: 'dir1', at: now, task: 'fix it', outcome: 'sent' }], 'dir1')).toBe(false)
   })
 })

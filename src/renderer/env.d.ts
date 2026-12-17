@@ -4,7 +4,7 @@ declare module '*.png' {
 }
 
 import type { QuitRequest } from './lib/quit-guard'
-import { AgentSession, ManagedTerminal, FolderPreferences, ClaudeSettings, McpServersResult, RepoInfo, WorktreeCreateResult, WorktreeStatus, WorktreeDiff, ProjectIdentity, AgentDefinition, UsageStats, UsageInsights, NarrationEntry, OperatorReply, ProjectReply, ArtifactReport, ArtifactStatusEvent, SkillsCatalog, ReapPlan, ReapRunResult, SessionPort, DevServerProc, TuningData, WorktreeQuickEntry, PreviewShot, PreviewShotRequest, GoneCheckout, MemoryPressure, LaneHoldOp, OwedSubmission, SubmitWriteResult, McpPrint } from '../shared/types'
+import { AgentSession, ManagedTerminal, FolderPreferences, ClaudeSettings, McpServersResult, RepoInfo, WorktreeCreateResult, WorktreeStatus, WorktreeDiff, ProjectIdentity, AgentDefinition, UsageStats, UsageInsights, NarrationEntry, OperatorReply, ProjectReply, ArtifactReport, ArtifactStatusEvent, SkillsCatalog, ReapPlan, ReapRunResult, SessionPort, DevServerProc, TuningData, WorktreeQuickEntry, PreviewShot, PreviewShotRequest, GoneCheckout, MemoryPressure, LaneHoldOp, OwedSubmission, SubmitWriteResult, McpPrint, SkippedDirective } from '../shared/types'
 
 interface PlanLimits {
   sessionPct?: number | null
@@ -31,6 +31,9 @@ declare global {
       /** A lane's own `SendMessage` finished. The bus dispatch path routes but does not carry the
        *  message, so this is the only confirmation the dispatch was actually delivered. */
       onLaneDelivery?: (callback: (d: { sessionId: string; terminalId: string; to: string; result: string; ts: string }) => void) => () => void
+      /** A directive or reply a resumed lane wrote and no run sent, too old to send now (main
+       *  transcript `UNSENT_MAX_AGE_MS`). For the Comms log only: it is never delivered. */
+      onDirectiveSkipped?: (callback: (k: SkippedDirective) => void) => () => void
       getSessions: () => Promise<AgentSession[]>
       /** Every reply posted to a project, oldest first. Read-only — see the bridge. */
       projectReplies?: (projectId: string) => Promise<ProjectReply[]>

@@ -195,4 +195,76 @@ describe('a tick that hangs (review #4208 L1)', () => {
     await t.nextTick(opts, start + TICK_STUCK_MS + 2_000)
     expect(lastSent('t2')?.phase).toBeDefined()
   })
+
+  // REVIEW #4211 nit: the age was measured with `Date.now()`, which counts a Mac sleep.
+  it('the wall clock jumping, as across a sleep, does not read as a hung tick', async () => {
+    writeFileSync(join(dir, `${WOKEN}.jsonl`), rec(WOKEN, { type: 'user', timestamp: '2026-12-17T06:12:25.000Z', message: { role: 'user', content: 'x' } }))
+    const { t } = setUp()
+    const logs: string[] = []
+    const opts = { isAlive: () => true, isActive: () => false, logPhase: (l: string) => { logs.push(l) } }
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    t.register('t2', { claudeSessionId: WOKEN, cwd: '/Users/dev/thing', projectId: 'p1' })
+    const hang = wokenLaneHangs()
+    const wall = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(wall)
+    expect(t.nextTick(opts)).toBeDefined()
+    await settle()
+    // Two hours of sleep: the wall clock moved, the monotonic one did not.
+    vi.spyOn(Date, 'now').mockReturnValue(wall + 7_200_000)
+    expect(t.nextTick(opts)).toBeUndefined()
+    expect(logs).toEqual([])
+    hang.release()
+    await settle()
+  })
+
+  // REVIEW #4211 L-b: the tick that was left behind ended the lane and was the only one to send it.
+  it('a lane that ends inside the tick that was left behind is sent as ended once', async () => {
+    writeFileSync(join(dir, `${WOKEN}.jsonl`), rec(WOKEN, { type: 'user', timestamp: '2026-12-17T06:12:25.000Z', message: { role: 'user', content: 'x' } }))
+    const { t, updates, lastSent } = setUp()
+    let alive = true
+    const opts = { isAlive: () => alive, isActive: () => false, logPhase: () => {} }
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    t.register('t2', { claudeSessionId: WOKEN, cwd: '/Users/dev/thing', projectId: 'p1' })
+    const start = 2_000_000
+    await t.nextTick(opts, start)
+    expect(lastSent('t2')?.status).toBe('active')
+
+    // The lane's process exits while a tick hangs on its read.
+    alive = false
+    const hang = wokenLaneHangs()
+    expect(t.nextTick(opts, start + 1_000)).toBeDefined()
+    await settle()
+    await t.nextTick(opts, start + 1_000 + TICK_STUCK_MS)
+    hang.release()
+    await settle()
+    vi.mocked(Track.prototype.poll).mockRestore()
+    expect(t.sessions()[0].status).toBe('ended')
+
+    await t.nextTick(opts, start + 2_000 + TICK_STUCK_MS)
+    expect(lastSent('t2')?.status).toBe('ended')
+    const sent = updates.flat().filter((s) => s.terminalId === 't2').length
+    await t.nextTick(opts, start + 3_000 + TICK_STUCK_MS)
+    expect(updates.flat().filter((s) => s.terminalId === 't2').length).toBe(sent)
+  })
+
+  // REVIEW #4215 N3: building that session ran outside the per-lane try, so a throw there lost every
+  // other lane's update in the tick.
+  it('a throw while sending that ended lane costs only that lane', async () => {
+    writeFileSync(join(dir, `${COORD}.jsonl`), FIXTURE.join('\n') + '\n')
+    const { t, tick, lastSent } = setUp()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    t.register('t2', { claudeSessionId: WOKEN, cwd: '/Users/dev/thing', projectId: 'p1' })
+    await t.tick({ isAlive: () => false, isActive: () => false })
+    t.register('t101', { claudeSessionId: COORD, cwd: '/Users/dev/thing', projectId: 'p1' })
+    // Ended, and dirty again as a left-behind tick leaves it.
+    const ended = (t as unknown as { tracks: Map<string, InstanceType<typeof Track>> }).tracks.get('t2')!
+    ended.dirty = true
+    const toSession = Track.prototype.toSession
+    vi.spyOn(Track.prototype, 'toSession').mockImplementation(function (this: InstanceType<typeof Track>, phase: string) {
+      if (this.terminalId === 't2') throw new Error('bad session')
+      return toSession.call(this, phase)
+    })
+    await expect(tick()).resolves.toBeUndefined()
+    expect(lastSent('t101')?.phase).toBe('waiting')
+  })
 })

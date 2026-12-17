@@ -3,8 +3,8 @@
 // `/clear`, `/resume`, `/branch` and plan approval with "clear context" give the same CLI process a
 // new session id and write no `continued-in`. Found by id, the lane was lost: no descriptor, so the
 // write gate held it for good and no prompt was seen. Found by its pty's pid, it is not.
-import { describe, it, expect, afterAll } from 'vitest'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync } from 'node:fs'
+import { describe, it, expect, afterAll, vi } from 'vitest'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BusSession } from './session-bus'
@@ -13,7 +13,8 @@ import { createSubmitWriter } from './write-gate'
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-follow-process-test-'))
 process.env.HOME = SANDBOX
 process.env.OPERATOR_DIR = join(SANDBOX, 'operator-home')
-const { Transcript } = await import('./transcript')
+const { Transcript, Track, UNSENT_MAX_AGE_MS } = await import('./transcript')
+const { SentPositions } = await import('./sent-positions')
 
 const LAUNCH = '7a1c0000-0000-4000-8000-000000000001'
 const CLEARED = '7a1c0000-0000-4000-8000-000000000002'
@@ -301,6 +302,236 @@ describe('the resume target (review F1)', () => {
     expect(e.reply).toEqual(['new reply'])
     expect(e.delivery).toEqual(['operator-a20b--qa'])
     expect(e.prompt).toEqual([iso(now)])
+  })
+
+  // REVIEW #4211 L-a: with the spawn time as the boundary, what the previous run wrote and never sent
+  // (a directive in the second before a quit, or one a broken read never reached) was dropped for good.
+  it('a relaunch sends once what the last run read and never sent, and nothing it sent (review #4211 L-a)', async () => {
+    const store = join(SANDBOX, 'operator-home', 'transcript-sent-la.json')
+    const S = '7a1c0000-0000-4000-8000-000000000009'
+    const old = Date.now() - 60_000
+    writeFileSync(fileOf(S), prompt(S, 'first', iso(old)) + say(S, 'OPERATOR-DISPATCH [qa] sent by the last run', iso(old + 1000)))
+    const run1 = new Transcript(new SentPositions(store))
+    run1.ptyPidOf = () => PTY
+    run1.register('l1', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340' })
+    const e1 = events(run1)
+    await tick(run1, [desc({ sessionId: S })])
+    expect(e1.dispatch).toEqual(['sent by the last run'])
+
+    // Written after that tick, before the quit: the last run never read it.
+    appendFileSync(fileOf(S),
+      say(S, 'OPERATOR-DISPATCH [qa] never sent\nOPERATOR-REPLY [operator] reply never sent', iso(old + 2000))
+      + usageLimit(S, iso(old + 3000)))
+
+    // The relaunch: a new store read from the same file, the lane resumed on its launch id.
+    const run2 = new Transcript(new SentPositions(store))
+    run2.ptyPidOf = () => PTY
+    run2.register('l2', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    const e2 = events(run2)
+    await tick(run2, [desc({ sessionId: S })])
+    await tick(run2, [desc({ sessionId: S })])
+    expect(e2).toEqual({ dispatch: ['never sent'], reply: ['reply never sent'], delivery: [], prompt: [] })
+    // The old process's usage limit is still not this one's: ending it cancelled the wait.
+    expect(run2.sessions()[0].usageLimitAt).toBeUndefined()
+
+    // Another relaunch: everything was sent by now.
+    const run3 = new Transcript(new SentPositions(store))
+    run3.ptyPidOf = () => PTY
+    run3.register('l3', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    const e3 = events(run3)
+    await tick(run3, [desc({ sessionId: S })])
+    await tick(run3, [desc({ sessionId: S })])
+    expect(e3).toEqual({ dispatch: [], reply: [], delivery: [], prompt: [] })
+  })
+
+  // REVIEW #4215 M1 (probe P2): past the stored position, a record of any age fired. A conversation
+  // continued outside Operator (`claude -c`) or by another instance leaves such records.
+  it('past the stored position, only what was written within the limit before the spawn is sent; the rest is reported (review #4215 P2)', async () => {
+    const store = join(SANDBOX, 'operator-home', 'transcript-sent-p2.json')
+    const S = '7a1c0000-0000-4000-8000-00000000000b'
+    const now = Date.now()
+    const days5 = now - 5 * 86_400_000
+    writeFileSync(fileOf(S), prompt(S, 'first', iso(now - 7 * 86_400_000)) + say(S, 'OPERATOR-DISPATCH [qa] sent by the last run', iso(now - 7 * 86_400_000 + 1000)))
+    const run1 = new Transcript(new SentPositions(store))
+    run1.ptyPidOf = () => PTY
+    run1.register('p2a', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340' })
+    const e1 = events(run1)
+    await tick(run1, [desc({ sessionId: S })])
+    expect(e1.dispatch).toEqual(['sent by the last run'])
+
+    // Written where no run of Operator read them: five days ago, ten minutes ago, and with no timestamp.
+    appendFileSync(fileOf(S),
+      prompt(S, 'outside Operator', iso(days5))
+      + say(S, 'OPERATOR-DISPATCH [code] five days old\nOPERATOR-REPLY [operator] five days old', iso(days5 + 1000))
+      + say(S, 'OPERATOR-DISPATCH [qa] ten minutes old', iso(now - 10 * 60_000))
+      + JSON.stringify({ sessionId: S, type: 'assistant', message: { id: 'msg_nots', role: 'assistant', model: 'claude-x', stop_reason: 'end_turn', content: [{ type: 'text', text: 'OPERATOR-DISPATCH [qa] no timestamp' }] } }) + '\n')
+
+    const run2 = new Transcript(new SentPositions(store))
+    run2.ptyPidOf = () => PTY
+    run2.register('p2b', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    const e2 = events(run2)
+    const skipped: Array<{ kind: string; to: string; text: string; ageMs?: number; limitMs: number; projectId: string }> = []
+    run2.on('skipped', (k) => skipped.push(k))
+    await tick(run2, [desc({ sessionId: S })])
+    await tick(run2, [desc({ sessionId: S })])
+    expect(e2).toEqual({ dispatch: ['ten minutes old'], reply: [], delivery: [], prompt: [] })
+    expect(skipped.map((k) => [k.kind, k.to, k.text])).toEqual([
+      ['dispatch', 'code', 'five days old'],
+      ['reply', 'operator', 'five days old'],
+      ['dispatch', 'qa', 'no timestamp'],
+    ])
+    expect(Math.round((skipped[0].ageMs ?? 0) / 86_400_000)).toBe(5)
+    expect(skipped[2].ageMs).toBeUndefined()
+    expect(skipped.every((k) => k.limitMs === UNSENT_MAX_AGE_MS && k.projectId === 'p1')).toBe(true)
+
+    // Reported once: a later resume finds them before the stored position.
+    const run3 = new Transcript(new SentPositions(store))
+    run3.ptyPidOf = () => PTY
+    run3.register('p2c', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    const again: unknown[] = []
+    run3.on('skipped', (k) => again.push(k))
+    const e3 = events(run3)
+    await tick(run3, [desc({ sessionId: S })])
+    await tick(run3, [desc({ sessionId: S })])
+    expect(again).toEqual([])
+    expect(e3.dispatch).toEqual([])
+  })
+
+  // REVIEW #4215 L1 (probe P1): a restart in place registers the new track before the tick that finds
+  // the old one dead. That tick sends what the old track read last and stores a newer position, and the
+  // new track, holding the position from its registration, sent the same records again.
+  it('a restart in place sends the records between the last tick and the restart once (review #4215 P1)', async () => {
+    const S = '7a1c0000-0000-4000-8000-00000000000c'
+    writeFileSync(fileOf(S), prompt(S, 'p', iso(Date.now() - 60_000)) + say(S, 'OPERATOR-DISPATCH [qa] one', iso(Date.now() - 59_000)))
+    const t = new Transcript(new SentPositions(null))
+    t.ptyPidOf = () => PTY
+    const e = events(t)
+    const dead = new Set<string>()
+    const tickAll = () => t.tick({ isAlive: (id) => !dead.has(id), isActive: () => false, busDescriptors: async () => [desc({ sessionId: S })] })
+    t.register('old', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340' })
+    await tickAll()
+    appendFileSync(fileOf(S), say(S, 'OPERATOR-DISPATCH [qa] gap', iso(Date.now() - 5_000)))
+    // restartLane: the pty is killed and its replacement spawned at once, resumed on the same id.
+    t.register('new', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    dead.add('old')
+    await tickAll()
+    await tickAll()
+    expect(e.dispatch).toEqual(['one', 'gap'])
+  })
+
+  it('a track that sends a record another track on the same conversation already sent drops it (review #4215 L1)', async () => {
+    const S = '7a1c0000-0000-4000-8000-00000000000d'
+    writeFileSync(fileOf(S), prompt(S, 'p', iso(Date.now() - 60_000)) + say(S, 'OPERATOR-DISPATCH [qa] one', iso(Date.now() - 59_000)))
+    const t = new Transcript(new SentPositions(null))
+    t.ptyPidOf = () => PTY
+    const e = events(t)
+    const tickAll = () => t.tick({ isAlive: () => true, isActive: () => false, busDescriptors: async () => [desc({ sessionId: S })] })
+    t.register('old', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340' })
+    await tickAll()
+    appendFileSync(fileOf(S), say(S, 'OPERATOR-DISPATCH [qa] gap', iso(Date.now() - 5_000)))
+    t.register('new', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    // The old track's read fails this tick, so the new one reads the gap first and sends it.
+    const poll = Track.prototype.poll
+    const spy = vi.spyOn(Track.prototype, 'poll').mockImplementation(function (this: InstanceType<typeof Track>) {
+      return this.terminalId === 'old' ? Promise.reject(new Error('busy disk')) : poll.call(this)
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await tickAll()
+    spy.mockRestore()
+    expect(e.dispatch).toEqual(['one', 'gap'])
+    // The old track reads the gap now; it was sent, so it is dropped.
+    await tickAll()
+    expect(e.dispatch).toEqual(['one', 'gap'])
+    vi.restoreAllMocks()
+  })
+
+  // REVIEW #4215 L2 (probe P3): the read that crosses a `continued-in` move stored no position, and
+  // the moved file's position was written under the moved id and never read, so a resume sent the
+  // last directive before the move and every one after it again.
+  it('a resume after a continued-in move sends nothing either file already sent (review #4215 P3)', async () => {
+    const store = join(SANDBOX, 'operator-home', 'transcript-sent-p3.json')
+    const A = '7a1c0000-0000-4000-8000-00000000000e'
+    const B = '7a1c0000-0000-4000-8000-00000000000f'
+    const now = Date.now()
+    writeFileSync(fileOf(A), prompt(A, 'p', iso(now - 120_000)) + say(A, 'OPERATOR-DISPATCH [qa] d0', iso(now - 110_000)))
+    const run1 = new Transcript(new SentPositions(store))
+    const opts = { isAlive: () => true, isActive: () => false }
+    run1.register('m1', { claudeSessionId: A, cwd: '/Users/dev/thing', projectId: 'p1' })
+    const e1 = events(run1)
+    await run1.tick(opts)
+    appendFileSync(fileOf(A), say(A, 'OPERATOR-DISPATCH [qa] d1 just before the move', iso(now - 40_000))
+      + rec(A, { type: 'continued-in', timestamp: iso(now - 30_000), continuedInSessionId: B }))
+    // The moved file opens with a copy of the history under the new id.
+    writeFileSync(fileOf(B), prompt(B, 'p', iso(now - 120_000)) + say(B, 'OPERATOR-DISPATCH [qa] d2 in the moved file', iso(now - 20_000)))
+    await run1.tick(opts)
+    await run1.tick(opts)
+    expect(e1.dispatch).toEqual(['d0', 'd1 just before the move', 'd2 in the moved file'])
+
+    // A restart resumes the launch id (a move is not an adoption).
+    const run2 = new Transcript(new SentPositions(store))
+    run2.register('m2', { claudeSessionId: A, cwd: '/Users/dev/thing', projectId: 'p1', resumed: true })
+    const e2 = events(run2)
+    await run2.tick(opts)
+    await run2.tick(opts)
+    await run2.tick(opts)
+    expect(run2.gateLane('m2')?.sessionIds[0]).toBe(B)
+    expect(e2.dispatch).toEqual([])
+  })
+
+  // REVIEW #4218 L1 (probe Q4): with no stored position for the moved file, its window started at the
+  // move's time, so a resume sent everything after an old move, however old.
+  it('a resume across an old continued-in move with no stored position sends nothing from before the spawn (review #4218 Q4)', async () => {
+    const A = '7a1c0000-0000-4000-8000-000000000010'
+    const B = '7a1c0000-0000-4000-8000-000000000011'
+    const days5 = Date.now() - 5 * 86_400_000
+    writeFileSync(fileOf(A), prompt(A, 'p', iso(days5)) + rec(A, { type: 'continued-in', timestamp: iso(days5 + 1000), continuedInSessionId: B }))
+    writeFileSync(fileOf(B), prompt(B, 'p', iso(days5)) + say(B, 'OPERATOR-DISPATCH [qa] five days old, after the move', iso(days5 + 2000)))
+    const t = new Transcript(new SentPositions(null))
+    t.register('q4', { claudeSessionId: A, cwd: '/Users/dev/thing', projectId: 'p1', resumed: true })
+    const e = events(t)
+    const opts = { isAlive: () => true, isActive: () => false }
+    await t.tick(opts)
+    await t.tick(opts)
+    await t.tick(opts)
+    expect(t.gateLane('q4')?.sessionIds[0]).toBe(B)
+    expect(e.dispatch).toEqual([])
+
+    // What the resumed process writes in the moved file still fires.
+    appendFileSync(fileOf(B), say(B, 'OPERATOR-DISPATCH [qa] new', iso(Date.now() + 10)))
+    await t.tick(opts)
+    expect(e.dispatch).toEqual(['new'])
+  })
+
+  // REVIEW #4218 L2 (probe Q5): after a file was truncated or rewritten under the same path, every new
+  // record below the old stored offset was dropped at emit as already sent.
+  it('a transcript rewritten shorter under the same path sends its new records (review #4218 Q5)', async () => {
+    const S = '7a1c0000-0000-4000-8000-000000000012'
+    const store = new SentPositions(null)
+    writeFileSync(fileOf(S), prompt(S, 'p', iso(Date.now() - 60_000)) + say(S, `OPERATOR-DISPATCH [qa] long ${'x'.repeat(4000)}`, iso(Date.now() - 59_000)))
+    const t = new Transcript(store)
+    t.register('q5', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1' })
+    const e = events(t)
+    const opts = { isAlive: () => true, isActive: () => false }
+    await t.tick(opts)
+    expect(e.dispatch).toHaveLength(1)
+    writeFileSync(fileOf(S), say(S, 'OPERATOR-DISPATCH [qa] after the rewrite', iso(Date.now())))
+    await t.tick(opts)
+    expect(e.dispatch.slice(1)).toEqual(['after the rewrite'])
+    expect(store.get(S)?.offset).toBe(statSync(fileOf(S)).size)
+  })
+
+  it('a stored position past the end of the file is not this file\'s: the spawn time is the boundary', async () => {
+    const store = join(SANDBOX, 'operator-home', 'transcript-sent-lb.json')
+    const S = '7a1c0000-0000-4000-8000-00000000000a'
+    writeFileSync(fileOf(S), prompt(S, 'p', iso(Date.now() - 60_000)) + say(S, 'OPERATOR-DISPATCH [qa] old', iso(Date.now() - 59_000)))
+    new SentPositions(store).set(S, fileOf(S), 1_000_000)
+    const t = new Transcript(new SentPositions(store))
+    t.ptyPidOf = () => PTY
+    t.register('l4', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    const e = events(t)
+    await tick(t, [desc({ sessionId: S })])
+    await tick(t, [desc({ sessionId: S })])
+    expect(e.dispatch).toEqual([])
   })
 
   it('without `resumed` the same file is a new lane\'s and its records fire (the window is only for a resume)', async () => {

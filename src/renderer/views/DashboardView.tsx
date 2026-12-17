@@ -38,7 +38,7 @@ import { getIdleSuspendMinutes } from '../lib/tuning'
 import { reducePressure, NORMAL_BANNER, bannerVisible, autoSuspendAllowed, bannerCopy, PRESSURE_RECHECK_MS } from '../lib/memory-pressure'
 import { MemoryBanner, MEMORY_BANNER_H } from '../components/MemoryBanner'
 import { isWorkPrompt, replyPrefix } from '../../shared/prompt-kind'
-import { canDismissDispatch, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded } from '../lib/dispatch-outcome'
+import { canDismissDispatch, findDispatch, flipHeld, replyRecorded, settleUnreturnedHeld, skipLogged, skippedDirectiveRecord, splitOwed, wakeOrEnded, withOutcome } from '../lib/dispatch-outcome'
 import { endedByBackend } from '../lib/terminal-liveness'
 import { joinReattach } from '../lib/session-reattach'
 import { sidebarSessions, type SidebarEntry } from '../lib/sidebar-sessions'
@@ -1848,7 +1848,7 @@ export function DashboardView() {
    *  row per dispatch, and is what makes a second approval a no-op. */
   const setDispatchOutcome = useCallback((projectId: string, id: string, outcome: DispatchRecord['outcome'], toRoleId?: string) => {
     setProjects((prev) => prev.map((p) => (p.id === projectId
-      ? { ...p, dispatches: (p.dispatches ?? []).map((d) => (d.id === id ? { ...d, outcome, toRoleId: toRoleId ?? d.toRoleId } : d)) }
+      ? { ...p, dispatches: withOutcome(p.dispatches ?? [], id, outcome, toRoleId) }
       : p)))
   }, [])
 
@@ -2117,7 +2117,7 @@ export function DashboardView() {
       if (!to || !from || !project) return
       // Durable double-delivery guard. The seen-set above is the fast one, but it lives in
       // localStorage; the record does not, so a cleared cache can't re-deliver a month of replies.
-      if (project.dispatches?.some((x) => x.replyId === r.id)) return
+      if (replyRecorded(project.dispatches, r.id)) return
 
       const target = tabs.find((t) => t.roleId === to.id && t.projectId === project.id && !t.ended)
       // SUSPENDED WHILE IDLE is not "nobody home": the lane exists and resumes to take the reply
@@ -2764,7 +2764,7 @@ export function DashboardView() {
    *  another surface) cannot deliver twice. */
   const approveDispatch = useCallback((projectId: string, id: string) => {
     const project = projectsRef.current.find((p) => p.id === projectId)
-    const rec = project?.dispatches?.find((x) => x.id === id)
+    const rec = findDispatch(project?.dispatches, id)
     if (!rec || rec.outcome !== 'pending-approval') return
     // Re-routed against the CURRENT lanes, not the ones alive when it was held — the target may
     // have started or died since, and the approval means "do this now".
@@ -2785,7 +2785,7 @@ export function DashboardView() {
    *  would have done nothing, silently. */
   const rejectDispatch = useCallback((projectId: string, id: string) => {
     const project = projectsRef.current.find((p) => p.id === projectId)
-    const rec = project?.dispatches?.find((x) => x.id === id)
+    const rec = findDispatch(project?.dispatches, id)
     if (!rec || !canDismissDispatch(rec.outcome)) return
     setDispatchOutcome(projectId, id, 'rejected')
   }, [])
@@ -2818,7 +2818,7 @@ export function DashboardView() {
    *  refusal to retry more than one — the queue already answers it. */
   const retryDispatch = useCallback((projectId: string, id: string) => {
     const project = projectsRef.current.find((p) => p.id === projectId)
-    const rec = project?.dispatches?.find((x) => x.id === id)
+    const rec = findDispatch(project?.dispatches, id)
     if (!rec || rec.outcome !== 'undelivered') return
     // Re-routed against the CURRENT lanes, exactly as an approval is: the target may have started
     // or died since it was sent, and the retry means "do this now".
@@ -2846,7 +2846,7 @@ export function DashboardView() {
    *  second send path to drift. */
   const assignDispatch = useCallback((projectId: string, id: string, roleId: string) => {
     const project = projectsRef.current.find((p) => p.id === projectId)
-    const rec = project?.dispatches?.find((x) => x.id === id)
+    const rec = findDispatch(project?.dispatches, id)
     if (!rec || rec.outcome !== 'unassigned') return
     const srcTab = terminalsRef.current.find((t) => t.roleId === rec.fromRoleId && t.projectId === projectId && !t.ended)
     deliverDispatchRef.current({
@@ -3278,6 +3278,16 @@ export function DashboardView() {
   // What main held too long to route (the window was closed for longer than its age limit). Named
   // here instead of acted on: routing them late would launch lanes and type replies hours after
   // they mattered. A dispatch listed here was never delivered; send it again if it still applies.
+  // A directive or reply a resumed lane wrote and no run sent, too old to send now (review #4215 M1).
+  // Into the Comms log as `stale`, once; nothing is typed into any lane.
+  useEffect(() => window.operator.onDirectiveSkipped?.((k) => {
+    const { terminals: tabs, projects: projs, logDispatch: log } = dispatchRef.current
+    const { projectId, srcTab } = dispatchSender({ terminalId: k.terminalId, projectId: k.projectId || undefined }, tabs)
+    const project = projs.find((p) => p.id === projectId)
+    if (!project || skipLogged(project.dispatches, k.id)) return
+    log(project.id, skippedDirectiveRecord(k, srcTab?.roleId, new Date().toISOString()))
+  }), [])
+
   useEffect(() => window.operator.onHeldExpired?.((h) => {
     const n = h.dispatches.length
     const parts: string[] = []

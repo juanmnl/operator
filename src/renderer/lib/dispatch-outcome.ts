@@ -1,4 +1,4 @@
-import type { DispatchRecord, OwedSubmission } from '../../shared/types'
+import type { DispatchRecord, OwedSubmission, SkippedDirective } from '../../shared/types'
 
 // WHAT A DISPATCH OUTCOME SAYS TO A HUMAN. One vocabulary, for every surface that shows one.
 //
@@ -117,6 +117,9 @@ export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip 
     // pane says which, and it goes once that is sent, cleared or closed.
     case 'held':
       return { label: 'held · not typed into the lane yet', tone: 'warn' }
+    // Found unsent at a resume and too old to send: nothing was typed and nothing retries.
+    case 'stale':
+      return { label: 'not sent · too old when found', tone: 'warn' }
     default:
       // An outcome from a future version: show it verbatim rather than mislabelling it.
       return { label: String(outcome), tone: 'muted' }
@@ -174,4 +177,57 @@ export function splitOwed(owed: readonly OwedSubmission[], live: ReadonlySet<str
  *  suspended (it ended). */
 export function wakeOrEnded<T extends { key: string; idleSuspendedAt?: string }>(toWake: readonly OwedSubmission[], tabs: readonly T[]): { o: OwedSubmission; tab?: T }[] {
   return toWake.map((o) => ({ o, tab: tabs.find((t) => t.key === o.laneKey && !!t.idleSuspendedAt) }))
+}
+
+/** "40 min", "3 h", "5 days": how long before the resume a skipped directive was written. */
+function ageText(ms: number): string {
+  const min = Math.round(ms / 60_000)
+  if (min < 120) return `${min} min`
+  const h = Math.round(min / 60)
+  if (h < 48) return `${h} h`
+  return `${Math.round(h / 24)} days`
+}
+
+/** The Comms log record for a directive or reply found unsent at a resume and too old to send
+ *  (review #4215 M1). `fromRoleId` is the lane that wrote it, when its tab is known. Its note names
+ *  the age, the sender and the target, so the person can send it again by hand. */
+export function skippedDirectiveRecord(k: SkippedDirective, fromRoleId: string | undefined, now: string): DispatchRecord {
+  const age = k.ageMs === undefined ? 'at an unknown time' : `${ageText(k.ageMs)} before the resume`
+  const what = k.kind === 'reply' ? 'reply' : 'dispatch'
+  // ITS OWN ID, and no `replyId`. With the directive's id, the same directive sent live later (as
+  // the note asks) matched this row: the reply guard dropped it, an outcome update rewrote this row,
+  // and approve or dismiss found this row first (review #4218 R1).
+  return {
+    id: `stale:${k.id}`,
+    skippedId: k.id,
+    at: now,
+    fromRoleId,
+    toRoleId: k.kind === 'dispatch' ? k.to : undefined,
+    task: k.text,
+    outcome: 'stale',
+    note: `This ${what} from ${fromRoleId ?? 'a lane'} to ${k.to} was written ${age} and no run of Operator sent it. It was found when the lane resumed. It is older than ${ageText(k.limitMs)}, so it was not sent. Send it again by hand if it still applies.`,
+  }
+}
+
+// LOOKUPS BY A DISPATCH'S ID OR A REPLY'S ID. None of them matches a `stale` record: it describes a
+// directive that was never sent and must not be acted on as one (review #4218 R1).
+
+/** The record a Comms action (approve, dismiss, retry, route) acts on. */
+export function findDispatch(records: readonly DispatchRecord[] | undefined, id: string): DispatchRecord | undefined {
+  return records?.find((d) => d.id === id && d.outcome !== 'stale')
+}
+
+/** Was this reply already delivered or refused? The durable guard against delivering it twice. */
+export function replyRecorded(records: readonly DispatchRecord[] | undefined, replyId: string): boolean {
+  return !!records?.some((d) => d.replyId === replyId && d.outcome !== 'stale')
+}
+
+/** `records` with the outcome of the record `id` changed. */
+export function withOutcome(records: readonly DispatchRecord[], id: string, outcome: DispatchRecord['outcome'], toRoleId?: string): DispatchRecord[] {
+  return records.map((d) => (d.id === id && d.outcome !== 'stale' ? { ...d, outcome, toRoleId: toRoleId ?? d.toRoleId } : d))
+}
+
+/** Is this skipped directive already in the log? */
+export function skipLogged(records: readonly DispatchRecord[] | undefined, directiveId: string): boolean {
+  return !!records?.some((d) => d.skippedId === directiveId)
 }

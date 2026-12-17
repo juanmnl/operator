@@ -18,6 +18,7 @@ import { createInterface } from 'node:readline'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { operatorDir } from './store'
+import { SentPositions } from './sent-positions'
 import { summarize, firstLine } from './tool-summary'
 import { parseDispatches, parseReplies, directiveId } from './directives'
 import { isApiRequestLine } from './usage'
@@ -65,6 +66,16 @@ export interface NewTrack {
 
 export interface DispatchEvent { id: string; sessionId: string; terminalId: string; role: string; task: string }
 export interface ReplyEvent { id: string; sessionId: string; terminalId: string; projectId: string; to: string; text: string; ts: string }
+/** A pending event and where its record was read: the conversation id being followed (`key`), its
+ *  file and the record's offset (review #4215 L1). */
+export interface Marked<T> { ev: T; key: string; file: string; at: number }
+/** A directive or reply found past a resumed lane's last-sent position but written too long before
+ *  its spawn to send (`UNSENT_MAX_AGE_MS`), or with no timestamp. Shown in the Comms log, never
+ *  typed into a lane. `to` is the role or addressee as written; `ageMs` is absent with no timestamp. */
+export interface SkippedEvent {
+  id: string; kind: 'dispatch' | 'reply'; sessionId: string; terminalId: string; projectId: string
+  to: string; text: string; writtenAt?: string; ageMs?: number; limitMs: number
+}
 /** The address a `SendMessage` call was aimed at, or null if this is not one.
  *
  *  Pulled out of the tracker so the attribution rule is testable on its own: it is what decides
@@ -305,6 +316,11 @@ const BACKGROUND_CLOCK_SLACK_MS = 5_000
 /** Rounding between the time a descriptor was read and a transcript timestamp; both are this
  *  machine's clock. */
 const REPLAY_CLOCK_SLACK_MS = 1_000
+/** How long before a resumed lane's spawn a record past its last-sent position may have been written
+ *  and still be sent. Older ones are not: they were written outside Operator (`claude -c`, another
+ *  instance), or during an outage long enough that the work may have been done by hand since
+ *  (review #4215 M1). Long enough for the last minutes before a quit or a crash. */
+export const UNSENT_MAX_AGE_MS = 30 * 60_000
 /** How many polls an adoption waits for the old file to stop growing (`poll`). Bounded: a file
  *  another process keeps writing must not stall the switch for good (review D1). */
 const ADOPT_DRAIN_POLLS = 5
@@ -416,12 +432,19 @@ export class Track {
   private adoptTo: string | null = null
   /** When the lane's process was last seen on the id being read: the switch came after it. */
   private onIdSinceMs = 0
-  /** Which records of the file being read were there before the switch to it (`isReplay`). */
-  private replay: { sinceMs: number; belowOffset: number; slackMs?: number } | null = null
+  /** Which records of the file being read were there before the switch to it (`isReplay`).
+   *  `byOffset`: judged by offset alone, from a stored last-sent position. `lookup`: the conversation
+   *  whose stored position to look up on the file's first read. */
+  private replay: { sinceMs: number; belowOffset: number; slackMs?: number; byOffset?: true; lookup?: string } | null = null
   /** The next adoption's boundary is exact (`follow` after a share): no clock slack. */
   private exactSince = false
   /** The record being applied is a replay (`isReplay`): it rebuilds derived state and emits nothing. */
   private replaying = false
+  /** The record being applied was written before this lane's process started (`isStale`). */
+  private stale = false
+  /** The record being applied is past the last-sent position and too old to send (`isReplay`): its
+   *  directives and replies are reported as skipped (`SkippedEvent`). */
+  private skipping = false
   /** `continuedIn` is an id the lane's own process moved to (`follow`), not a `continued-in` move. */
   private adopted = false
   /** Polls the pending adoption has waited on the old file (`ADOPT_DRAIN_POLLS`). */
@@ -534,16 +557,28 @@ export class Track {
    *  same seq rather than appending a new row. */
   toolSeqs = new Map<string, number>()
   pending: Array<[number, NarrationEntry]> = []
-  pendingDispatches: DispatchEvent[] = []
-  pendingReplies: ReplyEvent[] = []
-  pendingDeliveries: DeliveryEvent[] = []
+  /** Each held with where its record was read (`Marked`), so one already sent is not sent again. */
+  pendingDispatches: Marked<DispatchEvent>[] = []
+  pendingReplies: Marked<ReplyEvent>[] = []
+  pendingDeliveries: Marked<DeliveryEvent>[] = []
+  pendingSkipped: Marked<SkippedEvent>[] = []
+  /** Where the record that set `lastPromptAt` was read. */
+  promptMark: Omit<Marked<unknown>, 'ev'> | null = null
+  /** The offset of the record being applied. */
+  private recordAt = 0
+  /** How far each file was read since events were last sent, by the conversation id it was read
+   *  under: what `Transcript` stores as sent once they go out. Kept per id because a read that
+   *  crosses a `continued-in` move ends with no file to name (review #4215 L2). */
+  readMarks = new Map<string, { file: string; offset: number }>()
   /** `SendMessage` tool_use id → the address it was sent to, held until its result arrives. Only
    *  `SendMessage` calls are tracked, so a lane's ordinary tool traffic costs nothing here. */
   openSends = new Map<string, string>()
 
   /** `spawnedAtMs`: when the pty this track follows was started. A resumed transcript still holds
-   *  the background tasks of the process before it, which died with it and are never notified. */
-  constructor(readonly terminalId: string, readonly track: NewTrack, readonly spawnedAtMs = Date.now()) {
+   *  the background tasks of the process before it, which died with it and are never notified.
+   *  `sent`: how far each conversation's events were sent, by this run or an earlier one
+   *  (`SentPositions`). */
+  constructor(readonly terminalId: string, readonly track: NewTrack, readonly spawnedAtMs = Date.now(), private readonly sent?: Pick<SentPositions, 'get' | 'drop'>) {
     if (track.resumeInto && track.resumeInto !== track.claudeSessionId) {
       this.continuedIn = track.resumeInto
       this.adopted = true
@@ -556,6 +591,12 @@ export class Track {
       // renderer's seen-list (the last 500 ids) kept them from being acted on (review #4208 L2).
       this.replay = { sinceMs: spawnedAtMs, belowOffset: Number.MAX_SAFE_INTEGER }
     }
+    // WHERE THE LAST RUN STOPPED SENDING, when it is known. The spawn time drops what the previous
+    // run wrote and never sent: a directive written in the last second before a quit, or one a hung
+    // or broken read never reached (review #4211 L-a). Looked up on the file's first read, not here:
+    // on a restart in place the old track's last tick stores a newer position after this one is
+    // registered (review #4215 L1).
+    if (this.replay && sent) this.replay = { ...this.replay, lookup: this.followedId() }
   }
 
   /** The conversation to `--resume` when it is not the launch id: one the lane's own process moved
@@ -749,9 +790,34 @@ export class Track {
     const r = this.replay
     if (!r) return false
     if (v.forkedFrom !== undefined && v.forkedFrom !== null) return true
+    // A stored last-sent position is exact: what is past it was never sent. It is sent now only if it
+    // was written at most `UNSENT_MAX_AGE_MS` before this spawn, or after it; a record with no
+    // timestamp cannot show that, so it is not (review #4215 M1).
+    if (r.byOffset) {
+      if (offset < r.belowOffset) return true
+      const t = typeof v.timestamp === 'string' ? Date.parse(v.timestamp) : NaN
+      return Number.isNaN(t) || t < this.spawnedAtMs - UNSENT_MAX_AGE_MS
+    }
     const t = typeof v.timestamp === 'string' ? Date.parse(v.timestamp) : NaN
     if (!Number.isNaN(t)) return t < r.sinceMs - (r.slackMs ?? REPLAY_CLOCK_SLACK_MS)
     return offset < r.belowOffset
+  }
+
+  /** WAS THIS RECORD WRITTEN BEFORE THIS LANE'S PROCESS STARTED? The same as `isReplay`, except
+   *  under a stored last-sent position: a record the earlier run never sent still fires as an event,
+   *  but a state it set is the old process's. A usage limit is one: ending the process cancelled
+   *  that wait (idle-suspend), so it is not this process's. */
+  private isStale(v: Record<string, unknown>): boolean {
+    const r = this.replay
+    if (!r?.byOffset) return this.replaying
+    if (this.replaying) return true
+    const t = typeof v.timestamp === 'string' ? Date.parse(v.timestamp) : NaN
+    return !Number.isNaN(t) && t < this.spawnedAtMs - REPLAY_CLOCK_SLACK_MS
+  }
+
+  /** Where the record being applied was read. */
+  private mark(): Omit<Marked<unknown>, 'ev'> {
+    return { key: this.followedId(), file: this.file ?? '', at: this.recordAt }
   }
 
   /** Read what the file has past `offset`. True when a record was applied. */
@@ -762,6 +828,20 @@ export class Track {
     try { fh = await open(this.file, 'r') } catch { return false }
     try {
       const { size } = await fh.stat()
+      // A stored last-sent position is for one file at one length or more. None, another file, or a
+      // shorter one, is not what was sent from: the window stays on time.
+      // A FILE SHORTER THAN ITS STORED POSITION was truncated or rewritten: the offset names nothing
+      // in it now, and every record below it would be dropped at emit as sent (review #4218 L2).
+      const stored = this.sent?.get(this.followedId())
+      if (stored && stored.file === this.file && size < stored.offset) this.sent?.drop(this.followedId(), this.file)
+      const r = this.replay
+      if (r?.lookup !== undefined) {
+        const { lookup, ...rest } = r
+        const p = this.sent?.get(lookup)
+        this.replay = p && p.file === this.file && size >= p.offset
+          ? { sinceMs: r.sinceMs, belowOffset: p.offset, byOffset: true }
+          : rest
+      }
       // A file that shrank was rotated or truncated: re-read from zero rather than seek past
       // its own end and then never see anything again.
       //
@@ -817,10 +897,17 @@ export class Track {
           try { v = JSON.parse(line) } catch { continue /* not JSON — skip the line, keep the offset */ }
           if (!v || typeof v !== 'object') continue
           this.replaying = this.isReplay(v, at)
+          this.recordAt = at
+          const promptBefore = this.lastPromptAt
+          this.skipping = this.replaying && !!this.replay?.byOffset && at >= this.replay.belowOffset && (v.forkedFrom === undefined || v.forkedFrom === null)
+          this.stale = this.isStale(v)
           try { this.apply(v); processed = true } catch { /* a record this tailer cannot read */ }
           // A replayed prompt is not a new one (`isReplay`).
           if (this.replaying) this.emittedPromptAt = this.lastPromptAt
+          else if (this.lastPromptAt !== promptBefore) this.promptMark = this.mark()
           this.replaying = false
+          this.skipping = false
+          this.stale = false
         }
         this.offset += start
         budget -= start
@@ -828,10 +915,12 @@ export class Track {
       }
       this.caughtUp = this.offset >= size
       if (processed) this.dirty = true
+      this.readMarks.set(this.followedId(), { file: this.file, offset: this.offset })
       // The session moved to another file: read that one from its start. It opens with a copy of
       // this one's history, so the derived state is rebuilt from it, as after a rotation. Once the old
       // file is read to its end, as when it was read in one piece.
       if (this.moveTo && this.caughtUp) {
+        const movedTo = this.moveTo
         this.caughtUp = false
         this.continuedIn = this.moveTo
         this.moveTo = null
@@ -839,8 +928,15 @@ export class Track {
         this.adopted = false
         this.file = null
         this.offset = 0
-        // The copied history is not new either; what was written after the move is.
-        this.replay = { sinceMs: this.moveAtMs || Date.now(), belowOffset: Number.MAX_SAFE_INTEGER }
+        // The copied history is not new either; what was written after the move is. Unless a run
+        // already sent from the new file: then its stored position is the boundary there, looked up
+        // on its first read (review #4215 L2).
+        // On a resumed lane the move may be days old; what the new file holds from before this spawn
+        // was written by an earlier process, so the window starts no earlier than the spawn, as the
+        // constructor's does (review #4218 L1). On a live lane the move comes after the spawn.
+        const movedAt = this.moveAtMs || Date.now()
+        const sinceMs = this.track.resumed || this.track.resumeInto ? Math.max(movedAt, this.spawnedAtMs) : movedAt
+        this.replay = { sinceMs, belowOffset: Number.MAX_SAFE_INTEGER, ...(this.sent ? { lookup: movedTo } : {}) }
         this.resetForReread()
         this.dirty = true
       }
@@ -990,10 +1086,10 @@ export class Track {
           // unrecognised is a FAILURE — so swallowing the empty case here would turn the one
           // outcome that must not be lost into silence.
           if (!this.replaying) {
-            this.pendingDeliveries.push({
+            this.pendingDeliveries.push({ ...this.mark(), ev: {
               sessionId: this.sessionId, terminalId: this.terminalId,
               to: sentTo, result: raw ?? '', ts: nowIso(),
-            })
+            } })
             this.dirty = true
           }
         }
@@ -1171,7 +1267,7 @@ export class Track {
       // such record has been seen on this machine, so the shape comes from the binary alone. Any
       // other assistant record means the model answered, so the wait is over. A record without a
       // timestamp sets nothing.
-      const limitAt = v.isApiErrorMessage === true && v.error === 'rate_limit' && !this.replaying ? ts : ''
+      const limitAt = v.isApiErrorMessage === true && v.error === 'rate_limit' && !this.stale ? ts : ''
       if (this.usageLimitAt !== limitAt) { this.usageLimitAt = limitAt; this.dirty = true }
       // EFFORT AS THE TRANSCRIPT REPORTS IT — a top-level sibling of `timestamp`, not something
       // inside `message`. Measured across 300 real transcripts: present on 68,972 of 69,022
@@ -1236,13 +1332,21 @@ export class Track {
         // considering one, not issuing it.
         if (btype === 'text' && !this.replaying) {
           for (const [role, task] of parseDispatches(s)) {
-            this.pendingDispatches.push({ id: directiveId(this.sessionId, role, task), sessionId: this.sessionId, terminalId: this.terminalId, role, task })
+            this.pendingDispatches.push({ ...this.mark(), ev: { id: directiveId(this.sessionId, role, task), sessionId: this.sessionId, terminalId: this.terminalId, role, task } })
             this.dirty = true
           }
           for (const [to, text] of parseReplies(s)) {
-            this.pendingReplies.push({ id: directiveId(this.sessionId, to, text), sessionId: this.sessionId, terminalId: this.terminalId, projectId: this.track.projectId, to, text, ts })
+            this.pendingReplies.push({ ...this.mark(), ev: { id: directiveId(this.sessionId, to, text), sessionId: this.sessionId, terminalId: this.terminalId, projectId: this.track.projectId, to, text, ts } })
             this.dirty = true
           }
+        } else if (btype === 'text' && this.skipping) {
+          const t = ts ? Date.parse(ts) : NaN
+          const base = {
+            sessionId: this.sessionId, terminalId: this.terminalId, projectId: this.track.projectId, limitMs: UNSENT_MAX_AGE_MS,
+            ...(ts ? { writtenAt: ts } : {}), ...(Number.isNaN(t) ? {} : { ageMs: Math.max(0, this.spawnedAtMs - t) }),
+          }
+          for (const [role, task] of parseDispatches(s)) this.pendingSkipped.push({ ...this.mark(), ev: { ...base, id: directiveId(this.sessionId, role, task), kind: 'dispatch', to: role, text: task } })
+          for (const [to, text] of parseReplies(s)) this.pendingSkipped.push({ ...this.mark(), ev: { ...base, id: directiveId(this.sessionId, to, text), kind: 'reply', to, text } })
         }
         if (s.trim()) this.pushNarration({ kind: btype as NarrationEntry['kind'], text: s, timestamp: ts, images: [] })
         continue
@@ -1394,6 +1498,9 @@ export interface TickOptions {
 export class Transcript extends EventEmitter {
   private readonly tracks = new Map<string, Track>()
   private timer: NodeJS.Timeout | null = null
+
+  /** `sent`: each conversation's last-sent position, kept across runs (`SentPositions`). */
+  constructor(private readonly sent: SentPositions = new SentPositions(null)) { super() }
   /** The pid of a terminal's pty once it has started (Terminals `ptyPid`). A lane's CLI is that
    *  process on every live lane probed, so its descriptor is `<pid>.json` (session-bus `laneDescriptor`). */
   ptyPidOf: (terminalId: string) => number | undefined = () => undefined
@@ -1401,7 +1508,8 @@ export class Transcript extends EventEmitter {
   pidAlive: (pid: number) => boolean = pidAlive
 
   register(terminalId: string, t: NewTrack): void {
-    if (!this.tracks.has(terminalId)) this.tracks.set(terminalId, new Track(terminalId, t))
+    if (this.tracks.has(terminalId)) return
+    this.tracks.set(terminalId, new Track(terminalId, t, Date.now(), this.sent))
   }
 
   /** The durable identity of a live pty — its Claude session id and project. Reported through
@@ -1498,8 +1606,10 @@ export class Transcript extends EventEmitter {
     this.timer = setInterval(() => { void this.nextTick(opts) }, opts.intervalMs ?? 1000)
   }
 
-  /** What the timer runs each interval: the started tick, or undefined when none was started. */
-  nextTick(opts: TickOptions, now = Date.now()): Promise<void> | undefined {
+  /** What the timer runs each interval: the started tick, or undefined when none was started.
+   *  `now` is `performance.now()`, which stops while the Mac sleeps: `Date.now()` does not, and a
+   *  tick waiting on a read across a sleep read as hung for hours on wake (review #4211 nit). */
+  nextTick(opts: TickOptions, now = performance.now()): Promise<void> | undefined {
     // NOT WHILE THE LAST TICK RUNS. Two ticks at once read the same track from the same offset and
     // apply its records twice; a slow read (a long history, a loaded disk) is when that happens.
     const run = this.running
@@ -1555,13 +1665,19 @@ export class Transcript extends EventEmitter {
     }
     for (const t of this.tracks.values()) {
       if (gen !== this.tickGen) break
-      if (t.ended || t.inTick) continue
+      if (t.inTick) continue
+      // AN ENDED LANE IS NOT READ AGAIN, but one that ended inside a tick that was left behind was
+      // never sent as ended (`nextTick`): that tick marked it dirty instead. Sent once, below
+      // (review #4211 L-b).
+      if (t.ended && !t.dirty) continue
       t.inTick = true
       // ONE LANE'S FAILURE IS ITS OWN. A throw here used to leave `tick` before the update was sent,
       // so every lane's phase stopped reaching the window, on every tick, for as long as the one
-      // lane kept failing (2026-12-17, `read`). The lane is skipped this tick and logged once.
+      // lane kept failing (2026-12-17, `read`). The lane is skipped this tick and logged once. The
+      // ended lane's session is built in here too (review #4215 N3).
       try {
-        await this.tickTrack(t, opts, busFor, changed)
+        if (t.ended) { t.dirty = false; changed.push(t.toSession(t.lastPhase || t.phase())) }
+        else await this.tickTrack(t, opts, busFor, changed)
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         if (t.tickError !== msg) {
@@ -1592,13 +1708,33 @@ export class Transcript extends EventEmitter {
       if (alive && !t.lastPhase && t.file && !t.caughtUp) return
 
       if (t.pending.length) { this.emit('chat', t.sessionId, t.pending.slice()); t.pending.length = 0 }
-      for (const d of t.pendingDispatches.splice(0)) this.emit('dispatch', d)
-      for (const r of t.pendingReplies.splice(0)) this.emit('reply', r)
-      for (const d of t.pendingDeliveries.splice(0)) this.emit('delivery', d)
-      if (t.lastPromptAt && t.lastPromptAt !== t.emittedPromptAt) {
-        t.emittedPromptAt = t.lastPromptAt
-        this.emit('prompt', { terminalId: t.terminalId, at: t.lastPromptAt } satisfies PromptEvent)
+      // Where these events were read up to is stored first, so a later resume sends none of them
+      // again and the ones after it once (`SentPositions`). Every file read since, under the id it
+      // was read as: a move's last read stores the old file's position (`readMarks`).
+      // AND NOTHING ALREADY SENT. Another track on the same conversation (a restart in place: the
+      // old track's last tick and the new track's first) may have sent a record since this one read
+      // it. Judged against the stored position before this track stores its own (review #4215 L1).
+      const unsent = (m: Omit<Marked<unknown>, 'ev'>): boolean => {
+        const p = this.sent.get(m.key)
+        return !(p && p.file === m.file && m.at < p.offset)
       }
+      const take = <T>(list: Marked<T>[]): T[] => list.splice(0).filter(unsent).map((m) => m.ev)
+      const promptDue = !!t.lastPromptAt && t.lastPromptAt !== t.emittedPromptAt
+      const promptSend = promptDue && (!t.promptMark || unsent(t.promptMark))
+      const dispatches = take(t.pendingDispatches)
+      const replies = take(t.pendingReplies)
+      const deliveries = take(t.pendingDeliveries)
+      const skipped = take(t.pendingSkipped)
+      if (promptDue || dispatches.length || replies.length || deliveries.length || skipped.length) {
+        for (const [id, m] of t.readMarks) this.sent.set(id, m.file, m.offset)
+        t.readMarks.clear()
+      }
+      for (const d of dispatches) this.emit('dispatch', d)
+      for (const r of replies) this.emit('reply', r)
+      for (const d of deliveries) this.emit('delivery', d)
+      for (const k of skipped) this.emit('skipped', k)
+      if (promptDue) t.emittedPromptAt = t.lastPromptAt
+      if (promptSend) this.emit('prompt', { terminalId: t.terminalId, at: t.lastPromptAt } satisfies PromptEvent)
 
       if (!alive) { t.ended = true; t.dirty = true }
 
