@@ -18,7 +18,7 @@ import { createInterface } from 'node:readline'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { operatorDir } from './store'
-import { SentPositions, type SentPosition } from './sent-positions'
+import { SentPositions } from './sent-positions'
 import { summarize, firstLine } from './tool-summary'
 import { parseDispatches, parseReplies, directiveId } from './directives'
 import { isApiRequestLine } from './usage'
@@ -576,9 +576,9 @@ export class Track {
 
   /** `spawnedAtMs`: when the pty this track follows was started. A resumed transcript still holds
    *  the background tasks of the process before it, which died with it and are never notified.
-   *  `sentOf`: how far each conversation's events were sent, by this run or an earlier one
+   *  `sent`: how far each conversation's events were sent, by this run or an earlier one
    *  (`SentPositions`). */
-  constructor(readonly terminalId: string, readonly track: NewTrack, readonly spawnedAtMs = Date.now(), private readonly sentOf?: (sessionId: string) => SentPosition | undefined) {
+  constructor(readonly terminalId: string, readonly track: NewTrack, readonly spawnedAtMs = Date.now(), private readonly sent?: Pick<SentPositions, 'get' | 'drop'>) {
     if (track.resumeInto && track.resumeInto !== track.claudeSessionId) {
       this.continuedIn = track.resumeInto
       this.adopted = true
@@ -596,7 +596,7 @@ export class Track {
     // or broken read never reached (review #4211 L-a). Looked up on the file's first read, not here:
     // on a restart in place the old track's last tick stores a newer position after this one is
     // registered (review #4215 L1).
-    if (this.replay && sentOf) this.replay = { ...this.replay, lookup: this.followedId() }
+    if (this.replay && sent) this.replay = { ...this.replay, lookup: this.followedId() }
   }
 
   /** The conversation to `--resume` when it is not the launch id: one the lane's own process moved
@@ -830,10 +830,14 @@ export class Track {
       const { size } = await fh.stat()
       // A stored last-sent position is for one file at one length or more. None, another file, or a
       // shorter one, is not what was sent from: the window stays on time.
+      // A FILE SHORTER THAN ITS STORED POSITION was truncated or rewritten: the offset names nothing
+      // in it now, and every record below it would be dropped at emit as sent (review #4218 L2).
+      const stored = this.sent?.get(this.followedId())
+      if (stored && stored.file === this.file && size < stored.offset) this.sent?.drop(this.followedId(), this.file)
       const r = this.replay
       if (r?.lookup !== undefined) {
         const { lookup, ...rest } = r
-        const p = this.sentOf?.(lookup)
+        const p = this.sent?.get(lookup)
         this.replay = p && p.file === this.file && size >= p.offset
           ? { sinceMs: r.sinceMs, belowOffset: p.offset, byOffset: true }
           : rest
@@ -932,7 +936,7 @@ export class Track {
         // constructor's does (review #4218 L1). On a live lane the move comes after the spawn.
         const movedAt = this.moveAtMs || Date.now()
         const sinceMs = this.track.resumed || this.track.resumeInto ? Math.max(movedAt, this.spawnedAtMs) : movedAt
-        this.replay = { sinceMs, belowOffset: Number.MAX_SAFE_INTEGER, ...(this.sentOf ? { lookup: movedTo } : {}) }
+        this.replay = { sinceMs, belowOffset: Number.MAX_SAFE_INTEGER, ...(this.sent ? { lookup: movedTo } : {}) }
         this.resetForReread()
         this.dirty = true
       }
@@ -1505,7 +1509,7 @@ export class Transcript extends EventEmitter {
 
   register(terminalId: string, t: NewTrack): void {
     if (this.tracks.has(terminalId)) return
-    this.tracks.set(terminalId, new Track(terminalId, t, Date.now(), (id) => this.sent.get(id)))
+    this.tracks.set(terminalId, new Track(terminalId, t, Date.now(), this.sent))
   }
 
   /** The durable identity of a live pty — its Claude session id and project. Reported through

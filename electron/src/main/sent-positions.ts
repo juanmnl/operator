@@ -48,6 +48,18 @@ export class SentPositions {
     this.map.delete(sessionId)
     this.map.set(sessionId, { file, offset })
     while (this.map.size > MAX_ENTRIES) this.map.delete(this.map.keys().next().value as string)
+    this.write()
+  }
+
+  /** Forget a conversation's position in `file`: the file is shorter than it, so it was truncated or
+   *  rewritten and the offset no longer names what was sent (review #4218 L2). */
+  drop(sessionId: string, file: string): void {
+    if (this.map.get(sessionId)?.file !== file) return
+    this.map.delete(sessionId)
+    this.write()
+  }
+
+  private write(): void {
     if (!this.path) return
     try {
       mkdirSync(dirname(this.path), { recursive: true })

@@ -4,7 +4,7 @@
 // new session id and write no `continued-in`. Found by id, the lane was lost: no descriptor, so the
 // write gate held it for good and no prompt was seen. Found by its pty's pid, it is not.
 import { describe, it, expect, afterAll, vi } from 'vitest'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BusSession } from './session-bus'
@@ -500,6 +500,24 @@ describe('the resume target (review F1)', () => {
     appendFileSync(fileOf(B), say(B, 'OPERATOR-DISPATCH [qa] new', iso(Date.now() + 10)))
     await t.tick(opts)
     expect(e.dispatch).toEqual(['new'])
+  })
+
+  // REVIEW #4218 L2 (probe Q5): after a file was truncated or rewritten under the same path, every new
+  // record below the old stored offset was dropped at emit as already sent.
+  it('a transcript rewritten shorter under the same path sends its new records (review #4218 Q5)', async () => {
+    const S = '7a1c0000-0000-4000-8000-000000000012'
+    const store = new SentPositions(null)
+    writeFileSync(fileOf(S), prompt(S, 'p', iso(Date.now() - 60_000)) + say(S, `OPERATOR-DISPATCH [qa] long ${'x'.repeat(4000)}`, iso(Date.now() - 59_000)))
+    const t = new Transcript(store)
+    t.register('q5', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1' })
+    const e = events(t)
+    const opts = { isAlive: () => true, isActive: () => false }
+    await t.tick(opts)
+    expect(e.dispatch).toHaveLength(1)
+    writeFileSync(fileOf(S), say(S, 'OPERATOR-DISPATCH [qa] after the rewrite', iso(Date.now())))
+    await t.tick(opts)
+    expect(e.dispatch.slice(1)).toEqual(['after the rewrite'])
+    expect(store.get(S)?.offset).toBe(statSync(fileOf(S)).size)
   })
 
   it('a stored position past the end of the file is not this file\'s: the spawn time is the boundary', async () => {
