@@ -768,6 +768,10 @@ export interface DispatchRecord {
     // (transcript `UNSENT_MAX_AGE_MS`) or at an unknown time. Never sent and never retried: shown so
     // the person can send it again by hand if it still applies (review #4215 M1). Terminal.
     | 'stale'
+  /** On a `stale` record only: the id the skipped directive or reply would have carried. Kept apart
+   *  from `id` and `replyId` so that the same directive sent live later is its own record, and used
+   *  only so the same skip is not logged twice (review #4218 R1). */
+  skippedId?: string
   /** THE BRAKE'S OWN SENTENCE, when one stopped this. `evaluateDelivery`'s `block()` already
    *  writes these as prose to a human — "…so that pair is suspended for 5 minutes. Other lanes
    *  are unaffected." — and until now they were shown NOWHERE. Persisted rather than regenerated:

@@ -194,14 +194,40 @@ function ageText(ms: number): string {
 export function skippedDirectiveRecord(k: SkippedDirective, fromRoleId: string | undefined, now: string): DispatchRecord {
   const age = k.ageMs === undefined ? 'at an unknown time' : `${ageText(k.ageMs)} before the resume`
   const what = k.kind === 'reply' ? 'reply' : 'dispatch'
+  // ITS OWN ID, and no `replyId`. With the directive's id, the same directive sent live later (as
+  // the note asks) matched this row: the reply guard dropped it, an outcome update rewrote this row,
+  // and approve or dismiss found this row first (review #4218 R1).
   return {
-    id: k.id,
+    id: `stale:${k.id}`,
+    skippedId: k.id,
     at: now,
     fromRoleId,
     toRoleId: k.kind === 'dispatch' ? k.to : undefined,
     task: k.text,
     outcome: 'stale',
-    ...(k.kind === 'reply' ? { replyId: k.id } : {}),
     note: `This ${what} from ${fromRoleId ?? 'a lane'} to ${k.to} was written ${age} and no run of Operator sent it. It was found when the lane resumed. It is older than ${ageText(k.limitMs)}, so it was not sent. Send it again by hand if it still applies.`,
   }
+}
+
+// LOOKUPS BY A DISPATCH'S ID OR A REPLY'S ID. None of them matches a `stale` record: it describes a
+// directive that was never sent and must not be acted on as one (review #4218 R1).
+
+/** The record a Comms action (approve, dismiss, retry, route) acts on. */
+export function findDispatch(records: readonly DispatchRecord[] | undefined, id: string): DispatchRecord | undefined {
+  return records?.find((d) => d.id === id && d.outcome !== 'stale')
+}
+
+/** Was this reply already delivered or refused? The durable guard against delivering it twice. */
+export function replyRecorded(records: readonly DispatchRecord[] | undefined, replyId: string): boolean {
+  return !!records?.some((d) => d.replyId === replyId && d.outcome !== 'stale')
+}
+
+/** `records` with the outcome of the record `id` changed. */
+export function withOutcome(records: readonly DispatchRecord[], id: string, outcome: DispatchRecord['outcome'], toRoleId?: string): DispatchRecord[] {
+  return records.map((d) => (d.id === id && d.outcome !== 'stale' ? { ...d, outcome, toRoleId: toRoleId ?? d.toRoleId } : d))
+}
+
+/** Is this skipped directive already in the log? */
+export function skipLogged(records: readonly DispatchRecord[] | undefined, directiveId: string): boolean {
+  return !!records?.some((d) => d.skippedId === directiveId)
 }
