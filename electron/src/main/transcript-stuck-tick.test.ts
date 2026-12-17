@@ -20,7 +20,7 @@ import type { AgentSession } from '../../../src/shared/types'
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-stuck-tick-test-'))
 process.env.HOME = SANDBOX
 process.env.OPERATOR_DIR = join(SANDBOX, 'operator-home')
-const { Transcript, Track, READ_CHUNK_BYTES, READ_BUDGET_BYTES } = await import('./transcript')
+const { Transcript, Track, READ_CHUNK_BYTES, READ_BUDGET_BYTES, TICK_STUCK_MS } = await import('./transcript')
 
 const COORD = '75ff90e0-0000-4000-8000-000000000001'
 const WOKEN = '90342050-0000-4000-8000-000000000002'
@@ -132,5 +132,67 @@ describe('reading a long transcript in pieces', () => {
     expect(lastSent('t4')).toBeUndefined()
     for (let i = 0; i < 5 && !lastSent('t4'); i++) await tick()
     expect(updates.flat().filter((s) => s.terminalId === 't4').map((s) => s.phase)).toEqual(['waiting'])
+  })
+})
+
+// REVIEW #4208 L1: the guard against overlapping ticks had no watchdog. A tick that never settled
+// (a hung read on a stalled mount, say) would have skipped every later tick with nothing logged.
+describe('a tick that hangs (review #4208 L1)', () => {
+  /** The woken lane's read never settles until `release` is called. */
+  function wokenLaneHangs() {
+    const poll = Track.prototype.poll
+    let release = () => {}
+    const calls: string[] = []
+    vi.spyOn(Track.prototype, 'poll').mockImplementation(function (this: InstanceType<typeof Track>) {
+      calls.push(this.terminalId)
+      if (this.terminalId === 't2') return new Promise<void>((r) => { release = r })
+      return poll.call(this)
+    })
+    return { release: () => release(), calls }
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 20))
+
+  it('is logged with its lane after 30 s, and the next tick serves the other lanes without it', async () => {
+    writeFileSync(join(dir, `${COORD}.jsonl`), FIXTURE.join('\n') + '\n')
+    writeFileSync(join(dir, `${WOKEN}.jsonl`), rec(WOKEN, { type: 'user', timestamp: '2026-12-17T06:12:25.000Z', message: { role: 'user', content: 'x' } }))
+    const { t, updates, lastSent } = setUp()
+    const logs: string[] = []
+    const opts = { isAlive: () => true, isActive: () => false, logPhase: (l: string) => { logs.push(l) } }
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    t.register('t101', { claudeSessionId: COORD, cwd: '/Users/dev/thing', projectId: 'p1' })
+    t.register('t2', { claudeSessionId: WOKEN, cwd: '/Users/dev/thing', projectId: 'p1' })
+    const hang = wokenLaneHangs()
+
+    const start = 1_000_000
+    expect(t.nextTick(opts, start)).toBeDefined()
+    await settle()
+    // The coordinator was read, but the tick is stuck on t2 and has sent nothing.
+    expect(updates).toEqual([])
+    // Under 30 s, the guard holds as before: no second tick, nothing logged.
+    expect(t.nextTick(opts, start + 10_000)).toBeUndefined()
+    expect(logs).toEqual([])
+
+    const next = t.nextTick(opts, start + TICK_STUCK_MS)
+    expect(next).toBeDefined()
+    expect(logs).toEqual(['tick running=30s lane=t2: the next tick starts and skips that lane'])
+    await next
+    expect(lastSent('t101')?.phase).toBe('waiting')
+    // The hung lane was not read a second time alongside the hung read.
+    expect(hang.calls.filter((id) => id === 't2')).toEqual(['t2'])
+    // That tick finished: the guard is back to one tick at a time.
+    expect(t.nextTick(opts, start + TICK_STUCK_MS + 1_000)).toBeDefined()
+    await settle()
+    expect(logs).toHaveLength(1)
+
+    // The old tick settles at last. It sends nothing (later ticks have sent since); its lane goes
+    // out with the next tick.
+    const sent = updates.length
+    hang.release()
+    await settle()
+    expect(updates.length).toBe(sent)
+    expect(lastSent('t2')).toBeUndefined()
+    vi.mocked(Track.prototype.poll).mockRestore()
+    await t.nextTick(opts, start + TICK_STUCK_MS + 2_000)
+    expect(lastSent('t2')?.phase).toBeDefined()
   })
 })

@@ -359,6 +359,9 @@ export const DESCRIPTOR_BUSY_AFTER_MS = 5_000
 /** How long the transcript's phase and the descriptor may disagree before it is logged, once per lane
  *  and pair of values (`TickOptions.logPhase`). */
 export const PHASE_DISAGREE_LOG_MS = 30_000
+/** A tick still running after this long is logged, and the next one starts without waiting for it
+ *  (`Transcript.nextTick`). A tick reads local files and takes milliseconds to a few seconds. */
+export const TICK_STUCK_MS = 30_000
 
 /** THE CLI'S OWN DESCRIPTOR BREAKS A TIE between the transcript and the pty (2026-12-17).
  *
@@ -433,6 +436,8 @@ export class Track {
   caughtUp = false
   /** The last error `tick` met on this lane, so it is logged once (`Transcript.tick`). */
   tickError: string | undefined = undefined
+  /** A tick is on this lane now. Another tick skips it (`Transcript.nextTick`). */
+  inTick = false
   /** Since when the descriptor has said `busy` while the transcript said `waiting` (`descriptorPhase`). */
   busyWhileWaitingSince: number | undefined = undefined
   /** The transcript's phase and the descriptor's status while they disagree, and since when. */
@@ -1490,15 +1495,35 @@ export class Transcript extends EventEmitter {
    *  need for two booleans (and untestable without one). */
   start(opts: TickOptions & { intervalMs?: number }): void {
     if (this.timer) return
+    this.timer = setInterval(() => { void this.nextTick(opts) }, opts.intervalMs ?? 1000)
+  }
+
+  /** What the timer runs each interval: the started tick, or undefined when none was started. */
+  nextTick(opts: TickOptions, now = Date.now()): Promise<void> | undefined {
     // NOT WHILE THE LAST TICK RUNS. Two ticks at once read the same track from the same offset and
     // apply its records twice; a slow read (a long history, a loaded disk) is when that happens.
-    this.timer = setInterval(() => {
-      if (this.ticking) return
-      this.ticking = true
-      void this.tick(opts).finally(() => { this.ticking = false })
-    }, opts.intervalMs ?? 1000)
+    const run = this.running
+    if (run) {
+      if (now - run.startedAt < TICK_STUCK_MS) return undefined
+      // UNLESS IT HANGS. A tick that never settles would skip every later one with nothing logged,
+      // which is how the 2026-12-17 outage looked from outside (review #4208 L1). It is logged with
+      // the lane it is on and left behind: the next tick skips that lane (`inTick`) and serves the
+      // rest, and the old one stops at its next lane and sends nothing (`tickGen`).
+      const lanes = [...this.tracks.values()].filter((t) => t.inTick).map((t) => t.terminalId)
+      const line = `tick running=${Math.round((now - run.startedAt) / 1000)}s lane=${lanes.join(',') || 'none'}: the next tick starts and skips that lane`
+      console.warn(`[transcript] ${line}`)
+      opts.logPhase?.(line)
+      this.tickGen++
+      // What the old tick read before it hung was never sent: the next one sends every lane.
+      for (const t of this.tracks.values()) if (!t.ended) t.dirty = true
+    }
+    const mine = { startedAt: now }
+    this.running = mine
+    return this.tick(opts).finally(() => { if (this.running === mine) this.running = null })
   }
-  private ticking = false
+  private running: { startedAt: number } | null = null
+  /** Moves on when a hung tick is left behind (`nextTick`), so that tick knows it was. */
+  private tickGen = 0
 
   stop(): void {
     if (this.timer) { clearInterval(this.timer); this.timer = null }
@@ -1510,6 +1535,7 @@ export class Transcript extends EventEmitter {
     // (measured 2026-12-05), sent about once a second while any lane worked. The window folds the
     // changes into its list (renderer lib/session-merge); `sessions()` still returns all of them.
     const changed: AgentSession[] = []
+    const gen = this.tickGen
     // ONCE PER TICK, for every lane: one directory read, not one per track.
     const readDir = async (dir?: string): Promise<BusSession[] | null> => {
       try {
@@ -1528,7 +1554,9 @@ export class Transcript extends EventEmitter {
       return others.get(dir) ?? null
     }
     for (const t of this.tracks.values()) {
-      if (t.ended) continue
+      if (gen !== this.tickGen) break
+      if (t.ended || t.inTick) continue
+      t.inTick = true
       // ONE LANE'S FAILURE IS ITS OWN. A throw here used to leave `tick` before the update was sent,
       // so every lane's phase stopped reaching the window, on every tick, for as long as the one
       // lane kept failing (2026-12-17, `read`). The lane is skipped this tick and logged once.
@@ -1540,7 +1568,15 @@ export class Transcript extends EventEmitter {
           t.tickError = msg
           console.warn(`[transcript] lane ${t.terminalId} (session ${t.continuedIn ?? t.sessionId}) could not be read: ${msg}`)
         }
+      } finally {
+        t.inTick = false
       }
+    }
+    if (gen !== this.tickGen) {
+      // LEFT BEHIND (`nextTick`): later ticks have sent since, and this one's sessions may be older
+      // than theirs. Its lanes go out with the next tick instead.
+      for (const s of changed) { const t = s.terminalId ? this.tracks.get(s.terminalId) : undefined; if (t) t.dirty = true }
+      return
     }
     if (changed.length) this.emit('sessions', changed)
   }
