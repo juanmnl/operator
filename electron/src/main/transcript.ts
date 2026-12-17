@@ -57,6 +57,9 @@ export interface NewTrack {
   /** Resumed into another conversation than `claudeSessionId` (AgentSession `resumeId`): its file
    *  is read from the start, as after an adoption, and the lane keeps `claudeSessionId` as its key. */
   resumeInto?: string
+  /** Started with `--resume` (any resume: a wake, a restart, a relaunch). Its file already holds
+   *  the conversation's earlier turns, which were announced when they were written. */
+  resumed?: boolean
 }
 
 
@@ -541,6 +544,11 @@ export class Track {
       this.adopted = true
       // The resumed conversation's records were written by earlier processes. Those written while
       // this lane followed it were announced then; the rest never were this lane's events.
+      this.replay = { sinceMs: spawnedAtMs, belowOffset: Number.MAX_SAFE_INTEGER }
+    } else if (track.resumed) {
+      // A RESUME ON THE LAUNCH ID IS A REPLAY TOO. Its file is read from the start, and without a
+      // window every old directive, reply, delivery and the last prompt fired again, and only the
+      // renderer's seen-list (the last 500 ids) kept them from being acted on (review #4208 L2).
       this.replay = { sinceMs: spawnedAtMs, belowOffset: Number.MAX_SAFE_INTEGER }
     }
   }

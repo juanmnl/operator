@@ -266,6 +266,55 @@ describe('the resume target (review F1)', () => {
     expect(e.prompt).toEqual([])
   })
 
+  it('a lane resumed on its launch id re-emits nothing from before its spawn (review #4208 L2)', async () => {
+    const old = Date.now() - 60_000
+    const RESUMED = '7a1c0000-0000-4000-8000-000000000007'
+    writeFileSync(fileOf(RESUMED),
+      prompt(RESUMED, 'work before the suspend', iso(old))
+      + say(RESUMED, 'OPERATOR-DISPATCH [qa] old task\nOPERATOR-REPLY [operator] old reply', iso(old + 1000))
+      + sendCall(RESUMED, 'toolu_before', 'operator-a20b--qa', iso(old + 2000))
+      + sendResult(RESUMED, 'toolu_before', iso(old + 3000))
+      + usageLimit(RESUMED, iso(old + 4000))
+      + turnEnd(RESUMED, iso(old + 5000)))
+    const t = new Transcript()
+    t.ptyPidOf = () => PTY
+    t.register('r3', { claudeSessionId: RESUMED, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    const e = events(t)
+    await tick(t, [desc({ sessionId: RESUMED })])
+    await tick(t, [desc({ sessionId: RESUMED })])
+    // The history is read: the old turn is in the messages.
+    expect(texts(t)).toContain('work before the suspend')
+    expect(t.sessions()[0].id).toBe(RESUMED)
+    expect(t.sessions()[0].resumeId).toBeUndefined()
+    expect(e).toEqual({ dispatch: [], reply: [], delivery: [], prompt: [] })
+    expect(t.sessions()[0].usageLimitAt).toBeUndefined()
+
+    // What the resumed process writes fires as usual.
+    const now = Date.now()
+    appendFileSync(fileOf(RESUMED),
+      prompt(RESUMED, 'new work', iso(now))
+      + say(RESUMED, 'OPERATOR-DISPATCH [qa] new task\nOPERATOR-REPLY [operator] new reply', iso(now + 1))
+      + sendCall(RESUMED, 'toolu_after', 'operator-a20b--qa', iso(now + 2))
+      + sendResult(RESUMED, 'toolu_after', iso(now + 3)))
+    await tick(t, [desc({ sessionId: RESUMED })])
+    expect(e.dispatch).toEqual(['new task'])
+    expect(e.reply).toEqual(['new reply'])
+    expect(e.delivery).toEqual(['operator-a20b--qa'])
+    expect(e.prompt).toEqual([iso(now)])
+  })
+
+  it('without `resumed` the same file is a new lane\'s and its records fire (the window is only for a resume)', async () => {
+    const old = Date.now() - 60_000
+    const FRESH = '7a1c0000-0000-4000-8000-000000000008'
+    writeFileSync(fileOf(FRESH), prompt(FRESH, 'p', iso(old)) + say(FRESH, 'OPERATOR-DISPATCH [qa] task', iso(old + 1000)))
+    const t = new Transcript()
+    t.ptyPidOf = () => PTY
+    t.register('r4', { claudeSessionId: FRESH, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340' })
+    const e = events(t)
+    await tick(t, [desc({ sessionId: FRESH })])
+    expect(e.dispatch).toEqual(['task'])
+  })
+
   it('a continued-in move (a background session) is not a resume target', async () => {
     const MOVED = '7a1c0000-0000-4000-8000-000000000006'
     writeFileSync(fileOf(LAUNCH), prompt(LAUNCH, 'p', iso(Date.now() - 5000))
