@@ -1536,8 +1536,10 @@ export class Transcript extends EventEmitter {
     this.timer = setInterval(() => { void this.nextTick(opts) }, opts.intervalMs ?? 1000)
   }
 
-  /** What the timer runs each interval: the started tick, or undefined when none was started. */
-  nextTick(opts: TickOptions, now = Date.now()): Promise<void> | undefined {
+  /** What the timer runs each interval: the started tick, or undefined when none was started.
+   *  `now` is `performance.now()`, which stops while the Mac sleeps: `Date.now()` does not, and a
+   *  tick waiting on a read across a sleep read as hung for hours on wake (review #4211 nit). */
+  nextTick(opts: TickOptions, now = performance.now()): Promise<void> | undefined {
     // NOT WHILE THE LAST TICK RUNS. Two ticks at once read the same track from the same offset and
     // apply its records twice; a slow read (a long history, a loaded disk) is when that happens.
     const run = this.running

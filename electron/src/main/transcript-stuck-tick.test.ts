@@ -196,6 +196,27 @@ describe('a tick that hangs (review #4208 L1)', () => {
     expect(lastSent('t2')?.phase).toBeDefined()
   })
 
+  // REVIEW #4211 nit: the age was measured with `Date.now()`, which counts a Mac sleep.
+  it('the wall clock jumping, as across a sleep, does not read as a hung tick', async () => {
+    writeFileSync(join(dir, `${WOKEN}.jsonl`), rec(WOKEN, { type: 'user', timestamp: '2026-12-17T06:12:25.000Z', message: { role: 'user', content: 'x' } }))
+    const { t } = setUp()
+    const logs: string[] = []
+    const opts = { isAlive: () => true, isActive: () => false, logPhase: (l: string) => { logs.push(l) } }
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    t.register('t2', { claudeSessionId: WOKEN, cwd: '/Users/dev/thing', projectId: 'p1' })
+    const hang = wokenLaneHangs()
+    const wall = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(wall)
+    expect(t.nextTick(opts)).toBeDefined()
+    await settle()
+    // Two hours of sleep: the wall clock moved, the monotonic one did not.
+    vi.spyOn(Date, 'now').mockReturnValue(wall + 7_200_000)
+    expect(t.nextTick(opts)).toBeUndefined()
+    expect(logs).toEqual([])
+    hang.release()
+    await settle()
+  })
+
   // REVIEW #4211 L-b: the tick that was left behind ended the lane and was the only one to send it.
   it('a lane that ends inside the tick that was left behind is sent as ended once', async () => {
     writeFileSync(join(dir, `${WOKEN}.jsonl`), rec(WOKEN, { type: 'user', timestamp: '2026-12-17T06:12:25.000Z', message: { role: 'user', content: 'x' } }))
