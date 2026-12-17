@@ -349,6 +349,47 @@ const asTodoStatus = (v: unknown): TodoItem['status'] =>
 
 const cap = (s: string, n: number): string => ([...s].length > n ? `${[...s].slice(0, n).join('')}…` : s)
 
+/** How long Claude Code's descriptor must say `busy` while the transcript says `waiting` before the
+ *  lane reads `running` (`descriptorPhase`). A turn's first record reaches the file within a second
+ *  or two of the descriptor going busy, so a few seconds of disagreement is ordinary. */
+export const DESCRIPTOR_BUSY_AFTER_MS = 5_000
+/** How long the transcript's phase and the descriptor may disagree before it is logged, once per lane
+ *  and pair of values (`TickOptions.logPhase`). */
+export const PHASE_DISAGREE_LOG_MS = 30_000
+
+/** THE CLI'S OWN DESCRIPTOR BREAKS A TIE between the transcript and the pty (2026-12-17).
+ *
+ *  - The turn has ended (`turn_duration`, no turn since) and the descriptor says `idle` or `shell`
+ *    (a background command): `waiting`, whatever the pty prints. A lane holding a dev server keeps
+ *    printing, and pty output read as a turn kept such lanes `running` for hours on the rail.
+ *    Not in the seconds after a Return (`submittedRecently`), when the next turn may have begun
+ *    before its record is written.
+ *  - The descriptor has said `busy` for `DESCRIPTOR_BUSY_AFTER_MS` while the transcript says
+ *    `waiting` and shows no turn end: `running`. Not between turns: Claude Code compacts an idle lane
+ *    without writing anything until the compaction is done (52 s in a sample), and that wait reads
+ *    `waiting` (0.28.3), whatever the descriptor says during it.
+ *
+ *  No descriptor, or a status this does not know, changes nothing. */
+export function descriptorPhase(phase: string, status: string | undefined, o: {
+  turnEnded: boolean
+  submittedRecently: boolean
+  /** Since when the descriptor has said `busy` while the transcript said `waiting`. */
+  busySinceMs: number | undefined
+  nowMs: number
+}): string {
+  if (status === 'idle' || status === 'shell') {
+    return phase === 'running' && o.turnEnded && !o.submittedRecently ? 'waiting' : phase
+  }
+  if (status === 'busy' && phase === 'waiting' && !o.turnEnded && o.busySinceMs !== undefined && o.nowMs - o.busySinceMs >= DESCRIPTOR_BUSY_AFTER_MS) return 'running'
+  return phase
+}
+
+/** Do the transcript's phase and the descriptor's status say opposite things? */
+export function phaseDisagrees(phase: string, status: string | undefined): boolean {
+  if (status === 'idle' || status === 'shell') return phase === 'running' || phase === 'compacting'
+  return status === 'busy' && phase === 'waiting'
+}
+
 /** One live session's derived state.
  *
  *  EXPORTED, and `apply` with it, so this tailer can be driven from a test the way the Rust one
@@ -389,6 +430,12 @@ export class Track {
   caughtUp = false
   /** The last error `tick` met on this lane, so it is logged once (`Transcript.tick`). */
   tickError: string | undefined = undefined
+  /** Since when the descriptor has said `busy` while the transcript said `waiting` (`descriptorPhase`). */
+  busyWhileWaitingSince: number | undefined = undefined
+  /** The transcript's phase and the descriptor's status while they disagree, and since when. */
+  disagreement: { key: string; sinceMs: number } | undefined = undefined
+  /** Disagreements already logged for this lane, by pair of values (`PHASE_DISAGREE_LOG_MS`). */
+  readonly disagreementsLogged = new Set<string>()
   lastPhase = ''
   summary: string | null = null
   startedAt: string | null = null
@@ -1322,6 +1369,9 @@ export interface TickOptions {
   /** Every live descriptor, one per file (session-bus `readBusDescriptors`); used in place of
    *  `busSessions` when given, since a lane is found by its process (`laneDescriptor`). */
   busDescriptors?: (dir?: string) => Promise<BusSession[]>
+  /** One line when a lane's transcript phase and its descriptor disagree for `PHASE_DISAGREE_LOG_MS`
+   *  (main phase-log). */
+  logPhase?: (line: string) => void
 }
 
 /** Registry + tailer. `terminalSpawn` registers; the loop reads.
@@ -1528,7 +1578,8 @@ export class Transcript extends EventEmitter {
       // record. `canAnnounceTo` refuses a running lane, so its reports waited, 54 of them for more
       // than two hours. The one case where pty output after a turn end IS a turn is the second
       // between Enter and the prompt's record reaching the file, which `submittedRecently` covers.
-      const betweenTurns = t.turnEnded && !(opts.submittedRecently?.(t.terminalId) ?? false)
+      const submitted = opts.submittedRecently?.(t.terminalId) ?? false
+      const betweenTurns = t.turnEnded && !submitted
       // AND `asking`. The question dialog is drawn in the pty and redraws as the user moves through
       // its options, so the pty is hot exactly while the user is reading the question. The
       // transcript is authoritative here: the tool_use is written and its result is not.
@@ -1558,6 +1609,22 @@ export class Transcript extends EventEmitter {
         t.busPid = desc.pid
         t.descriptorSeen = true
         if (desc.status === 'waiting') t.lastWaitingAt = Date.now()
+      }
+      if (desc && !t.ended) {
+        const now = Date.now()
+        const tailer = phase
+        t.busyWhileWaitingSince = desc.status === 'busy' && phase === 'waiting' && !t.turnEnded ? (t.busyWhileWaitingSince ?? now) : undefined
+        phase = descriptorPhase(phase, desc.status, { turnEnded: t.turnEnded, submittedRecently: submitted, busySinceMs: t.busyWhileWaitingSince, nowMs: now })
+        // Logged when the two disagree for `PHASE_DISAGREE_LOG_MS`, with both values and what was shown.
+        const key = phaseDisagrees(tailer, desc.status) ? `${tailer}/${desc.status}` : undefined
+        if (key !== t.disagreement?.key) t.disagreement = key ? { key, sinceMs: now } : undefined
+        if (t.disagreement && now - t.disagreement.sinceMs >= PHASE_DISAGREE_LOG_MS && !t.disagreementsLogged.has(t.disagreement.key)) {
+          t.disagreementsLogged.add(t.disagreement.key)
+          opts.logPhase?.(`lane=${t.terminalId} session=${t.continuedIn ?? t.sessionId} transcript=${tailer} descriptor=${desc.status} shown=${phase} turnEnded=${t.turnEnded} for=${Math.round((now - t.disagreement.sinceMs) / 1000)}s`)
+        }
+      } else {
+        t.busyWhileWaitingSince = undefined
+        t.disagreement = undefined
       }
       const w = t.ended ? null : waitingState(desc, t.spawnedAtMs)
       if (w?.phase) phase = w.phase
