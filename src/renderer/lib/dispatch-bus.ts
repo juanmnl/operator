@@ -21,6 +21,7 @@ import { evaluateDelivery, deliveryPrefix, laneKey, type BlockReason, type Deliv
 import { routeDispatch, dispatchNeedsApproval, type RoutableTab } from './dispatch'
 import { finishingReason, watchFor, type FinishingWatch } from './retire-watch'
 import { replyPrefix } from '../../shared/prompt-kind'
+import { laneBusName } from './bus-name'
 
 /** What a lane is told to do next. */
 export type DispatchOutcome = 'send' | 'launching' | 'refused'
@@ -81,6 +82,8 @@ export interface DispatchRequest {
  *  what `routeDispatch` matches on; the session uuid is what `session-bus` addresses by. */
 export interface BusLane extends RoutableTab {
   claudeSessionId?: string
+  /** Which lane of its role this is, for its bus name (`laneBusName`). */
+  fanIndex?: number
 }
 
 export interface DispatchContext {
@@ -91,6 +94,9 @@ export interface DispatchContext {
   lanes: readonly BusLane[]
   /** Bus addresses by Claude session uuid, from `session-bus`. */
   addresses: ReadonlyMap<string, string>
+  /** Each live lane's own process by terminal id, from its pty pid's descriptor (main
+   *  `openDispatches`): where a lane is reached when its tab has no Claude session id. */
+  byTerminal?: ReadonlyMap<string, { address: string }>
   brakes: DeliveryState
   chatterPaused: boolean
   now: number
@@ -282,11 +288,20 @@ function sendTo(
     }
   }
 
-  const to = lane?.claudeSessionId ? ctx.addresses.get(lane.claudeSessionId) : undefined
+  // BY THE TAB'S SESSION ID, ELSE BY THE LANE'S OWN PROCESS. The tab learns its id from the tailer's
+  // first update; on 2026-12-17 a woken lane's tab never got it, and two dispatches were refused for
+  // 26 minutes while the descriptor of its pty's process named the right session and socket.
+  const own = ctx.byTerminal?.get(lane.id)
+  const to = (lane.claudeSessionId ? ctx.addresses.get(lane.claudeSessionId) : undefined) ?? own?.address
   if (!to) {
     // ON THE ROSTER AND RUNNING, but not on the bus — it has not finished starting, or it exited
     // without Operator noticing. Refusing beats handing back an address assembled from a pid,
     // which would look valid and refuse to connect.
+    //
+    // THE REFUSAL NAMES THE BUS NAME THE LANE WAS STARTED WITH (`--name`), so the caller can
+    // `SendMessage` it once it is up rather than wait on Operator (the mantel coordinator found it by
+    // hand on 2026-12-17).
+    const name = ctx.project && lane.roleId ? laneBusName(ctx.project, lane.roleId, lane.fanIndex ?? 1) : undefined
     return {
       // NOTHING WAS SENT, so nothing is charged. Returning the evaluated state counted a dispatch
       // to a lane that had not finished starting against the sender's budget, and a retry loop
@@ -294,7 +309,8 @@ function sendTo(
       brakes: ctx.brakes,
       verdict: {
         outcome: 'refused',
-        reason: `${targetRoleId} is running but not reachable on the session bus yet`,
+        reason: `${targetRoleId} is running but not reachable on the session bus yet. Nothing was sent.`
+          + (name ? ` Its session bus name is "${name}": SendMessage to that name reaches it once it is up.` : ''),
       },
     }
   }

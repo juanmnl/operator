@@ -2250,6 +2250,7 @@ export function DashboardView() {
       // not sent new work in the directory it just gave up.
       try { pendingReleasesRef.current = liveReleases(await window.operator.pendingReleases()) } catch { /* keep the last read */ }
       const addresses = new Map(open.addresses.map((a) => [a.sessionId, a.address]))
+      const byTerminal = new Map((open.lanes ?? []).map((l) => [l.terminalId, { address: l.address }]))
       for (const r of open.requests) {
         // Read per request, not once per tick: an earlier request in this loop may have retired a
         // lane or launched one, and `answerDispatch` awaits between them (review L3).
@@ -2285,6 +2286,7 @@ export function DashboardView() {
             otherProjectPaths: projs.filter((x) => x.id !== projectId).map((x) => x.path),
             lanes,
             addresses,
+            byTerminal,
             brakes: deliveryStateRef.current,
             chatterPaused: chatterPausedRef.current,
             now: Date.now(),
@@ -5503,7 +5505,11 @@ export function DashboardView() {
           worktreeBase: t.worktreeBase,
           sourceCwd: t.sourceCwd,
           // A suspended tab's tracked session is gone with its pty; the tab holds the id it resumes.
-          claudeSessionId: hook?.id ?? t.resumeSessionId,
+          // A lane woken or restarted a moment ago has neither until the tailer's first update, and
+          // resumes the same conversation under the same key, so its row keeps the id it had. The row
+          // was written with none on 2026-12-17 (mantel Code, woken 14:22:13Z), and a relaunch from
+          // it could not have resumed the lane.
+          claudeSessionId: hook?.id ?? t.resumeSessionId ?? prev.find((sv) => sv.key === t.key)?.claudeSessionId,
           // What `--resume` opens when its CLI moved off the key (`/clear`, `/resume`). A lane resumed a
           // moment ago has no tracked session yet; its row keeps what it was resumed into.
           resumeInto: hook ? hook.resumeId : t.idleSuspendedAt ? t.resumeInto : prev.find((sv) => sv.key === t.key)?.resumeInto,

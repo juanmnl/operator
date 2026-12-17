@@ -168,6 +168,8 @@ declare global {
       openDispatches: () => Promise<{
         requests: Array<{ id: number; at: string; terminalId: string; projectId?: string; roleId?: string; kind: string; lane: string; body: string }>
         addresses: Array<{ sessionId: string; address: string }>
+        /** Each live lane's own process by its pty pid: its session, address and bus name. */
+        lanes?: Array<{ terminalId: string; sessionId: string; address: string; name?: string }>
       }>
       answerDispatch: (id: number, verdict: { outcome: string; address?: string; text?: string; taskId?: string; reason?: string }) => Promise<void>
       /** Lanes in this app run that called `worktree_done` and have not ended yet. */

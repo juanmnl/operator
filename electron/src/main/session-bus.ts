@@ -146,6 +146,20 @@ export async function readBusDescriptors(dir: string = sessionsDir()): Promise<B
   return out
 }
 
+/** Each live terminal's own Claude Code process, found by its pty pid: the session it is on, its bus
+ *  address and its name. A lane's CLI is its pty's process (`laneDescriptor`), so this needs no
+ *  session id from the tailer or the window. */
+export function lanesByPty(
+  terminals: ReadonlyArray<{ id: string; pid: number; alive: boolean }>,
+  descriptors: readonly BusSession[],
+): Array<{ terminalId: string; sessionId: string; address: string; name?: string }> {
+  const byPid = new Map(descriptors.map((s) => [s.pid, s]))
+  return terminals.filter((t) => t.alive && t.pid).flatMap((t) => {
+    const s = byPid.get(t.pid)
+    return s ? [{ terminalId: t.id, sessionId: s.sessionId, address: `uds:${s.socketPath}`, ...(s.name ? { name: s.name } : {}) }] : []
+  })
+}
+
 /** One descriptor per session id: of two for the same session, the one `preferSession` picks. */
 export function bySession(descriptors: Iterable<BusSession>): Map<string, BusSession> {
   const out = new Map<string, BusSession>()

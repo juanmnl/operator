@@ -3,6 +3,7 @@ import type { Project } from '../../shared/types'
 import { emptyDeliveryState, HOP_LIMIT, LANE_SEND_LIMIT, type DeliveryState } from './agent-delivery'
 import { dispatchSender } from './dispatch-bus'
 import { noteFinishing, type WatchBook } from './retire-watch'
+import { laneBusName } from './bus-name'
 import {
   resolveDispatch, readDeliveryResult, trackSend, takeSend, SEND_CONFIRM_TTL_MS,
   type BusLane, type DispatchContext, type SendBook,
@@ -541,5 +542,37 @@ describe('resolveDispatch — a lane SUSPENDED while idle', () => {
     expect(verdict.outcome).toBe('refused')
     expect(verdict.brake).toBe('paused')
     expect(verdict.wake).toBeUndefined()
+  })
+})
+
+describe('resolveDispatch — a running lane whose tab has no Claude session id (2026-12-17)', () => {
+  // mantel Code, woken by a dispatch: its tab never got its session id, and two dispatches 26 minutes
+  // later were refused while its pty's descriptor named the right session, name and socket.
+  const woken = lane('code', { claudeSessionId: undefined })
+
+  it('is reached by its own process\'s address', () => {
+    const byTerminal = new Map([['t-code', { address: 'uds:/tmp/cc-socks/95555.sock' }]])
+    const { verdict } = resolveDispatch(req('code'), ctx({ lanes: [woken], byTerminal }))
+    expect(verdict.outcome).toBe('send')
+    expect(verdict.to).toBe('uds:/tmp/cc-socks/95555.sock')
+  })
+
+  it('a refusal names the bus name the lane was started with', () => {
+    const byTerminal = new Map([['t-review', { address: 'uds:/tmp/cc-socks/1.sock' }]])
+    const { verdict } = resolveDispatch(req('code'), ctx({ lanes: [woken], byTerminal, addresses: new Map() }))
+    expect(verdict.outcome).toBe('refused')
+    expect(verdict.reason).toMatch(/not reachable on the session bus/)
+    expect(verdict.reason).toContain(`"${laneBusName(project(), 'code')}"`)
+    expect(verdict.reason).toMatch(/SendMessage/)
+  })
+
+  it('names the second lane of a role by its instance', () => {
+    const { verdict } = resolveDispatch(req('code'), ctx({ lanes: [lane('code', { claudeSessionId: undefined, fanIndex: 2 })], addresses: new Map() }))
+    expect(verdict.reason).toContain(`"${laneBusName(project(), 'code', 2)}"`)
+  })
+
+  it('the tab\'s own id still comes first', () => {
+    const byTerminal = new Map([['t-code', { address: 'uds:/tmp/cc-socks/9.sock' }]])
+    expect(resolveDispatch(req('code'), ctx({ byTerminal })).verdict.to).toBe('uds:/tmp/cc-socks/2001.sock')
   })
 })

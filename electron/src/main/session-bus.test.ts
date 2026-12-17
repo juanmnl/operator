@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-bus-'))
 process.env.HOME = SANDBOX
-const { parseBusSession, readBusSessions, addressOf, preferSession, pidAlive, waitingState, DESCRIPTOR_START_SLACK_MS } = await import('./session-bus')
+const { parseBusSession, readBusSessions, addressOf, preferSession, pidAlive, waitingState, lanesByPty, DESCRIPTOR_START_SLACK_MS } = await import('./session-bus')
 afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
 
 const DIR = join(SANDBOX, '.claude', 'sessions')
@@ -261,5 +261,33 @@ describe('readBusSessions — two live descriptors for one session (review L4)',
       process.env.HOME = prev
       warn.mockRestore()
     }
+  })
+})
+
+describe('lanesByPty', () => {
+  // The shape of the woken mantel Code lane's descriptor on 2026-12-17 (`~/.claude/sessions/95555.json`,
+  // Claude Code 2.1.351), with the session id and paths replaced. Its tab had no Claude session id for
+  // 26 minutes; this descriptor had the right one all along.
+  const raw = JSON.stringify({
+    pid: 95555, sessionId: 'b8d08e78-0000-4000-8000-000000000001', cwd: '/Users/dev/.operator/worktrees/mantel-1',
+    startedAt: 1797517334182, procStart: 'Thu Dec 17 14:22:13 2026', version: '2.1.351', peerProtocol: 1,
+    peerFeatures: ['notify_idle', 'reply_across_default_dirs', 'artifact_yield'], kind: 'interactive', entrypoint: 'cli',
+    pidDomain: 'darwin', messagingSocketPath: '/tmp/cc-socks/95555.sock', name: 'mantel-7542--code', nameSource: 'user',
+    nameSince: 1797517334191, updatedAt: 1797520995850, status: 'busy', statusUpdatedAt: 1797520995850,
+  })
+  const desc = parseBusSession(raw)!
+
+  it('finds a live lane by its pty pid, with its session, address and bus name', () => {
+    expect(lanesByPty([{ id: 't57', pid: 95555, alive: true }], [desc])).toEqual([
+      { terminalId: 't57', sessionId: 'b8d08e78-0000-4000-8000-000000000001', address: 'uds:/tmp/cc-socks/95555.sock', name: 'mantel-7542--code' },
+    ])
+  })
+
+  it('leaves out an ended terminal, one with no pid, and one whose pid has no descriptor', () => {
+    expect(lanesByPty([
+      { id: 't1', pid: 95555, alive: false },
+      { id: 't2', pid: 0, alive: true },
+      { id: 't3', pid: 777, alive: true },
+    ], [desc])).toEqual([])
   })
 })
