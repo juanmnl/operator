@@ -8,7 +8,7 @@
 import { app, BrowserWindow, Menu, Notification, session, shell } from 'electron'
 import { join } from 'node:path'
 import { TerminalManager, activePortRanges } from './terminals'
-import { Transcript, type DispatchEvent, type ReplyEvent, type DeliveryEvent, type PromptEvent } from './transcript'
+import { Transcript, type DispatchEvent, type ReplyEvent, type DeliveryEvent, type PromptEvent, type SkippedEvent } from './transcript'
 import type { AgentSession, NarrationEntry } from '../../../src/shared/types'
 import { ChatStore, ArtifactStore } from './chat-store'
 import { QuitGuard, isBusy } from './quit'
@@ -79,6 +79,7 @@ const LAST_RUN_SYNC_MS = 15_000
 type RoutedEvent =
   | { method: 'onOrchestratorDispatch'; payload: DispatchEvent }
   | { method: 'onOrchestratorReply'; payload: ReplyEvent }
+  | { method: 'onDirectiveSkipped'; payload: SkippedEvent }
 const routed = createRendererGate<RoutedEvent>((e) => {
   if (!mainWindow || mainWindow.isDestroyed()) return false
   if (e.method === 'onOrchestratorDispatch') broadcast(mainWindow, e.method, e.payload)
@@ -417,6 +418,12 @@ function boot(): void {
   // The lane's own `SendMessage` result, for the bus dispatch path. No persistence: this is a
   // confirmation about a task that already exists, and the task is the durable record.
   transcript.on('delivery', (d: DeliveryEvent) => { const w = win(); if (w) broadcast(w, 'onLaneDelivery', d) })
+  // Found unsent at a resume and too old to send (transcript `UNSENT_MAX_AGE_MS`): for the Comms log
+  // only. Held like a dispatch, so it reaches the renderer once its tabs are back.
+  transcript.on('skipped', (k: SkippedEvent) => {
+    console.warn(`[transcript] lane ${k.terminalId}: ${k.kind} to ${k.to} found unsent at the resume, written ${k.ageMs === undefined ? 'at an unknown time' : `${Math.round(k.ageMs / 60_000)} min before it`}; not sent`)
+    routed.send({ method: 'onDirectiveSkipped', payload: k })
+  })
   // A lane that called worktree_done and then took a new prompt is working again: its release is
   // cancelled, so its directory is not removed at exit and dispatch does not retire it. Every path
   // that puts work into a lane, including a person typing into its terminal, ends up here.

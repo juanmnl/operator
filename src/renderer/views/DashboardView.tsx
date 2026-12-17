@@ -38,7 +38,7 @@ import { getIdleSuspendMinutes } from '../lib/tuning'
 import { reducePressure, NORMAL_BANNER, bannerVisible, autoSuspendAllowed, bannerCopy, PRESSURE_RECHECK_MS } from '../lib/memory-pressure'
 import { MemoryBanner, MEMORY_BANNER_H } from '../components/MemoryBanner'
 import { isWorkPrompt, replyPrefix } from '../../shared/prompt-kind'
-import { canDismissDispatch, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded } from '../lib/dispatch-outcome'
+import { canDismissDispatch, flipHeld, settleUnreturnedHeld, skippedDirectiveRecord, splitOwed, wakeOrEnded } from '../lib/dispatch-outcome'
 import { endedByBackend } from '../lib/terminal-liveness'
 import { joinReattach } from '../lib/session-reattach'
 import { sidebarSessions, type SidebarEntry } from '../lib/sidebar-sessions'
@@ -3278,6 +3278,16 @@ export function DashboardView() {
   // What main held too long to route (the window was closed for longer than its age limit). Named
   // here instead of acted on: routing them late would launch lanes and type replies hours after
   // they mattered. A dispatch listed here was never delivered; send it again if it still applies.
+  // A directive or reply a resumed lane wrote and no run sent, too old to send now (review #4215 M1).
+  // Into the Comms log as `stale`, once; nothing is typed into any lane.
+  useEffect(() => window.operator.onDirectiveSkipped?.((k) => {
+    const { terminals: tabs, projects: projs, logDispatch: log } = dispatchRef.current
+    const { projectId, srcTab } = dispatchSender({ terminalId: k.terminalId, projectId: k.projectId || undefined }, tabs)
+    const project = projs.find((p) => p.id === projectId)
+    if (!project || project.dispatches?.some((d) => d.id === k.id)) return
+    log(project.id, skippedDirectiveRecord(k, srcTab?.roleId, new Date().toISOString()))
+  }), [])
+
   useEffect(() => window.operator.onHeldExpired?.((h) => {
     const n = h.dispatches.length
     const parts: string[] = []

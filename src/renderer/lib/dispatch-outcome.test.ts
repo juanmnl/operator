@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import type { DispatchRecord, OwedSubmission } from '../../shared/types'
-import { canDismissDispatch, chipForOutcome, needsHuman, waitingCounts, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded, HELD_LOST_NOTE, type ChipTone } from './dispatch-outcome'
+import type { DispatchRecord, OwedSubmission, SkippedDirective } from '../../shared/types'
+import { canDismissDispatch, chipForOutcome, needsHuman, waitingCounts, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded, skippedDirectiveRecord, HELD_LOST_NOTE, type ChipTone } from './dispatch-outcome'
 
 // Ported from `project-channel.test.ts`, which was deleted whole with the channel. The claim at
 // the time — "every describe tests a function that no longer exists" — was wrong about this one
@@ -182,5 +182,31 @@ describe('needsHuman / waitingCounts', () => {
       rec('undelivered'), rec('undelivered', { id: 'r', replyId: 'x' }),
       rec('unassigned'), rec('sent'), rec('rejected'),
     ])).toEqual({ held: 2, undelivered: 1, unassigned: 1, total: 4 })
+  })
+})
+
+describe('a directive found unsent at a resume and too old to send (review #4215 M1)', () => {
+  const k = (o: Partial<SkippedDirective>): SkippedDirective => ({
+    id: 'abc', kind: 'dispatch', sessionId: 's', terminalId: 't1', projectId: 'p1', to: 'code', text: 'fix it',
+    writtenAt: '2026-12-12T10:00:00.000Z', ageMs: 5 * 86_400_000, limitMs: 30 * 60_000, ...o,
+  })
+
+  it('is a terminal record that names its age, sender and target, and offers nothing that would send it', () => {
+    const r = skippedDirectiveRecord(k({}), 'operator', '2026-12-17T10:00:00.000Z')
+    expect(r).toMatchObject({ id: 'abc', outcome: 'stale', fromRoleId: 'operator', toRoleId: 'code', task: 'fix it' })
+    expect(r.note).toContain('5 days before the resume')
+    expect(r.note).toContain('from operator to code')
+    expect(r.note).toContain('older than 30 min')
+    expect(needsHuman(r)).toBe(false)
+    expect(canDismissDispatch(r.outcome)).toBe(false)
+    expect(chipForOutcome('stale')).toEqual({ label: 'not sent · too old when found', tone: 'warn' })
+  })
+
+  it('a reply carries its id as `replyId`, and an unknown age says so', () => {
+    const r = skippedDirectiveRecord(k({ kind: 'reply', to: 'operator', ageMs: undefined }), undefined, '2026-12-17T10:00:00.000Z')
+    expect(r.replyId).toBe('abc')
+    expect(r.toRoleId).toBeUndefined()
+    expect(r.note).toContain('at an unknown time')
+    expect(r.note).toContain('from a lane to operator')
   })
 })

@@ -13,7 +13,7 @@ import { createSubmitWriter } from './write-gate'
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-follow-process-test-'))
 process.env.HOME = SANDBOX
 process.env.OPERATOR_DIR = join(SANDBOX, 'operator-home')
-const { Transcript } = await import('./transcript')
+const { Transcript, UNSENT_MAX_AGE_MS } = await import('./transcript')
 const { SentPositions } = await import('./sent-positions')
 
 const LAUNCH = '7a1c0000-0000-4000-8000-000000000001'
@@ -342,6 +342,59 @@ describe('the resume target (review F1)', () => {
     await tick(run3, [desc({ sessionId: S })])
     await tick(run3, [desc({ sessionId: S })])
     expect(e3).toEqual({ dispatch: [], reply: [], delivery: [], prompt: [] })
+  })
+
+  // REVIEW #4215 M1 (probe P2): past the stored position, a record of any age fired. A conversation
+  // continued outside Operator (`claude -c`) or by another instance leaves such records.
+  it('past the stored position, only what was written within the limit before the spawn is sent; the rest is reported (review #4215 P2)', async () => {
+    const store = join(SANDBOX, 'operator-home', 'transcript-sent-p2.json')
+    const S = '7a1c0000-0000-4000-8000-00000000000b'
+    const now = Date.now()
+    const days5 = now - 5 * 86_400_000
+    writeFileSync(fileOf(S), prompt(S, 'first', iso(now - 7 * 86_400_000)) + say(S, 'OPERATOR-DISPATCH [qa] sent by the last run', iso(now - 7 * 86_400_000 + 1000)))
+    const run1 = new Transcript(new SentPositions(store))
+    run1.ptyPidOf = () => PTY
+    run1.register('p2a', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340' })
+    const e1 = events(run1)
+    await tick(run1, [desc({ sessionId: S })])
+    expect(e1.dispatch).toEqual(['sent by the last run'])
+
+    // Written where no run of Operator read them: five days ago, ten minutes ago, and with no timestamp.
+    appendFileSync(fileOf(S),
+      prompt(S, 'outside Operator', iso(days5))
+      + say(S, 'OPERATOR-DISPATCH [code] five days old\nOPERATOR-REPLY [operator] five days old', iso(days5 + 1000))
+      + say(S, 'OPERATOR-DISPATCH [qa] ten minutes old', iso(now - 10 * 60_000))
+      + JSON.stringify({ sessionId: S, type: 'assistant', message: { id: 'msg_nots', role: 'assistant', model: 'claude-x', stop_reason: 'end_turn', content: [{ type: 'text', text: 'OPERATOR-DISPATCH [qa] no timestamp' }] } }) + '\n')
+
+    const run2 = new Transcript(new SentPositions(store))
+    run2.ptyPidOf = () => PTY
+    run2.register('p2b', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    const e2 = events(run2)
+    const skipped: Array<{ kind: string; to: string; text: string; ageMs?: number; limitMs: number; projectId: string }> = []
+    run2.on('skipped', (k) => skipped.push(k))
+    await tick(run2, [desc({ sessionId: S })])
+    await tick(run2, [desc({ sessionId: S })])
+    expect(e2).toEqual({ dispatch: ['ten minutes old'], reply: [], delivery: [], prompt: [] })
+    expect(skipped.map((k) => [k.kind, k.to, k.text])).toEqual([
+      ['dispatch', 'code', 'five days old'],
+      ['reply', 'operator', 'five days old'],
+      ['dispatch', 'qa', 'no timestamp'],
+    ])
+    expect(Math.round((skipped[0].ageMs ?? 0) / 86_400_000)).toBe(5)
+    expect(skipped[2].ageMs).toBeUndefined()
+    expect(skipped.every((k) => k.limitMs === UNSENT_MAX_AGE_MS && k.projectId === 'p1')).toBe(true)
+
+    // Reported once: a later resume finds them before the stored position.
+    const run3 = new Transcript(new SentPositions(store))
+    run3.ptyPidOf = () => PTY
+    run3.register('p2c', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    const again: unknown[] = []
+    run3.on('skipped', (k) => again.push(k))
+    const e3 = events(run3)
+    await tick(run3, [desc({ sessionId: S })])
+    await tick(run3, [desc({ sessionId: S })])
+    expect(again).toEqual([])
+    expect(e3.dispatch).toEqual([])
   })
 
   it('a stored position past the end of the file is not this file\'s: the spawn time is the boundary', async () => {
