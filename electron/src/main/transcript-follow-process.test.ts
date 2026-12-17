@@ -3,7 +3,7 @@
 // `/clear`, `/resume`, `/branch` and plan approval with "clear context" give the same CLI process a
 // new session id and write no `continued-in`. Found by id, the lane was lost: no descriptor, so the
 // write gate held it for good and no prompt was seen. Found by its pty's pid, it is not.
-import { describe, it, expect, afterAll } from 'vitest'
+import { describe, it, expect, afterAll, vi } from 'vitest'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,7 +13,7 @@ import { createSubmitWriter } from './write-gate'
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-follow-process-test-'))
 process.env.HOME = SANDBOX
 process.env.OPERATOR_DIR = join(SANDBOX, 'operator-home')
-const { Transcript, UNSENT_MAX_AGE_MS } = await import('./transcript')
+const { Transcript, Track, UNSENT_MAX_AGE_MS } = await import('./transcript')
 const { SentPositions } = await import('./sent-positions')
 
 const LAUNCH = '7a1c0000-0000-4000-8000-000000000001'
@@ -395,6 +395,54 @@ describe('the resume target (review F1)', () => {
     await tick(run3, [desc({ sessionId: S })])
     expect(again).toEqual([])
     expect(e3.dispatch).toEqual([])
+  })
+
+  // REVIEW #4215 L1 (probe P1): a restart in place registers the new track before the tick that finds
+  // the old one dead. That tick sends what the old track read last and stores a newer position, and the
+  // new track, holding the position from its registration, sent the same records again.
+  it('a restart in place sends the records between the last tick and the restart once (review #4215 P1)', async () => {
+    const S = '7a1c0000-0000-4000-8000-00000000000c'
+    writeFileSync(fileOf(S), prompt(S, 'p', iso(Date.now() - 60_000)) + say(S, 'OPERATOR-DISPATCH [qa] one', iso(Date.now() - 59_000)))
+    const t = new Transcript(new SentPositions(null))
+    t.ptyPidOf = () => PTY
+    const e = events(t)
+    const dead = new Set<string>()
+    const tickAll = () => t.tick({ isAlive: (id) => !dead.has(id), isActive: () => false, busDescriptors: async () => [desc({ sessionId: S })] })
+    t.register('old', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340' })
+    await tickAll()
+    appendFileSync(fileOf(S), say(S, 'OPERATOR-DISPATCH [qa] gap', iso(Date.now() - 5_000)))
+    // restartLane: the pty is killed and its replacement spawned at once, resumed on the same id.
+    t.register('new', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    dead.add('old')
+    await tickAll()
+    await tickAll()
+    expect(e.dispatch).toEqual(['one', 'gap'])
+  })
+
+  it('a track that sends a record another track on the same conversation already sent drops it (review #4215 L1)', async () => {
+    const S = '7a1c0000-0000-4000-8000-00000000000d'
+    writeFileSync(fileOf(S), prompt(S, 'p', iso(Date.now() - 60_000)) + say(S, 'OPERATOR-DISPATCH [qa] one', iso(Date.now() - 59_000)))
+    const t = new Transcript(new SentPositions(null))
+    t.ptyPidOf = () => PTY
+    const e = events(t)
+    const tickAll = () => t.tick({ isAlive: () => true, isActive: () => false, busDescriptors: async () => [desc({ sessionId: S })] })
+    t.register('old', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340' })
+    await tickAll()
+    appendFileSync(fileOf(S), say(S, 'OPERATOR-DISPATCH [qa] gap', iso(Date.now() - 5_000)))
+    t.register('new', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    // The old track's read fails this tick, so the new one reads the gap first and sends it.
+    const poll = Track.prototype.poll
+    const spy = vi.spyOn(Track.prototype, 'poll').mockImplementation(function (this: InstanceType<typeof Track>) {
+      return this.terminalId === 'old' ? Promise.reject(new Error('busy disk')) : poll.call(this)
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await tickAll()
+    spy.mockRestore()
+    expect(e.dispatch).toEqual(['one', 'gap'])
+    // The old track reads the gap now; it was sent, so it is dropped.
+    await tickAll()
+    expect(e.dispatch).toEqual(['one', 'gap'])
+    vi.restoreAllMocks()
   })
 
   it('a stored position past the end of the file is not this file\'s: the spawn time is the boundary', async () => {

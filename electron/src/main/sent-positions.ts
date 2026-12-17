@@ -42,7 +42,9 @@ export class SentPositions {
    *  way round would send them a second time on the next run, which is the worse of the two. */
   set(sessionId: string, file: string, offset: number): void {
     const had = this.map.get(sessionId)
-    if (had && had.file === file && had.offset === offset) return
+    // Never back: a track that lags behind another on the same conversation must not undo what the
+    // other recorded as sent (review #4215 L1).
+    if (had && had.file === file && had.offset >= offset) return
     this.map.delete(sessionId)
     this.map.set(sessionId, { file, offset })
     while (this.map.size > MAX_ENTRIES) this.map.delete(this.map.keys().next().value as string)
