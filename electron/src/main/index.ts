@@ -86,6 +86,9 @@ const routed = createRendererGate<RoutedEvent>((e) => {
   else broadcast(mainWindow, e.method, e.payload)
   return true
 }, {
+  // A skipped directive is only a Comms record: routed whatever its age, and never counted toward
+  // or dropped by the limit, so the record is always written (review #4218 N1).
+  exempt: (e) => e.method === 'onDirectiveSkipped',
   // Held past the age limit (the window was closed): shown to the user, not routed (review M2).
   // Replies are already in the channel (`appendReply` runs before the gate); dispatches are listed
   // so they can be sent again by hand.

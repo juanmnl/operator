@@ -160,3 +160,39 @@ describe('replacesDocument', () => {
     expect(replacesDocument({ isMainFrame: false, isSameDocument: false })).toBe(false)
   })
 })
+
+// REVIEW #4218 N1: a skipped directive held past the age limit became an empty expiry toast and its
+// Comms record was never written; held in numbers, it could push real dispatches out of the gate.
+describe('events exempt from expiry and from the limit', () => {
+  it('are routed whatever their age, and neither count toward the limit nor are dropped by it', () => {
+    let t = 0
+    const got: string[] = []
+    const expired: string[][] = []
+    const gate = createRendererGate<string>((e) => { got.push(e); return true }, {
+      now: () => t, limit: 2, onExpired: (e) => { expired.push(e) },
+      exempt: (e) => e.startsWith('skip'),
+    })
+    gate.send('skip1')
+    gate.send('d1')
+    gate.send('skip2')
+    gate.send('skip3')
+    gate.send('d2')
+    expect(gate.held()).toBe(5)
+    t = HELD_MAX_AGE_MS + 1
+    gate.release()
+    expect(expired).toEqual([['d1', 'd2']])
+    expect(got).toEqual(['skip1', 'skip2', 'skip3'])
+  })
+
+  it('the oldest non-exempt event is the one dropped past the limit', () => {
+    const got: string[] = []
+    let dropped = 0
+    const gate = createRendererGate<string>((e) => { got.push(e); return true }, {
+      limit: 2, onExpired: (_e, n) => { dropped = n }, exempt: (e) => e.startsWith('skip'),
+    })
+    for (const e of ['d1', 'skip1', 'd2', 'd3']) gate.send(e)
+    gate.release()
+    expect(dropped).toBe(1)
+    expect(got).toEqual(['skip1', 'd2', 'd3'])
+  })
+})
