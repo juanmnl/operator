@@ -1593,7 +1593,14 @@ export class Transcript extends EventEmitter {
     }
     for (const t of this.tracks.values()) {
       if (gen !== this.tickGen) break
-      if (t.ended || t.inTick) continue
+      if (t.inTick) continue
+      // AN ENDED LANE IS NOT READ AGAIN, but one that ended inside a tick that was left behind was
+      // never sent as ended (`nextTick`): that tick marked it dirty instead. Sent once, here
+      // (review #4211 L-b).
+      if (t.ended) {
+        if (t.dirty) { t.dirty = false; changed.push(t.toSession(t.lastPhase || t.phase())) }
+        continue
+      }
       t.inTick = true
       // ONE LANE'S FAILURE IS ITS OWN. A throw here used to leave `tick` before the update was sent,
       // so every lane's phase stopped reaching the window, on every tick, for as long as the one

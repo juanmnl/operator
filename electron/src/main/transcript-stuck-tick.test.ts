@@ -195,4 +195,34 @@ describe('a tick that hangs (review #4208 L1)', () => {
     await t.nextTick(opts, start + TICK_STUCK_MS + 2_000)
     expect(lastSent('t2')?.phase).toBeDefined()
   })
+
+  // REVIEW #4211 L-b: the tick that was left behind ended the lane and was the only one to send it.
+  it('a lane that ends inside the tick that was left behind is sent as ended once', async () => {
+    writeFileSync(join(dir, `${WOKEN}.jsonl`), rec(WOKEN, { type: 'user', timestamp: '2026-12-17T06:12:25.000Z', message: { role: 'user', content: 'x' } }))
+    const { t, updates, lastSent } = setUp()
+    let alive = true
+    const opts = { isAlive: () => alive, isActive: () => false, logPhase: () => {} }
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    t.register('t2', { claudeSessionId: WOKEN, cwd: '/Users/dev/thing', projectId: 'p1' })
+    const start = 2_000_000
+    await t.nextTick(opts, start)
+    expect(lastSent('t2')?.status).toBe('active')
+
+    // The lane's process exits while a tick hangs on its read.
+    alive = false
+    const hang = wokenLaneHangs()
+    expect(t.nextTick(opts, start + 1_000)).toBeDefined()
+    await settle()
+    await t.nextTick(opts, start + 1_000 + TICK_STUCK_MS)
+    hang.release()
+    await settle()
+    vi.mocked(Track.prototype.poll).mockRestore()
+    expect(t.sessions()[0].status).toBe('ended')
+
+    await t.nextTick(opts, start + 2_000 + TICK_STUCK_MS)
+    expect(lastSent('t2')?.status).toBe('ended')
+    const sent = updates.flat().filter((s) => s.terminalId === 't2').length
+    await t.nextTick(opts, start + 3_000 + TICK_STUCK_MS)
+    expect(updates.flat().filter((s) => s.terminalId === 't2').length).toBe(sent)
+  })
 })
