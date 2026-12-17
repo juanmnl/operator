@@ -927,7 +927,12 @@ export class Track {
         // The copied history is not new either; what was written after the move is. Unless a run
         // already sent from the new file: then its stored position is the boundary there, looked up
         // on its first read (review #4215 L2).
-        this.replay = { sinceMs: this.moveAtMs || Date.now(), belowOffset: Number.MAX_SAFE_INTEGER, ...(this.sentOf ? { lookup: movedTo } : {}) }
+        // On a resumed lane the move may be days old; what the new file holds from before this spawn
+        // was written by an earlier process, so the window starts no earlier than the spawn, as the
+        // constructor's does (review #4218 L1). On a live lane the move comes after the spawn.
+        const movedAt = this.moveAtMs || Date.now()
+        const sinceMs = this.track.resumed || this.track.resumeInto ? Math.max(movedAt, this.spawnedAtMs) : movedAt
+        this.replay = { sinceMs, belowOffset: Number.MAX_SAFE_INTEGER, ...(this.sentOf ? { lookup: movedTo } : {}) }
         this.resetForReread()
         this.dirty = true
       }

@@ -478,6 +478,30 @@ describe('the resume target (review F1)', () => {
     expect(e2.dispatch).toEqual([])
   })
 
+  // REVIEW #4218 L1 (probe Q4): with no stored position for the moved file, its window started at the
+  // move's time, so a resume sent everything after an old move, however old.
+  it('a resume across an old continued-in move with no stored position sends nothing from before the spawn (review #4218 Q4)', async () => {
+    const A = '7a1c0000-0000-4000-8000-000000000010'
+    const B = '7a1c0000-0000-4000-8000-000000000011'
+    const days5 = Date.now() - 5 * 86_400_000
+    writeFileSync(fileOf(A), prompt(A, 'p', iso(days5)) + rec(A, { type: 'continued-in', timestamp: iso(days5 + 1000), continuedInSessionId: B }))
+    writeFileSync(fileOf(B), prompt(B, 'p', iso(days5)) + say(B, 'OPERATOR-DISPATCH [qa] five days old, after the move', iso(days5 + 2000)))
+    const t = new Transcript(new SentPositions(null))
+    t.register('q4', { claudeSessionId: A, cwd: '/Users/dev/thing', projectId: 'p1', resumed: true })
+    const e = events(t)
+    const opts = { isAlive: () => true, isActive: () => false }
+    await t.tick(opts)
+    await t.tick(opts)
+    await t.tick(opts)
+    expect(t.gateLane('q4')?.sessionIds[0]).toBe(B)
+    expect(e.dispatch).toEqual([])
+
+    // What the resumed process writes in the moved file still fires.
+    appendFileSync(fileOf(B), say(B, 'OPERATOR-DISPATCH [qa] new', iso(Date.now() + 10)))
+    await t.tick(opts)
+    expect(e.dispatch).toEqual(['new'])
+  })
+
   it('a stored position past the end of the file is not this file\'s: the spawn time is the boundary', async () => {
     const store = join(SANDBOX, 'operator-home', 'transcript-sent-lb.json')
     const S = '7a1c0000-0000-4000-8000-00000000000a'
