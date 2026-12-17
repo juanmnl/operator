@@ -1,0 +1,136 @@
+// One lane whose transcript cannot be read must not stop the others' updates.
+//
+// 2026-12-17: the enfant-terrible coordinator dispatched to its suspended Code lane at 06:12:25Z and
+// Operator woke it. That lane's transcript was 588 MB, longer than the longest string V8 can hold,
+// and the tailer read the unread part as one string, so its read threw on every tick. The throw left
+// `tick` before the update was sent: the coordinator's turn end at 06:12:33 never reached the window,
+// it read `running` for eight and a half hours, and seven reports waited unannounced. A file that
+// size is too big for a test; the throw is injected for that one lane instead.
+//
+// The coordinator's records are its real 06:12 turn (`__fixtures__/coordinator-turn-end-2026-12-17.jsonl`,
+// text replaced): the prompt, two dispatches to suspended lanes each followed by Operator's note
+// (`queue-operation` enqueue and `remove` absorbed mid-turn, then a `queued_command` attachment), a
+// Bash call, `end_turn` and `turn_duration`.
+import { describe, it, expect, afterAll, afterEach, vi } from 'vitest'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { AgentSession } from '../../../src/shared/types'
+
+const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-stuck-tick-test-'))
+process.env.HOME = SANDBOX
+process.env.OPERATOR_DIR = join(SANDBOX, 'operator-home')
+const { Transcript, Track, READ_CHUNK_BYTES, READ_BUDGET_BYTES } = await import('./transcript')
+
+const COORD = '75ff90e0-0000-4000-8000-000000000001'
+const WOKEN = '90342050-0000-4000-8000-000000000002'
+const dir = join(SANDBOX, '.claude', 'projects', '-Users-dev-thing')
+mkdirSync(dir, { recursive: true })
+afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
+afterEach(() => { vi.restoreAllMocks() })
+
+const FIXTURE = readFileSync(new URL('./__fixtures__/coordinator-turn-end-2026-12-17.jsonl', import.meta.url), 'utf8').split('\n').filter(Boolean)
+// Up to and including the second dispatch's `queued_command`: the turn is still running.
+const MID_TURN = FIXTURE.findIndex((l) => l.includes('"2026-12-17T06:12:25.735Z"')) + 1
+
+const rec = (session: string, o: Record<string, unknown>) => JSON.stringify({ sessionId: session, ...o }) + '\n'
+
+function setUp() {
+  const t = new Transcript()
+  const updates: AgentSession[][] = []
+  t.on('sessions', (s: AgentSession[]) => updates.push(s))
+  const tick = () => t.tick({ isAlive: () => true, isActive: () => false })
+  const lastSent = (terminalId: string) => updates.flat().filter((s) => s.terminalId === terminalId).pop()
+  return { t, tick, updates, lastSent }
+}
+
+/** The woken lane's read throws, as the 588 MB one's did. */
+function wokenLaneThrows() {
+  const poll = Track.prototype.poll
+  vi.spyOn(Track.prototype, 'poll').mockImplementation(function (this: InstanceType<typeof Track>) {
+    if (this.terminalId === 't2') return Promise.reject(new RangeError('Cannot create a string longer than 0x1fffffe8 characters'))
+    return poll.call(this)
+  })
+}
+
+describe('a lane whose transcript cannot be read (2026-12-17)', () => {
+  it('the coordinator\'s turn end still reaches the window', async () => {
+    writeFileSync(join(dir, `${COORD}.jsonl`), FIXTURE.slice(0, MID_TURN).join('\n') + '\n')
+    const { t, tick, lastSent } = setUp()
+    t.register('t101', { claudeSessionId: COORD, cwd: '/Users/dev/thing', projectId: 'p1' })
+    await tick()
+    expect(lastSent('t101')?.phase).toBe('running')
+
+    // Operator wakes the suspended lane the coordinator dispatched to.
+    writeFileSync(join(dir, `${WOKEN}.jsonl`), rec(WOKEN, { type: 'user', timestamp: '2026-12-17T06:12:25.000Z', message: { role: 'user', content: 'x' } }))
+    wokenLaneThrows()
+    t.register('t2', { claudeSessionId: WOKEN, cwd: '/Users/dev/thing', projectId: 'p1' })
+    await tick()
+
+    appendFileSync(join(dir, `${COORD}.jsonl`), FIXTURE.slice(MID_TURN).join('\n') + '\n')
+    await tick()
+    expect(lastSent('t101')?.phase).toBe('waiting')
+  })
+
+  it('lanes registered after the failing one are updated too', async () => {
+    const { t, tick, lastSent } = setUp()
+    writeFileSync(join(dir, `${WOKEN}.jsonl`), rec(WOKEN, { type: 'user', timestamp: '2026-12-17T06:12:25.000Z', message: { role: 'user', content: 'x' } }))
+    wokenLaneThrows()
+    t.register('t2', { claudeSessionId: WOKEN, cwd: '/Users/dev/thing', projectId: 'p1' })
+    writeFileSync(join(dir, `${COORD}.jsonl`), FIXTURE.join('\n') + '\n')
+    t.register('t101', { claudeSessionId: COORD, cwd: '/Users/dev/thing', projectId: 'p1' })
+    await tick()
+    expect(lastSent('t101')?.phase).toBe('waiting')
+    expect(lastSent('t2')).toBeUndefined()
+  })
+
+  it('the failing lane is read again once it can be', async () => {
+    const { t, tick, lastSent } = setUp()
+    writeFileSync(join(dir, `${WOKEN}.jsonl`), rec(WOKEN, { type: 'user', timestamp: '2026-12-17T06:12:25.000Z', message: { role: 'user', content: 'x' } }))
+    wokenLaneThrows()
+    t.register('t2', { claudeSessionId: WOKEN, cwd: '/Users/dev/thing', projectId: 'p1' })
+    await tick()
+    vi.restoreAllMocks()
+    await tick()
+    expect(lastSent('t2')?.id).toBe(WOKEN)
+  })
+})
+
+describe('reading a long transcript in pieces', () => {
+  const S = 'cccccccc-0000-4000-8000-000000000003'
+  const prompt = (ts: string) => rec(S, { type: 'user', timestamp: ts, message: { role: 'user', content: 'do it' } })
+  const end = (ts: string) =>
+    rec(S, { type: 'assistant', timestamp: ts, message: { id: `m${ts}`, role: 'assistant', model: 'claude-x', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } })
+    + rec(S, { type: 'system', subtype: 'turn_duration', timestamp: ts, durationMs: 1 })
+  // A tool result as big as a pasted log: one line longer than a read chunk.
+  const bigResult = (ts: string, bytes: number) => rec(S, {
+    type: 'user', timestamp: ts,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_x', content: [{ type: 'text', text: 'x'.repeat(bytes) }] }] },
+  })
+
+  it('a line longer than a chunk is read whole, and the records after it are too', async () => {
+    writeFileSync(join(dir, `${S}.jsonl`), prompt('2026-12-17T10:00:00.000Z') + bigResult('2026-12-17T10:00:01.000Z', READ_CHUNK_BYTES + 1024) + end('2026-12-17T10:00:02.000Z'))
+    const { t, tick, lastSent } = setUp()
+    t.register('t3', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1' })
+    await tick()
+    expect(lastSent('t3')?.phase).toBe('waiting')
+    expect(lastSent('t3')?.lastActivityAt).toBe('2026-12-17T10:00:02.000Z')
+  })
+
+  it('a history longer than one poll\'s budget is sent once it is read to the end, never half-read', async () => {
+    const piece = 6 * 1024 * 1024
+    const lines: string[] = [prompt('2026-12-17T09:00:00.000Z')]
+    // An open question early in the history, answered later: half-read, it would read `asking`.
+    lines.push(rec(S, { type: 'assistant', timestamp: '2026-12-17T09:00:01.000Z', message: { id: 'mq', role: 'assistant', model: 'claude-x', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'toolu_q', name: 'AskUserQuestion', input: { questions: [{ question: 'Which one?' }] } }] } }))
+    for (let i = 0; i * piece < READ_BUDGET_BYTES + piece; i++) lines.push(bigResult(`2026-12-17T09:01:${String(i).padStart(2, '0')}.000Z`, piece))
+    lines.push(rec(S, { type: 'user', timestamp: '2026-12-17T09:30:00.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_q', content: 'B' }] } }))
+    lines.push(end('2026-12-17T09:30:01.000Z'))
+    writeFileSync(join(dir, `${S}.jsonl`), lines.join(''))
+    const { t, tick, updates, lastSent } = setUp()
+    t.register('t4', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1' })
+    await tick()
+    expect(lastSent('t4')).toBeUndefined()
+    for (let i = 0; i < 5 && !lastSent('t4'); i++) await tick()
+    expect(updates.flat().filter((s) => s.terminalId === 't4').map((s) => s.phase)).toEqual(['waiting'])
+  })
+})
