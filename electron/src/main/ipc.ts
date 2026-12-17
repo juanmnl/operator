@@ -46,7 +46,7 @@ import type { NeedsYouNotifier } from './needs-you-notify'
 const launchTracker = createLaunchTracker()
 import { snapshotPs, sweepTagged, descendantsOf, reapTree, isPidAlive } from './reap'
 import { devServerInventory, ageSnapshot } from './dev-servers'
-import { readBusSessions, defaultSessionsDir } from './session-bus'
+import { readBusDescriptors, bySession, lanesByPty, defaultSessionsDir } from './session-bus'
 import { createSubmitWriter } from './write-gate'
 import { readProjectConfig, laneProjectsDir, effectiveConfigDir, type ProjectLayers } from './project-config'
 import type { LastRunRecorder } from './last-run'
@@ -488,12 +488,19 @@ export function registerIpc(d: Deps): void {
     // never speaks the socket protocol itself.
     openDispatches: async () => {
       const rows = d.artifacts.openDispatches()
-      if (!rows.length) return { requests: [], addresses: [] }
-      const sessions = await readBusSessions()
+      if (!rows.length) return { requests: [], addresses: [], lanes: [] }
+      const all = await readBusDescriptors()
+      const sessions = bySession(all)
+      // EACH LIVE LANE'S OWN PROCESS, by its pty pid (session-bus `laneDescriptor`): the address the
+      // renderer uses when the tab has no Claude session id. On 2026-12-17 a woken lane's tab had
+      // none for 26 minutes while its descriptor named the right session, name and socket, and two
+      // dispatches to it were refused.
+      const lanes = lanesByPty(d.terminals.list(), all)
       return {
         requests: rows,
         addresses: [...sessions.values()].map((s) => [s.sessionId, `uds:${s.socketPath}`] as const)
           .map(([sessionId, address]) => ({ sessionId, address })),
+        lanes,
       }
     },
     answerDispatch: async (id, verdict) => {

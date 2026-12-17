@@ -363,7 +363,7 @@ export interface AnnounceTab { id: string; roleId?: string; projectId?: string }
 export function announceSkip(
   tab: AnnounceTab,
   sessions: readonly Pick<AgentSession, 'terminalId' | 'status' | 'phase' | 'dialogOpen'>[],
-  inFlight: ReadonlySet<string>,
+  inFlight: Pick<ReadonlySet<string>, 'has'>,
   hasDraft: (terminalId: string) => boolean = () => false,
 ): string | null {
   if (!COORDINATOR_ROLE_IDS.includes((tab.roleId ?? '').toLowerCase())) return 'not a coordinator'
@@ -389,7 +389,7 @@ export function announceSkip(
 export function coordinatorsToAnnounce<T extends AnnounceTab>(
   terminals: readonly T[],
   sessions: readonly Pick<AgentSession, 'terminalId' | 'status' | 'phase' | 'dialogOpen'>[],
-  inFlight: ReadonlySet<string>,
+  inFlight: Pick<ReadonlySet<string>, 'has'>,
   hasDraft?: (terminalId: string) => boolean,
 ): T[] {
   return terminals.filter((tab) => announceSkip(tab, sessions, inFlight, hasDraft) === null)
@@ -399,6 +399,93 @@ export function coordinatorsToAnnounce<T extends AnnounceTab>(
  *  A report that lands while its coordinator is already idle changes no session, so without a
  *  timer it waited for an unrelated update; on 2026-10-02 that was the next Mac wake, hours later. */
 export const ANNOUNCE_TICK_MS = 5_000
+
+/** How long one pass may hold a coordinator before its in-flight entry is dropped and the next pass
+ *  serves it again. A pass waits on its writes, up to `RESCUE_AFTER_MS` (30 s) a line for three
+ *  reports; past three minutes it is held by something else, and the entry used to stay for as long
+ *  as that lasted, with nothing logged (`announceSkip` left "in flight" out of the log). */
+export const ANNOUNCE_IN_FLIGHT_MAX_MS = 3 * 60_000
+/** How often a coordinator still held by an in-flight pass is logged again after the first time. */
+export const ANNOUNCE_IN_FLIGHT_LOG_MS = 5 * 60_000
+
+/** One pass serving a coordinator: when it began, and a token so a pass whose entry was dropped
+ *  does not clear its successor's when it ends. */
+export interface InFlightEntry { since: number; token: number }
+
+/** Remove the entries older than `ANNOUNCE_IN_FLIGHT_MAX_MS`, and say which, with their age. The
+ *  pass they belonged to may still finish; the lines it is writing stay claimed (`claimLine`), so
+ *  the next pass does not write them a second time. */
+export function dropStaleInFlight(inFlight: Map<string, InFlightEntry>, now: number): Array<{ id: string; ageMs: number }> {
+  const dropped: Array<{ id: string; ageMs: number }> = []
+  for (const [id, e] of inFlight) {
+    if (now - e.since >= ANNOUNCE_IN_FLIGHT_MAX_MS) { inFlight.delete(id); dropped.push({ id, ageMs: now - e.since }) }
+  }
+  return dropped
+}
+
+/** Is a coordinator held by an in-flight pass logged now? When it first blocks (`lastLoggedAt`
+ *  undefined), then every `ANNOUNCE_IN_FLIGHT_LOG_MS` while it stays blocked. */
+export function inFlightLogDue(lastLoggedAt: number | undefined, now: number): boolean {
+  return lastLoggedAt === undefined || now - lastLoggedAt >= ANNOUNCE_IN_FLIGHT_LOG_MS
+}
+
+/** Claim `line` for `terminalId` while a pass writes it and marks its reports. False when another
+ *  pass holds it: a pass whose in-flight entry was dropped can still be writing it, and a second
+ *  copy would announce the same reports twice. Released with `releaseLine`. */
+export function claimLine(claims: Map<string, Set<string>>, terminalId: string, line: string): boolean {
+  const held = claims.get(terminalId) ?? new Set<string>()
+  if (held.has(line)) return false
+  held.add(line)
+  claims.set(terminalId, held)
+  return true
+}
+
+export function releaseLine(claims: Map<string, Set<string>>, terminalId: string, line: string): void {
+  const held = claims.get(terminalId)
+  if (!held) return
+  held.delete(line)
+  if (!held.size) claims.delete(terminalId)
+}
+
+/** Age, for the announce log: `45s`, `12m`, `3m05s`. */
+export function ageText(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  const rest = s % 60
+  return rest ? `${m}m${String(rest).padStart(2, '0')}s` : `${m}m`
+}
+
+/** How long reports may wait for a coordinator before the announce log says so with the reason,
+ *  and its pane says how long. */
+export const REPORTS_PENDING_LONG_MS = 10 * 60_000
+
+/** The announce-log line for reports that have waited `REPORTS_PENDING_LONG_MS` for this coordinator,
+ *  or null. `key` changes with the oldest report and the reason, so the caller logs each once.
+ *  `lastOutcome` is the pass's last result for the lane, the reason when nothing skips it. */
+export function reportsPendingLog(
+  waiting: readonly Pick<ArtifactReport, 'id' | 'at'>[],
+  skip: string | null,
+  now: number,
+  lastOutcome?: string,
+): { key: string; line: string } | null {
+  const oldest = oldestWaiting(waiting)
+  if (!oldest || now - oldest.at < REPORTS_PENDING_LONG_MS) return null
+  const reason = skip ?? `served${lastOutcome ? `, last ${lastOutcome}` : ''}`
+  return {
+    key: `${oldest.id}\n${reason}`,
+    line: `reports pending=${waiting.length} oldest=#${oldest.id} waited=${ageText(now - oldest.at)} reason=${reason}`,
+  }
+}
+
+function oldestWaiting(waiting: readonly Pick<ArtifactReport, 'id' | 'at'>[]): { id: number; at: number } | null {
+  let best: { id: number; at: number } | null = null
+  for (const r of waiting) {
+    const at = Date.parse(r.at)
+    if (!Number.isNaN(at) && (!best || at < best.at)) best = { id: r.id, at }
+  }
+  return best
+}
 
 /** How many times one announce line is written to a coordinator without the transcript showing
  *  it before its reports are marked delivered anyway.
@@ -443,26 +530,40 @@ export function waitingReportsFor(tab: AnnounceTab, reports: readonly ArtifactRe
 }
 
 /** The line a coordinator's pane shows while reports wait for it, or null when there is nothing to
- *  say: no report has waited `REPORTS_WAITING_NOTE_AFTER_MS`, or the pass is serving the lane now.
+ *  say: no report has waited `REPORTS_WAITING_NOTE_AFTER_MS`, or the pass is serving the lane and
+ *  none has waited `REPORTS_PENDING_LONG_MS`.
  *
  *  `skip` is `announceSkip`'s answer for the lane. The reason was only ever written to the
  *  announce log, so a coordinator whose reports waited looked the same as one with none: from
  *  2026-11-10 to 2026-12-01, 54 reports waited more than two hours on a lane that read `running`
  *  while idle, and nothing on screen said so. */
 export function reportsWaitingNote(waiting: readonly Pick<ArtifactReport, 'at'>[], skip: string | null, now: number): string | null {
-  if (!waiting.length || skip === null || skip === 'in flight' || skip === 'not a coordinator') return null
+  if (!waiting.length || skip === 'not a coordinator') return null
   const oldest = Math.min(...waiting.map((r) => Date.parse(r.at)).filter((t) => !Number.isNaN(t)))
   if (!(now - oldest >= REPORTS_WAITING_NOTE_AFTER_MS)) return null
   const n = waiting.length
+  // PAST `REPORTS_PENDING_LONG_MS` THE PANE SAYS HOW LONG, and says it while a pass serves the lane
+  // too. Those two cases showed nothing before: a pass stuck in flight, or one that wrote every few
+  // seconds with nothing delivered, looked the same as a lane with no reports.
+  const long = now - oldest >= REPORTS_PENDING_LONG_MS
+  const mins = Math.floor((now - oldest) / 60_000)
+  const waited = `${n === 1 ? '1 report has' : `${n} reports have`} waited ${mins} min`
+  if (skip === null || skip === 'in flight') {
+    if (!long) return null
+    return skip === null
+      ? `${waited}. Operator\u00a0tries again every few seconds while this lane is idle`
+      : `${waited}. Operator\u00a0is still writing an earlier line to this lane`
+  }
   const subject = n === 1 ? '1 report waits' : `${n} reports wait`
+  const age = long ? ` (${mins} min)` : ''
   switch (skip) {
-    case 'phase running': return `${subject} for this turn to end`
-    case 'phase asking': return `${subject} until the question is answered`
-    case 'phase compacting': return `${subject} until the compaction finishes`
-    case 'unsent text in the composer': return `${subject} until you send or clear what you typed`
-    case 'phase ended': return `${subject}: this session has ended`
-    case 'no session': return `${subject}: Operator has no session for this lane yet`
-    default: return `${subject}: ${skip}`
+    case 'phase running': return `${subject} for this turn to end${age}`
+    case 'phase asking': return `${subject} until the question is answered${age}`
+    case 'phase compacting': return `${subject} until the compaction finishes${age}`
+    case 'unsent text in the composer': return `${subject} until you send or clear what you typed${age}`
+    case 'phase ended': return `${subject}: this session has ended${age}`
+    case 'no session': return `${subject}: Operator has no session for this lane yet${age}`
+    default: return `${subject}: ${skip}${age}`
   }
 }
 

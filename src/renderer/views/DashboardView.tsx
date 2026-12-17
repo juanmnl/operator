@@ -56,7 +56,7 @@ import { getTerminal } from '../lib/terminal-registry'
 import { ShellSheet } from '../components/terminal/ShellSheet'
 import { scratchShellOwner, shellOwnersToKeep, withShellOpen, prunedShellState, type ShellOpenState } from '../lib/scratch-shell'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
-import { announcement, announceSkip, canAnnounceTo, holdsTyping, heldWhy, heldRestartOffered, isBetweenTurns, isMidTurnForDelivery, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote } from '../lib/comms'
+import { announcement, announceSkip, canAnnounceTo, holdsTyping, heldWhy, heldRestartOffered, isBetweenTurns, isMidTurnForDelivery, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote, dropStaleInFlight, inFlightLogDue, claimLine, releaseLine, ageText, reportsPendingLog, type InFlightEntry } from '../lib/comms'
 import { SessionToolbar } from '../components/session/SessionToolbar'
 import { FooterReading } from '../components/session/FooterReading'
 import { usePlanLimits } from '../lib/plan-limits'
@@ -2250,6 +2250,7 @@ export function DashboardView() {
       // not sent new work in the directory it just gave up.
       try { pendingReleasesRef.current = liveReleases(await window.operator.pendingReleases()) } catch { /* keep the last read */ }
       const addresses = new Map(open.addresses.map((a) => [a.sessionId, a.address]))
+      const byTerminal = new Map((open.lanes ?? []).map((l) => [l.terminalId, { address: l.address }]))
       for (const r of open.requests) {
         // Read per request, not once per tick: an earlier request in this loop may have retired a
         // lane or launched one, and `answerDispatch` awaits between them (review L3).
@@ -2285,6 +2286,7 @@ export function DashboardView() {
             otherProjectPaths: projs.filter((x) => x.id !== projectId).map((x) => x.path),
             lanes,
             addresses,
+            byTerminal,
             brakes: deliveryStateRef.current,
             chatterPaused: chatterPausedRef.current,
             now: Date.now(),
@@ -3233,7 +3235,9 @@ export function DashboardView() {
       // A pass already serving this coordinator announces these reports itself: they are undelivered.
       const inFlight = announceInFlightRef.current
       if (inFlight.has(o.terminalId)) return
-      inFlight.add(o.terminalId)
+      if (!claimLine(announceClaimsRef.current, o.terminalId, o.text)) return
+      const entry: InFlightEntry = { since: Date.now(), token: ++announceTokenRef.current }
+      inFlight.set(o.terminalId, entry)
       const stillIdle = (held: boolean) => !held && canAnnounceTo(sessionsRef.current.find((s) => s.terminalId === o.terminalId))
       void submitQueue.submit(o.terminalId, o.text, { reports, onlyIf: stillIdle })
         .then(async (ok) => {
@@ -3242,7 +3246,10 @@ export function DashboardView() {
           refreshReports()
         })
         .catch(() => {})
-        .finally(() => inFlight.delete(o.terminalId))
+        .finally(() => {
+          releaseLine(announceClaimsRef.current, o.terminalId, o.text)
+          if (inFlight.get(o.terminalId)?.token === entry.token) inFlight.delete(o.terminalId)
+        })
     }
     const restore = async () => {
       const holds = await window.operator.laneHoldsTake?.().catch(() => undefined)
@@ -5503,7 +5510,11 @@ export function DashboardView() {
           worktreeBase: t.worktreeBase,
           sourceCwd: t.sourceCwd,
           // A suspended tab's tracked session is gone with its pty; the tab holds the id it resumes.
-          claudeSessionId: hook?.id ?? t.resumeSessionId,
+          // A lane woken or restarted a moment ago has neither until the tailer's first update, and
+          // resumes the same conversation under the same key, so its row keeps the id it had. The row
+          // was written with none on 2026-12-17 (mantel Code, woken 14:22:13Z), and a relaunch from
+          // it could not have resumed the lane.
+          claudeSessionId: hook?.id ?? t.resumeSessionId ?? prev.find((sv) => sv.key === t.key)?.claudeSessionId,
           // What `--resume` opens when its CLI moved off the key (`/clear`, `/resume`). A lane resumed a
           // moment ago has no tracked session yet; its row keeps what it was resumed into.
           resumeInto: hook ? hook.resumeId : t.idleSuspendedAt ? t.resumeInto : prev.find((sv) => sv.key === t.key)?.resumeInto,
@@ -5795,7 +5806,16 @@ export function DashboardView() {
   // unrelated session update, or a Mac wake, and was then expired unseen after twelve hours
   // (dev/results/lane-signal-back-research-2026-10-02.md, D1-D3). It now also runs when a new
   // report arrives and every ANNOUNCE_TICK_MS.
-  const announceInFlightRef = useRef<Set<string>>(new Set())
+  const announceInFlightRef = useRef<Map<string, InFlightEntry>>(new Map())
+  const announceTokenRef = useRef(0)
+  // Lines a pass is writing, per coordinator, until their reports are marked (`claimLine`).
+  const announceClaimsRef = useRef<Map<string, Set<string>>>(new Map())
+  // When each coordinator held by an in-flight pass was last logged (`inFlightLogDue`).
+  const inFlightLoggedRef = useRef<Map<string, number>>(new Map())
+  // The last long-pending line logged per coordinator (`reportsPendingLog`), so each is logged once.
+  const pendingLoggedRef = useRef<Map<string, string>>(new Map())
+  // The pass's last result per coordinator, the reason for long-pending reports when nothing skips it.
+  const announceOutcomeRef = useRef<Map<string, string>>(new Map())
   // Unconfirmed writes per coordinator and line (`announceUnconfirmed`).
   const announceUnconfirmedRef = useRef<Map<string, number>>(new Map())
   // The last line written to the announce log per tab, so an unchanged state is logged once.
@@ -5829,6 +5849,9 @@ export function DashboardView() {
     // rest, and the reports, wait for the next idle. The same gates and the same unconfirmed-write
     // cap as a report line; held while agent-to-agent delivery is paused, since the user turned
     // that off to keep lanes from waking each other.
+    // EACH LINE IS CLAIMED while it is written and its reports marked (`claimLine`): a pass whose
+    // in-flight entry was dropped may still be writing it, and the next pass must not write it again.
+    const claims = announceClaimsRef.current
     let alertNote = ''
     const queued = laneAlertsRef.current.get(tab.key) ?? []
     const lanesNow = terminalsRef.current.map(alertLaneOf)
@@ -5837,30 +5860,36 @@ export function DashboardView() {
     if (alert && chatterPausedRef.current) alertNote = ` alerts=${laneAlertsRef.current.get(tab.key)?.length} held (delivery paused)`
     else if (alert) {
       const line = alert.line
-      if (!(await submitQueue.submit(tab.id, line, { onlyIf: stillIdle }))) return `alert=${alert.kind} lane=${alert.laneTerminalId} not written (draft or turn), kept`
-      if (submitQueue.pending(tab.id)?.text === line) {
-        if (!announceUnconfirmed(announceUnconfirmedRef.current, tab.id, line)) return `alert=${alert.kind} lane=${alert.laneTerminalId} unconfirmed, kept`
+      if (!claimLine(claims, tab.id, line)) return `alert=${alert.kind} lane=${alert.laneTerminalId} still being written by an earlier pass`
+      try {
+        if (!(await submitQueue.submit(tab.id, line, { onlyIf: stillIdle }))) return `alert=${alert.kind} lane=${alert.laneTerminalId} not written (draft or turn), kept`
+        if (submitQueue.pending(tab.id)?.text === line) {
+          if (!announceUnconfirmed(announceUnconfirmedRef.current, tab.id, line)) return `alert=${alert.kind} lane=${alert.laneTerminalId} unconfirmed, kept`
+          dropAlert(laneAlertsRef.current, tab.key, alert)
+          return `alert=${alert.kind} lane=${alert.laneTerminalId} unconfirmed x${ANNOUNCE_MAX_UNCONFIRMED}, dropped`
+        }
+        announceConfirmed(announceUnconfirmedRef.current, tab.id, line)
         dropAlert(laneAlertsRef.current, tab.key, alert)
-        return `alert=${alert.kind} lane=${alert.laneTerminalId} unconfirmed x${ANNOUNCE_MAX_UNCONFIRMED}, dropped`
-      }
-      announceConfirmed(announceUnconfirmedRef.current, tab.id, line)
-      dropAlert(laneAlertsRef.current, tab.key, alert)
-      return `alert=${alert.kind} lane=${alert.laneTerminalId} written`
+        return `alert=${alert.kind} lane=${alert.laneTerminalId} written`
+      } finally { releaseLine(claims, tab.id, line) }
     }
     const stale = (await window.operator.artifactStaleUndelivered?.(role, announceCutoff(Date.now()), tab.projectId)) ?? []
     let summarised = ''
     if (stale.length) {
       const line = staleSummary(stale)
-      if (!(await submitQueue.submit(tab.id, line, { onlyIf: stillIdle, reports: stale.map((r) => r.id) }))) return `stale=${stale.length} outcome=summary not written (draft or turn), left undelivered`
-      if (submitQueue.pending(tab.id)?.text === line) {
-        // Left for the next pass, up to the limit; then marked delivered with the rest (`ANNOUNCE_MAX_UNCONFIRMED`).
-        if (!announceUnconfirmed(announceUnconfirmedRef.current, tab.id, line)) return `stale=${stale.length} outcome=summary unconfirmed, left undelivered`
+      if (!claimLine(claims, tab.id, line)) return `stale=${stale.length} outcome=summary still being written by an earlier pass`
+      try {
+        if (!(await submitQueue.submit(tab.id, line, { onlyIf: stillIdle, reports: stale.map((r) => r.id) }))) return `stale=${stale.length} outcome=summary not written (draft or turn), left undelivered`
+        if (submitQueue.pending(tab.id)?.text === line) {
+          // Left for the next pass, up to the limit; then marked delivered with the rest (`ANNOUNCE_MAX_UNCONFIRMED`).
+          if (!announceUnconfirmed(announceUnconfirmedRef.current, tab.id, line)) return `stale=${stale.length} outcome=summary unconfirmed, left undelivered`
+          for (const report of stale) await window.operator.artifactMarkDelivered?.(report.id)
+          refreshReports()
+          return `stale=${stale.length} outcome=summary unconfirmed x${ANNOUNCE_MAX_UNCONFIRMED}, marked delivered`
+        }
+        announceConfirmed(announceUnconfirmedRef.current, tab.id, line)
         for (const report of stale) await window.operator.artifactMarkDelivered?.(report.id)
-        refreshReports()
-        return `stale=${stale.length} outcome=summary unconfirmed x${ANNOUNCE_MAX_UNCONFIRMED}, marked delivered`
-      }
-      announceConfirmed(announceUnconfirmedRef.current, tab.id, line)
-      for (const report of stale) await window.operator.artifactMarkDelivered?.(report.id)
+      } finally { releaseLine(claims, tab.id, line) }
       summarised = ` summarised=${stale.map((r) => `#${r.id}`).join(',')}`
       refreshReports()
     }
@@ -5898,20 +5927,25 @@ export function DashboardView() {
       // alternative — firing all three and marking them — is the mid-turn paste this whole
       // guard exists to prevent.
       const line = announcement(report)
-      if (!(await submitQueue.submit(tab.id, line, { onlyIf: stillIdle, reports: [report.id] }))) { stop = ` stopped=#${report.id} not written (draft or turn), left undelivered`; break }
-      if (submitQueue.pending(tab.id)?.text === line) {
-        // Written and not seen in the transcript. The next pass writes it once more; after that
-        // it is marked delivered, so a lane whose transcript cannot be read is not typed the same
-        // line on every pass (`ANNOUNCE_MAX_UNCONFIRMED`). The batch stops either way: the lane's
-        // state is unknown.
-        if (!announceUnconfirmed(announceUnconfirmedRef.current, tab.id, line)) { stop = ` stopped=#${report.id} unconfirmed, left undelivered`; break }
+      if (!claimLine(claims, tab.id, line)) { stop = ` stopped=#${report.id} still being written by an earlier pass`; break }
+      let done = false
+      try {
+        if (!(await submitQueue.submit(tab.id, line, { onlyIf: stillIdle, reports: [report.id] }))) { stop = ` stopped=#${report.id} not written (draft or turn), left undelivered`; break }
+        if (submitQueue.pending(tab.id)?.text === line) {
+          // Written and not seen in the transcript. The next pass writes it once more; after that
+          // it is marked delivered, so a lane whose transcript cannot be read is not typed the same
+          // line on every pass (`ANNOUNCE_MAX_UNCONFIRMED`). The batch stops either way: the lane's
+          // state is unknown.
+          if (!announceUnconfirmed(announceUnconfirmedRef.current, tab.id, line)) { stop = ` stopped=#${report.id} unconfirmed, left undelivered`; break }
+          await window.operator.artifactMarkDelivered?.(report.id)
+          stop = ` stopped=#${report.id} unconfirmed x${ANNOUNCE_MAX_UNCONFIRMED}, marked delivered`
+          break
+        }
+        announceConfirmed(announceUnconfirmedRef.current, tab.id, line)
         await window.operator.artifactMarkDelivered?.(report.id)
-        stop = ` stopped=#${report.id} unconfirmed x${ANNOUNCE_MAX_UNCONFIRMED}, marked delivered`
-        break
-      }
-      announceConfirmed(announceUnconfirmedRef.current, tab.id, line)
-      await window.operator.artifactMarkDelivered?.(report.id)
-      announced.push(`#${report.id}`)
+        done = true
+      } finally { releaseLine(claims, tab.id, line) }
+      if (done) announced.push(`#${report.id}`)
     }
     const outcome = pending.length ? `announced=${announced.join(',') || 'none'}${stop}` : 'nothing pending'
     return `stale=${stale.length}${summarised} pending=${pending.length} outcome=${outcome}${alertNote}`
@@ -5919,19 +5953,47 @@ export function DashboardView() {
 
   const announcePass = useCallback(() => {
     const inFlight = announceInFlightRef.current
+    const now = Date.now()
+    // A PASS HELD PAST `ANNOUNCE_IN_FLIGHT_MAX_MS` NO LONGER HOLDS THE LANE. Its entry used to stay for
+    // as long as whatever held the pass lasted, and nothing was logged (2026-12-17 research).
+    for (const { id, ageMs } of dropStaleInFlight(inFlight, now)) {
+      const tab = terminalsRef.current.find((x) => x.id === id)
+      if (tab) noteAnnounce(tab, `in flight for ${ageText(ageMs)}, dropped; the next pass serves it again`)
+    }
     const serve = coordinatorsToAnnounce(terminalsRef.current, sessionsRef.current, inFlight, hasUnsentInput)
     for (const tab of terminalsRef.current) {
-      if (serve.includes(tab)) continue
-      const skip = announceSkip(tab, sessionsRef.current, inFlight, hasUnsentInput)
-      if (skip && skip !== 'not a coordinator' && skip !== 'in flight') noteAnnounce(tab, `skip=${skip}`)
+      const served = serve.includes(tab)
+      const skip = served ? null : announceSkip(tab, sessionsRef.current, inFlight, hasUnsentInput)
+      if (skip === 'not a coordinator') continue
+      // IN FLIGHT IS LOGGED TOO, with its age: when it first holds the lane, then every
+      // `ANNOUNCE_IN_FLIGHT_LOG_MS` while it does.
+      if (skip === 'in flight') {
+        if (inFlightLogDue(inFlightLoggedRef.current.get(tab.id), now)) {
+          inFlightLoggedRef.current.set(tab.id, now)
+          noteAnnounce(tab, `skip=in flight age=${ageText(now - (inFlight.get(tab.id)?.since ?? now))}`)
+        }
+      } else {
+        inFlightLoggedRef.current.delete(tab.id)
+        if (skip) noteAnnounce(tab, `skip=${skip}`)
+      }
+      // REPORTS WAITING `REPORTS_PENDING_LONG_MS` are logged with the reason, once per oldest report and reason.
+      const long = reportsPendingLog(waitingReportsFor(tab, reportsRef.current), skip, now, announceOutcomeRef.current.get(tab.id))
+      if (!long) pendingLoggedRef.current.delete(tab.id)
+      else if (pendingLoggedRef.current.get(tab.id) !== long.key) {
+        pendingLoggedRef.current.set(tab.id, long.key)
+        noteAnnounce(tab, long.line)
+      }
     }
     for (const tab of serve) {
       const role = (tab.roleId ?? '').toLowerCase()
-      inFlight.add(tab.id)
+      const entry: InFlightEntry = { since: now, token: ++announceTokenRef.current }
+      inFlight.set(tab.id, entry)
+      const outcome = (what: string) => { announceOutcomeRef.current.set(tab.id, what); noteAnnounce(tab, what) }
       void serveCoordinator(tab, role)
-        .then((what) => noteAnnounce(tab, what))
-        .catch((err) => noteAnnounce(tab, `outcome=error ${err instanceof Error ? err.message : String(err)}`))
-        .finally(() => { inFlight.delete(tab.id) })
+        .then(outcome)
+        .catch((err) => outcome(`outcome=error ${err instanceof Error ? err.message : String(err)}`))
+        // Only its own entry: a pass whose entry was dropped must not clear its successor's.
+        .finally(() => { if (inFlight.get(tab.id)?.token === entry.token) inFlight.delete(tab.id) })
     }
   }, [noteAnnounce, serveCoordinator])
 

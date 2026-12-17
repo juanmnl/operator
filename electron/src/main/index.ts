@@ -35,6 +35,7 @@ import { ClaudeVersionWatcher } from './claude-version'
 import { McpConfigWatcher } from './mcp-config'
 import { MemoryPressureWatcher, fakePressureFile, pressureSource } from './memory-pressure'
 import { UpdateCounter, resourceLine, startResourceLog } from './resource-log'
+import { logPhase } from './phase-log'
 import { memorySnapshot, readMemTable } from './lane-memory'
 import { LastRunRecorder, lastRunFile } from './last-run'
 import { createNeedsYouNotifier, type NeedsYouNotifier } from './needs-you-notify'
@@ -451,6 +452,8 @@ function boot(): void {
     // Claude Code's own descriptors say when a lane shows a permission prompt or a dialog
     // (session-bus `waitingState`); the transcript cannot.
     busDescriptors: readBusDescriptors,
+    // Where the transcript and the descriptor disagree for long (~/.operator/logs/phase.log).
+    logPhase: (line) => { void logPhase(line) },
   })
 
   const quit = new QuitGuard(

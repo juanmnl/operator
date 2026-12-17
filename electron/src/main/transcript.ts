@@ -13,7 +13,7 @@
 import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { open, readdir, stat, mkdir, writeFile } from 'node:fs/promises'
+import { open, readdir, stat, mkdir, writeFile, type FileHandle } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -305,6 +305,27 @@ const REPLAY_CLOCK_SLACK_MS = 1_000
 /** How many polls an adoption waits for the old file to stop growing (`poll`). Bounded: a file
  *  another process keeps writing must not stall the switch for good (review D1). */
 const ADOPT_DRAIN_POLLS = 5
+/** How much of a transcript one read takes in a piece (`read`). Doubled for a line longer than
+ *  this, up to `LINE_MAX_BYTES`. */
+export const READ_CHUNK_BYTES = 8 * 1024 * 1024
+/** How much of a transcript one poll reads at most; the rest waits for the next tick. */
+export const READ_BUDGET_BYTES = 64 * 1024 * 1024
+/** A line longer than this is skipped. Under the longest string V8 can hold (536,870,888
+ *  characters), so a line that is read can always be decoded. */
+export const LINE_MAX_BYTES = 256 * 1024 * 1024
+
+/** The offset of the first newline at or after `from`, or -1 when the file has none before `size`. */
+async function nextLineEnd(fh: FileHandle, from: number, size: number): Promise<number> {
+  const buf = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, Math.max(1, size - from)))
+  for (let pos = from; pos < size;) {
+    const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, size - pos), pos)
+    if (bytesRead === 0) return -1
+    const nl = buf.subarray(0, bytesRead).indexOf(0x0a)
+    if (nl >= 0) return pos + nl
+    pos += bytesRead
+  }
+  return -1
+}
 
 /** The user's actual prompt text, or null. An array containing a tool_result is a RESULT turn,
  *  not a prompt — Claude Code uses the same `user` type for both. */
@@ -327,6 +348,47 @@ const asTodoStatus = (v: unknown): TodoItem['status'] =>
   v === 'in_progress' || v === 'completed' ? v : 'pending'
 
 const cap = (s: string, n: number): string => ([...s].length > n ? `${[...s].slice(0, n).join('')}…` : s)
+
+/** How long Claude Code's descriptor must say `busy` while the transcript says `waiting` before the
+ *  lane reads `running` (`descriptorPhase`). A turn's first record reaches the file within a second
+ *  or two of the descriptor going busy, so a few seconds of disagreement is ordinary. */
+export const DESCRIPTOR_BUSY_AFTER_MS = 5_000
+/** How long the transcript's phase and the descriptor may disagree before it is logged, once per lane
+ *  and pair of values (`TickOptions.logPhase`). */
+export const PHASE_DISAGREE_LOG_MS = 30_000
+
+/** THE CLI'S OWN DESCRIPTOR BREAKS A TIE between the transcript and the pty (2026-12-17).
+ *
+ *  - The turn has ended (`turn_duration`, no turn since) and the descriptor says `idle` or `shell`
+ *    (a background command): `waiting`, whatever the pty prints. A lane holding a dev server keeps
+ *    printing, and pty output read as a turn kept such lanes `running` for hours on the rail.
+ *    Not in the seconds after a Return (`submittedRecently`), when the next turn may have begun
+ *    before its record is written.
+ *  - The descriptor has said `busy` for `DESCRIPTOR_BUSY_AFTER_MS` while the transcript says
+ *    `waiting` and shows no turn end: `running`. Not between turns: Claude Code compacts an idle lane
+ *    without writing anything until the compaction is done (52 s in a sample), and that wait reads
+ *    `waiting` (0.28.3), whatever the descriptor says during it.
+ *
+ *  No descriptor, or a status this does not know, changes nothing. */
+export function descriptorPhase(phase: string, status: string | undefined, o: {
+  turnEnded: boolean
+  submittedRecently: boolean
+  /** Since when the descriptor has said `busy` while the transcript said `waiting`. */
+  busySinceMs: number | undefined
+  nowMs: number
+}): string {
+  if (status === 'idle' || status === 'shell') {
+    return phase === 'running' && o.turnEnded && !o.submittedRecently ? 'waiting' : phase
+  }
+  if (status === 'busy' && phase === 'waiting' && !o.turnEnded && o.busySinceMs !== undefined && o.nowMs - o.busySinceMs >= DESCRIPTOR_BUSY_AFTER_MS) return 'running'
+  return phase
+}
+
+/** Do the transcript's phase and the descriptor's status say opposite things? */
+export function phaseDisagrees(phase: string, status: string | undefined): boolean {
+  if (status === 'idle' || status === 'shell') return phase === 'running' || phase === 'compacting'
+  return status === 'busy' && phase === 'waiting'
+}
 
 /** One live session's derived state.
  *
@@ -364,6 +426,16 @@ export class Track {
   sharedWith: string | null = null
   ended = false
   dirty = false
+  /** The last read reached the end of the file (`read`, `READ_BUDGET_BYTES`). */
+  caughtUp = false
+  /** The last error `tick` met on this lane, so it is logged once (`Transcript.tick`). */
+  tickError: string | undefined = undefined
+  /** Since when the descriptor has said `busy` while the transcript said `waiting` (`descriptorPhase`). */
+  busyWhileWaitingSince: number | undefined = undefined
+  /** The transcript's phase and the descriptor's status while they disagree, and since when. */
+  disagreement: { key: string; sinceMs: number } | undefined = undefined
+  /** Disagreements already logged for this lane, by pair of values (`PHASE_DISAGREE_LOG_MS`). */
+  readonly disagreementsLogged = new Set<string>()
   lastPhase = ''
   summary: string | null = null
   startedAt: string | null = null
@@ -686,38 +758,68 @@ export class Track {
       // are the sum of both. Latent there because transcripts do not normally shrink; caught
       // here by the rotation test, and cheaper to fix than to leave as a trap.
       if (size < this.offset) { this.offset = 0; this.resetForReread() }
-      if (size === this.offset) return false
-      const length = size - this.offset
-      const buf = Buffer.alloc(length)
-      const { bytesRead } = await fh.read(buf, 0, length, this.offset)
-      const text = buf.subarray(0, bytesRead).toString('utf8')
+      if (size === this.offset) { this.caughtUp = true; return false }
 
-      let consumed = 0
+      // IN BOUNDED CHUNKS, each line decoded on its own. The whole unread part used to be read into
+      // one buffer and decoded as one string, and a string cannot be longer than 536,870,888
+      // characters. On 2026-12-17 a lane with a 588 MB transcript was woken (enfant-terrible Code,
+      // 06:12:25Z): its first read threw on every tick, the throw left `tick` before it sent
+      // anything, and no lane's phase reached the window for eight and a half hours
+      // (dev/results/phase-and-announce-fixes-2026-12-17.md). At most `READ_BUDGET_BYTES` per
+      // poll: the rest is read on the next ticks, so a long history does not hold main for seconds.
       let processed = false
-      for (const chunk of text.split(/(?<=\n)/)) {
+      let chunk = READ_CHUNK_BYTES
+      let budget = READ_BUDGET_BYTES
+      while (this.offset < size && budget > 0) {
+        const want = Math.min(size - this.offset, chunk)
+        const buf = Buffer.allocUnsafe(want)
+        const { bytesRead } = await fh.read(buf, 0, want, this.offset)
+        if (bytesRead === 0) break
         // A partial trailing line is LEFT UNCONSUMED. Claude Code appends a whole JSON object
         // per line but the write is not atomic, so half a line is normal — parsing it would
         // drop the turn and advancing past it would lose it for good.
-        if (!chunk.endsWith('\n')) break
-        const at = this.offset + consumed
-        consumed += Buffer.byteLength(chunk, 'utf8')
-        const line = chunk.trimEnd()
-        // Request records carry no turn, prompt or tool state, and one is appended per model call.
-        if (!line || isApiRequestLine(line)) continue
-        let v: Record<string, unknown>
-        try { v = JSON.parse(line) } catch { continue /* not JSON — skip the line, keep the offset */ }
-        if (!v || typeof v !== 'object') continue
-        this.replaying = this.isReplay(v, at)
-        try { this.apply(v); processed = true } catch { /* a record this tailer cannot read */ }
-        // A replayed prompt is not a new one (`isReplay`).
-        if (this.replaying) this.emittedPromptAt = this.lastPromptAt
-        this.replaying = false
+        const lastNl = buf.lastIndexOf(0x0a, bytesRead - 1)
+        if (lastNl < 0) {
+          // No line ends in this chunk. At the end of the file that is a line still being written.
+          if (this.offset + bytesRead >= size) break
+          // Otherwise the line is longer than the chunk: read more of it, up to `LINE_MAX_BYTES`.
+          if (chunk < LINE_MAX_BYTES) { chunk = Math.min(chunk * 2, LINE_MAX_BYTES); continue }
+          // Longer still: no record that size is one this tailer reads. Skip to the next line end.
+          const end = await nextLineEnd(fh, this.offset + bytesRead, size)
+          if (end < 0) break
+          budget -= end + 1 - this.offset
+          this.offset = end + 1
+          chunk = READ_CHUNK_BYTES
+          continue
+        }
+        let start = 0
+        while (start <= lastNl) {
+          const nl = buf.indexOf(0x0a, start)
+          const at = this.offset + start
+          const line = buf.toString('utf8', start, nl).trimEnd()
+          start = nl + 1
+          // Request records carry no turn, prompt or tool state, and one is appended per model call.
+          if (!line || isApiRequestLine(line)) continue
+          let v: Record<string, unknown>
+          try { v = JSON.parse(line) } catch { continue /* not JSON — skip the line, keep the offset */ }
+          if (!v || typeof v !== 'object') continue
+          this.replaying = this.isReplay(v, at)
+          try { this.apply(v); processed = true } catch { /* a record this tailer cannot read */ }
+          // A replayed prompt is not a new one (`isReplay`).
+          if (this.replaying) this.emittedPromptAt = this.lastPromptAt
+          this.replaying = false
+        }
+        this.offset += start
+        budget -= start
+        chunk = READ_CHUNK_BYTES
       }
-      this.offset += consumed
+      this.caughtUp = this.offset >= size
       if (processed) this.dirty = true
       // The session moved to another file: read that one from its start. It opens with a copy of
-      // this one's history, so the derived state is rebuilt from it, as after a rotation.
-      if (this.moveTo) {
+      // this one's history, so the derived state is rebuilt from it, as after a rotation. Once the old
+      // file is read to its end, as when it was read in one piece.
+      if (this.moveTo && this.caughtUp) {
+        this.caughtUp = false
         this.continuedIn = this.moveTo
         this.moveTo = null
         this.adoptTo = null
@@ -1267,6 +1369,9 @@ export interface TickOptions {
   /** Every live descriptor, one per file (session-bus `readBusDescriptors`); used in place of
    *  `busSessions` when given, since a lane is found by its process (`laneDescriptor`). */
   busDescriptors?: (dir?: string) => Promise<BusSession[]>
+  /** One line when a lane's transcript phase and its descriptor disagree for `PHASE_DISAGREE_LOG_MS`
+   *  (main phase-log). */
+  logPhase?: (line: string) => void
 }
 
 /** Registry + tailer. `terminalSpawn` registers; the loop reads.
@@ -1377,8 +1482,15 @@ export class Transcript extends EventEmitter {
    *  need for two booleans (and untestable without one). */
   start(opts: TickOptions & { intervalMs?: number }): void {
     if (this.timer) return
-    this.timer = setInterval(() => { void this.tick(opts) }, opts.intervalMs ?? 1000)
+    // NOT WHILE THE LAST TICK RUNS. Two ticks at once read the same track from the same offset and
+    // apply its records twice; a slow read (a long history, a loaded disk) is when that happens.
+    this.timer = setInterval(() => {
+      if (this.ticking) return
+      this.ticking = true
+      void this.tick(opts).finally(() => { this.ticking = false })
+    }, opts.intervalMs ?? 1000)
   }
+  private ticking = false
 
   stop(): void {
     if (this.timer) { clearInterval(this.timer); this.timer = null }
@@ -1409,8 +1521,31 @@ export class Transcript extends EventEmitter {
     }
     for (const t of this.tracks.values()) {
       if (t.ended) continue
+      // ONE LANE'S FAILURE IS ITS OWN. A throw here used to leave `tick` before the update was sent,
+      // so every lane's phase stopped reaching the window, on every tick, for as long as the one
+      // lane kept failing (2026-12-17, `read`). The lane is skipped this tick and logged once.
+      try {
+        await this.tickTrack(t, opts, busFor, changed)
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (t.tickError !== msg) {
+          t.tickError = msg
+          console.warn(`[transcript] lane ${t.terminalId} (session ${t.continuedIn ?? t.sessionId}) could not be read: ${msg}`)
+        }
+      }
+    }
+    if (changed.length) this.emit('sessions', changed)
+  }
+
+  private async tickTrack(t: Track, opts: TickOptions, busFor: (dir: string | null | undefined) => Promise<BusSession[] | null>, changed: AgentSession[]): Promise<void> {
+    {
       const alive = opts.isAlive(t.terminalId)
       await t.poll()
+      t.tickError = undefined
+      // NOT HALF A HISTORY. A long transcript is read over several ticks (`READ_BUDGET_BYTES`), and the
+      // state part of the way through it is a past one: a question asked and answered last week
+      // would read as open, and notify. A lane's first session waits until its file is read.
+      if (alive && !t.lastPhase && t.file && !t.caughtUp) return
 
       if (t.pending.length) { this.emit('chat', t.sessionId, t.pending.slice()); t.pending.length = 0 }
       for (const d of t.pendingDispatches.splice(0)) this.emit('dispatch', d)
@@ -1443,7 +1578,8 @@ export class Transcript extends EventEmitter {
       // record. `canAnnounceTo` refuses a running lane, so its reports waited, 54 of them for more
       // than two hours. The one case where pty output after a turn end IS a turn is the second
       // between Enter and the prompt's record reaching the file, which `submittedRecently` covers.
-      const betweenTurns = t.turnEnded && !(opts.submittedRecently?.(t.terminalId) ?? false)
+      const submitted = opts.submittedRecently?.(t.terminalId) ?? false
+      const betweenTurns = t.turnEnded && !submitted
       // AND `asking`. The question dialog is drawn in the pty and redraws as the user moves through
       // its options, so the pty is hot exactly while the user is reading the question. The
       // transcript is authoritative here: the tool_use is written and its result is not.
@@ -1474,6 +1610,22 @@ export class Transcript extends EventEmitter {
         t.descriptorSeen = true
         if (desc.status === 'waiting') t.lastWaitingAt = Date.now()
       }
+      if (desc && !t.ended) {
+        const now = Date.now()
+        const tailer = phase
+        t.busyWhileWaitingSince = desc.status === 'busy' && phase === 'waiting' && !t.turnEnded ? (t.busyWhileWaitingSince ?? now) : undefined
+        phase = descriptorPhase(phase, desc.status, { turnEnded: t.turnEnded, submittedRecently: submitted, busySinceMs: t.busyWhileWaitingSince, nowMs: now })
+        // Logged when the two disagree for `PHASE_DISAGREE_LOG_MS`, with both values and what was shown.
+        const key = phaseDisagrees(tailer, desc.status) ? `${tailer}/${desc.status}` : undefined
+        if (key !== t.disagreement?.key) t.disagreement = key ? { key, sinceMs: now } : undefined
+        if (t.disagreement && now - t.disagreement.sinceMs >= PHASE_DISAGREE_LOG_MS && !t.disagreementsLogged.has(t.disagreement.key)) {
+          t.disagreementsLogged.add(t.disagreement.key)
+          opts.logPhase?.(`lane=${t.terminalId} session=${t.continuedIn ?? t.sessionId} transcript=${tailer} descriptor=${desc.status} shown=${phase} turnEnded=${t.turnEnded} for=${Math.round((now - t.disagreement.sinceMs) / 1000)}s`)
+        }
+      } else {
+        t.busyWhileWaitingSince = undefined
+        t.disagreement = undefined
+      }
       const w = t.ended ? null : waitingState(desc, t.spawnedAtMs)
       if (w?.phase) phase = w.phase
       const dialogOpen = !!w?.dialogOpen
@@ -1493,7 +1645,6 @@ export class Transcript extends EventEmitter {
         changed.push(t.toSession(phase))
       }
     }
-    if (changed.length) this.emit('sessions', changed)
   }
 
   /** How many lanes are held, and how many of those have ended (resource-log.ts). */

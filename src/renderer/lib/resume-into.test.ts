@@ -41,3 +41,15 @@ describe('every resume opens the conversation the CLI was in', () => {
     expect(view).toMatch(/claudeSessionId: suspended\.claudeSessionId!, resumeInto: suspended\.resumeInto/)
   })
 })
+
+describe('a woken or restarted lane keeps its session id in its saved row', () => {
+  // 2026-12-17: mantel Code's row was written with `claudeSessionId: null` the moment it was woken,
+  // since the tab's resume id is cleared at the respawn and its session arrives with the tailer's
+  // first update. Both in-place respawns resume the same conversation under the same key.
+  it('falls back to the row it had', () => {
+    expect(view).toMatch(/claudeSessionId: hook\?\.id \?\? t\.resumeSessionId \?\? prev\.find\(\(sv\) => sv\.key === t\.key\)\?\.claudeSessionId,/)
+  })
+  it('both in-place respawns resume the key\'s conversation', () => {
+    expect(view.match(/spawnInPlace\(tab, [^)]*\)/g)?.map((m) => m.split(',')[1].trim())).toEqual(['claudeSessionId', 'tab.resumeSessionId'])
+  })
+})

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { AgentSession, ArtifactReport, DispatchRecord } from '../../shared/types'
-import { REPORTS_WAITING_NOTE_AFTER_MS, reportsWaitingNote, waitingReportsFor, ANNOUNCE_MAX_UNCONFIRMED, announceConfirmed, announceUnconfirmed, announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, headline, projectComms, reportsOfProject, reportState, reportStateLabel, rowKey, STALE_SUMMARY_MAX_IDS, staleSummary, toReportRow } from './comms'
+import { REPORTS_WAITING_NOTE_AFTER_MS, REPORTS_PENDING_LONG_MS, ANNOUNCE_IN_FLIGHT_MAX_MS, ANNOUNCE_IN_FLIGHT_LOG_MS, dropStaleInFlight, inFlightLogDue, claimLine, releaseLine, ageText, reportsPendingLog, type InFlightEntry, reportsWaitingNote, waitingReportsFor, ANNOUNCE_MAX_UNCONFIRMED, announceConfirmed, announceUnconfirmed, announcement, announceSkip, canAnnounceTo, coordinatorsToAnnounce, headline, projectComms, reportsOfProject, reportState, reportStateLabel, rowKey, STALE_SUMMARY_MAX_IDS, staleSummary, toReportRow } from './comms'
 
 const report = (over: Partial<ArtifactReport> = {}): ArtifactReport => ({
   id: 1, at: '2026-08-24T10:00:00Z', terminalId: 't3', projectId: 'p', roleId: 'code',
@@ -370,5 +370,95 @@ describe('reportsWaitingNote: the line in a coordinator pane while its reports w
     expect(reportsWaitingNote([], 'phase running', later)).toBeNull()
     expect(reportsWaitingNote([{ at }], null, later)).toBeNull()
     expect(reportsWaitingNote([{ at }], 'in flight', later)).toBeNull()
+  })
+
+  // 2026-12-17: seven reports waited 8 h 26 min for the enfant-terrible coordinator. A pass stuck in
+  // flight, or one writing every few seconds with nothing delivered, showed nothing in the pane.
+  describe('past REPORTS_PENDING_LONG_MS', () => {
+    const long = Date.parse(at) + REPORTS_PENDING_LONG_MS + 2 * 60_000
+    it('says how long, also while a pass serves the lane', () => {
+      expect(reportsWaitingNote([{ at }], null, long)).toBe('1 report has waited 12 min. Operator\u00a0tries again every few seconds while this lane is idle')
+      expect(reportsWaitingNote([{ at }, { at }], 'in flight', long)).toBe('2 reports have waited 12 min. Operator\u00a0is still writing an earlier line to this lane')
+    })
+    it('adds the wait to the reason the lane is skipped', () => {
+      expect(reportsWaitingNote([{ at }, { at }], 'phase running', long)).toBe('2 reports wait for this turn to end (12 min)')
+      expect(reportsWaitingNote([{ at }], 'dialog open', long)).toBe('1 report waits: dialog open (12 min)')
+    })
+    it('binds the word after each full stop to the next one', () => {
+      for (const skip of [null, 'in flight']) expect(reportsWaitingNote([{ at }], skip, long)).not.toMatch(/\. \S+ /)
+    })
+  })
+})
+
+describe('the announce pass in flight (2026-12-17)', () => {
+  it('drops an entry held past ANNOUNCE_IN_FLIGHT_MAX_MS, and only that one', () => {
+    const now = 1_000_000
+    const inFlight = new Map<string, InFlightEntry>([
+      ['t101', { since: now - ANNOUNCE_IN_FLIGHT_MAX_MS, token: 1 }],
+      ['t46', { since: now - 10_000, token: 2 }],
+    ])
+    expect(dropStaleInFlight(inFlight, now)).toEqual([{ id: 't101', ageMs: ANNOUNCE_IN_FLIGHT_MAX_MS }])
+    expect([...inFlight.keys()]).toEqual(['t46'])
+  })
+
+  it('a Map of entries holds a coordinator the way the old set did', () => {
+    const sessions = [{ terminalId: 't0', status: 'active' as const, phase: 'waiting' as const }]
+    const inFlight = new Map<string, InFlightEntry>([['t0', { since: 0, token: 1 }]])
+    expect(announceSkip({ id: 't0', roleId: 'operator' }, sessions, inFlight)).toBe('in flight')
+    expect(coordinatorsToAnnounce([{ id: 't0', roleId: 'operator' }], sessions, inFlight)).toEqual([])
+  })
+
+  it('logs a held coordinator when it first blocks, then every ANNOUNCE_IN_FLIGHT_LOG_MS', () => {
+    expect(inFlightLogDue(undefined, 5)).toBe(true)
+    expect(inFlightLogDue(0, ANNOUNCE_IN_FLIGHT_LOG_MS - 1)).toBe(false)
+    expect(inFlightLogDue(0, ANNOUNCE_IN_FLIGHT_LOG_MS)).toBe(true)
+  })
+
+  it('a line still being written by a dropped pass is not written again by the next one', () => {
+    const claims = new Map<string, Set<string>>()
+    expect(claimLine(claims, 't101', 'line #4194')).toBe(true)
+    // The first pass's entry is dropped; the next pass reaches the same report.
+    expect(claimLine(claims, 't101', 'line #4194')).toBe(false)
+    expect(claimLine(claims, 't101', 'line #4195')).toBe(true)
+    expect(claimLine(claims, 't46', 'line #4194')).toBe(true)
+    // The first pass marks the report and lets go; only then can the line be claimed again.
+    releaseLine(claims, 't101', 'line #4194')
+    expect(claimLine(claims, 't101', 'line #4194')).toBe(true)
+    releaseLine(claims, 't101', 'line #4194')
+    releaseLine(claims, 't101', 'line #4195')
+    expect(claims.has('t101')).toBe(false)
+  })
+
+  it('ageText', () => {
+    expect(ageText(4_400)).toBe('4s')
+    expect(ageText(12 * 60_000)).toBe('12m')
+    expect(ageText(3 * 60_000 + 5_000)).toBe('3m05s')
+  })
+})
+
+describe('reportsPendingLog: reports waiting REPORTS_PENDING_LONG_MS', () => {
+  const at = '2026-12-17T06:15:00.000Z'
+  const t0 = Date.parse(at)
+  const waiting = [{ id: 4196, at: '2026-12-17T06:20:00.000Z' }, { id: 4195, at }]
+
+  it('says nothing before REPORTS_PENDING_LONG_MS', () => {
+    expect(reportsPendingLog(waiting, 'phase running', t0 + REPORTS_PENDING_LONG_MS - 1)).toBeNull()
+  })
+
+  it('names the oldest report, the wait and the reason', () => {
+    const r = reportsPendingLog(waiting, 'phase running', t0 + REPORTS_PENDING_LONG_MS)
+    expect(r?.line).toBe('reports pending=2 oldest=#4195 waited=10m reason=phase running')
+  })
+
+  it('with nothing skipping the lane, the reason is the pass\'s last outcome', () => {
+    const r = reportsPendingLog(waiting, null, t0 + REPORTS_PENDING_LONG_MS, 'stale=0 pending=1 outcome=announced=none stopped=#4195 unconfirmed, left undelivered')
+    expect(r?.line).toMatch(/reason=served, last stale=0 pending=1 outcome=announced=none stopped=#4195 unconfirmed/)
+  })
+
+  it('keeps the same key as the wait grows, and changes it with the reason or the oldest report', () => {
+    const a = reportsPendingLog(waiting, 'phase running', t0 + REPORTS_PENDING_LONG_MS)!
+    expect(reportsPendingLog(waiting, 'phase running', t0 + 3 * REPORTS_PENDING_LONG_MS)!.key).toBe(a.key)
+    expect(reportsPendingLog(waiting, 'in flight', t0 + REPORTS_PENDING_LONG_MS)!.key).not.toBe(a.key)
+    expect(reportsPendingLog(waiting.slice(0, 1), 'phase running', t0 + 3 * REPORTS_PENDING_LONG_MS)!.key).not.toBe(a.key)
   })
 })
