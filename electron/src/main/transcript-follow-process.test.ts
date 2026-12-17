@@ -14,6 +14,7 @@ const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-follow-process-test-'))
 process.env.HOME = SANDBOX
 process.env.OPERATOR_DIR = join(SANDBOX, 'operator-home')
 const { Transcript } = await import('./transcript')
+const { SentPositions } = await import('./sent-positions')
 
 const LAUNCH = '7a1c0000-0000-4000-8000-000000000001'
 const CLEARED = '7a1c0000-0000-4000-8000-000000000002'
@@ -301,6 +302,60 @@ describe('the resume target (review F1)', () => {
     expect(e.reply).toEqual(['new reply'])
     expect(e.delivery).toEqual(['operator-a20b--qa'])
     expect(e.prompt).toEqual([iso(now)])
+  })
+
+  // REVIEW #4211 L-a: with the spawn time as the boundary, what the previous run wrote and never sent
+  // (a directive in the second before a quit, or one a broken read never reached) was dropped for good.
+  it('a relaunch sends once what the last run read and never sent, and nothing it sent (review #4211 L-a)', async () => {
+    const store = join(SANDBOX, 'operator-home', 'transcript-sent-la.json')
+    const S = '7a1c0000-0000-4000-8000-000000000009'
+    const old = Date.now() - 60_000
+    writeFileSync(fileOf(S), prompt(S, 'first', iso(old)) + say(S, 'OPERATOR-DISPATCH [qa] sent by the last run', iso(old + 1000)))
+    const run1 = new Transcript(new SentPositions(store))
+    run1.ptyPidOf = () => PTY
+    run1.register('l1', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340' })
+    const e1 = events(run1)
+    await tick(run1, [desc({ sessionId: S })])
+    expect(e1.dispatch).toEqual(['sent by the last run'])
+
+    // Written after that tick, before the quit: the last run never read it.
+    appendFileSync(fileOf(S),
+      say(S, 'OPERATOR-DISPATCH [qa] never sent\nOPERATOR-REPLY [operator] reply never sent', iso(old + 2000))
+      + usageLimit(S, iso(old + 3000)))
+
+    // The relaunch: a new store read from the same file, the lane resumed on its launch id.
+    const run2 = new Transcript(new SentPositions(store))
+    run2.ptyPidOf = () => PTY
+    run2.register('l2', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    const e2 = events(run2)
+    await tick(run2, [desc({ sessionId: S })])
+    await tick(run2, [desc({ sessionId: S })])
+    expect(e2).toEqual({ dispatch: ['never sent'], reply: ['reply never sent'], delivery: [], prompt: [] })
+    // The old process's usage limit is still not this one's: ending it cancelled the wait.
+    expect(run2.sessions()[0].usageLimitAt).toBeUndefined()
+
+    // Another relaunch: everything was sent by now.
+    const run3 = new Transcript(new SentPositions(store))
+    run3.ptyPidOf = () => PTY
+    run3.register('l3', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    const e3 = events(run3)
+    await tick(run3, [desc({ sessionId: S })])
+    await tick(run3, [desc({ sessionId: S })])
+    expect(e3).toEqual({ dispatch: [], reply: [], delivery: [], prompt: [] })
+  })
+
+  it('a stored position past the end of the file is not this file\'s: the spawn time is the boundary', async () => {
+    const store = join(SANDBOX, 'operator-home', 'transcript-sent-lb.json')
+    const S = '7a1c0000-0000-4000-8000-00000000000a'
+    writeFileSync(fileOf(S), prompt(S, 'p', iso(Date.now() - 60_000)) + say(S, 'OPERATOR-DISPATCH [qa] old', iso(Date.now() - 59_000)))
+    new SentPositions(store).set(S, fileOf(S), 1_000_000)
+    const t = new Transcript(new SentPositions(store))
+    t.ptyPidOf = () => PTY
+    t.register('l4', { claudeSessionId: S, cwd: '/Users/dev/thing', projectId: 'p1', claudeVersion: '2.1.340', resumed: true })
+    const e = events(t)
+    await tick(t, [desc({ sessionId: S })])
+    await tick(t, [desc({ sessionId: S })])
+    expect(e.dispatch).toEqual([])
   })
 
   it('without `resumed` the same file is a new lane\'s and its records fire (the window is only for a resume)', async () => {

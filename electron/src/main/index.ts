@@ -29,7 +29,8 @@ import { releaseLeasesOf } from './leases'
 import { checkAutoRemoval, reconcileAtBoot, reapOnQuit, releaseWorktreeOnExit, setLivePtyCwds } from './worktree-reap'
 import { CheckoutWatcher } from './checkout-health'
 import { onAppActivated, onWindowFocused } from './activation'
-import { loadSessions } from './store'
+import { loadSessions, operatorDir } from './store'
+import { SentPositions } from './sent-positions'
 import { aggregateState, buildDots, frameImage, startTrayAnimation, type TrayPhase } from './tray-anim'
 import { ClaudeVersionWatcher } from './claude-version'
 import { McpConfigWatcher } from './mcp-config'
@@ -373,7 +374,7 @@ function boot(): void {
     },
     () => { void lastRun?.sync() },
   )
-  transcript = new Transcript()
+  transcript = new Transcript(new SentPositions(join(operatorDir(), 'transcript-sent.json')))
   transcript.ptyPidOf = (id) => terminals?.ptyPid(id)
   chat = new ChatStore()
   artifacts = new ArtifactStore()
