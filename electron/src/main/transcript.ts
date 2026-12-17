@@ -1658,18 +1658,17 @@ export class Transcript extends EventEmitter {
       if (gen !== this.tickGen) break
       if (t.inTick) continue
       // AN ENDED LANE IS NOT READ AGAIN, but one that ended inside a tick that was left behind was
-      // never sent as ended (`nextTick`): that tick marked it dirty instead. Sent once, here
+      // never sent as ended (`nextTick`): that tick marked it dirty instead. Sent once, below
       // (review #4211 L-b).
-      if (t.ended) {
-        if (t.dirty) { t.dirty = false; changed.push(t.toSession(t.lastPhase || t.phase())) }
-        continue
-      }
+      if (t.ended && !t.dirty) continue
       t.inTick = true
       // ONE LANE'S FAILURE IS ITS OWN. A throw here used to leave `tick` before the update was sent,
       // so every lane's phase stopped reaching the window, on every tick, for as long as the one
-      // lane kept failing (2026-12-17, `read`). The lane is skipped this tick and logged once.
+      // lane kept failing (2026-12-17, `read`). The lane is skipped this tick and logged once. The
+      // ended lane's session is built in here too (review #4215 N3).
       try {
-        await this.tickTrack(t, opts, busFor, changed)
+        if (t.ended) { t.dirty = false; changed.push(t.toSession(t.lastPhase || t.phase())) }
+        else await this.tickTrack(t, opts, busFor, changed)
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         if (t.tickError !== msg) {

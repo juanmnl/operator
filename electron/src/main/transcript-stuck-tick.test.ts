@@ -246,4 +246,25 @@ describe('a tick that hangs (review #4208 L1)', () => {
     await t.nextTick(opts, start + 3_000 + TICK_STUCK_MS)
     expect(updates.flat().filter((s) => s.terminalId === 't2').length).toBe(sent)
   })
+
+  // REVIEW #4215 N3: building that session ran outside the per-lane try, so a throw there lost every
+  // other lane's update in the tick.
+  it('a throw while sending that ended lane costs only that lane', async () => {
+    writeFileSync(join(dir, `${COORD}.jsonl`), FIXTURE.join('\n') + '\n')
+    const { t, tick, lastSent } = setUp()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    t.register('t2', { claudeSessionId: WOKEN, cwd: '/Users/dev/thing', projectId: 'p1' })
+    await t.tick({ isAlive: () => false, isActive: () => false })
+    t.register('t101', { claudeSessionId: COORD, cwd: '/Users/dev/thing', projectId: 'p1' })
+    // Ended, and dirty again as a left-behind tick leaves it.
+    const ended = (t as unknown as { tracks: Map<string, InstanceType<typeof Track>> }).tracks.get('t2')!
+    ended.dirty = true
+    const toSession = Track.prototype.toSession
+    vi.spyOn(Track.prototype, 'toSession').mockImplementation(function (this: InstanceType<typeof Track>, phase: string) {
+      if (this.terminalId === 't2') throw new Error('bad session')
+      return toSession.call(this, phase)
+    })
+    await expect(tick()).resolves.toBeUndefined()
+    expect(lastSent('t101')?.phase).toBe('waiting')
+  })
 })
