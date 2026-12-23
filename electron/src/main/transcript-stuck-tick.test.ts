@@ -138,19 +138,22 @@ describe('reading a long transcript in pieces', () => {
 // REVIEW #4208 L1: the guard against overlapping ticks had no watchdog. A tick that never settled
 // (a hung read on a stalled mount, say) would have skipped every later tick with nothing logged.
 describe('a tick that hangs (review #4208 L1)', () => {
-  /** The woken lane's read never settles until `release` is called. */
+  /** The woken lane's read never settles until `release` is called. `hung` resolves once a tick is
+   *  waiting on that read: the lanes before it are read from disk first, which takes as long as the
+   *  machine needs, so a fixed delay found the tick still on `t101` under load (review #4814). */
   function wokenLaneHangs() {
     const poll = Track.prototype.poll
     let release = () => {}
+    let onHung = () => {}
+    const hung = new Promise<void>((r) => { onHung = r })
     const calls: string[] = []
     vi.spyOn(Track.prototype, 'poll').mockImplementation(function (this: InstanceType<typeof Track>) {
       calls.push(this.terminalId)
-      if (this.terminalId === 't2') return new Promise<void>((r) => { release = r })
+      if (this.terminalId === 't2') return new Promise<void>((r) => { release = r; onHung() })
       return poll.call(this)
     })
-    return { release: () => release(), calls }
+    return { release: () => release(), hung, calls }
   }
-  const settle = () => new Promise((r) => setTimeout(r, 20))
 
   it('is logged with its lane after 30 s, and the next tick serves the other lanes without it', async () => {
     writeFileSync(join(dir, `${COORD}.jsonl`), FIXTURE.join('\n') + '\n')
@@ -164,8 +167,9 @@ describe('a tick that hangs (review #4208 L1)', () => {
     const hang = wokenLaneHangs()
 
     const start = 1_000_000
-    expect(t.nextTick(opts, start)).toBeDefined()
-    await settle()
+    const stuck = t.nextTick(opts, start)
+    expect(stuck).toBeDefined()
+    await hang.hung
     // The coordinator was read, but the tick is stuck on t2 and has sent nothing.
     expect(updates).toEqual([])
     // Under 30 s, the guard holds as before: no second tick, nothing logged.
@@ -180,15 +184,16 @@ describe('a tick that hangs (review #4208 L1)', () => {
     // The hung lane was not read a second time alongside the hung read.
     expect(hang.calls.filter((id) => id === 't2')).toEqual(['t2'])
     // That tick finished: the guard is back to one tick at a time.
-    expect(t.nextTick(opts, start + TICK_STUCK_MS + 1_000)).toBeDefined()
-    await settle()
+    const after = t.nextTick(opts, start + TICK_STUCK_MS + 1_000)
+    expect(after).toBeDefined()
+    await after
     expect(logs).toHaveLength(1)
 
     // The old tick settles at last. It sends nothing (later ticks have sent since); its lane goes
     // out with the next tick.
     const sent = updates.length
     hang.release()
-    await settle()
+    await stuck
     expect(updates.length).toBe(sent)
     expect(lastSent('t2')).toBeUndefined()
     vi.mocked(Track.prototype.poll).mockRestore()
@@ -207,14 +212,15 @@ describe('a tick that hangs (review #4208 L1)', () => {
     const hang = wokenLaneHangs()
     const wall = Date.now()
     vi.spyOn(Date, 'now').mockReturnValue(wall)
-    expect(t.nextTick(opts)).toBeDefined()
-    await settle()
+    const stuck = t.nextTick(opts)
+    expect(stuck).toBeDefined()
+    await hang.hung
     // Two hours of sleep: the wall clock moved, the monotonic one did not.
     vi.spyOn(Date, 'now').mockReturnValue(wall + 7_200_000)
     expect(t.nextTick(opts)).toBeUndefined()
     expect(logs).toEqual([])
     hang.release()
-    await settle()
+    await stuck
   })
 
   // REVIEW #4211 L-b: the tick that was left behind ended the lane and was the only one to send it.
@@ -232,11 +238,12 @@ describe('a tick that hangs (review #4208 L1)', () => {
     // The lane's process exits while a tick hangs on its read.
     alive = false
     const hang = wokenLaneHangs()
-    expect(t.nextTick(opts, start + 1_000)).toBeDefined()
-    await settle()
+    const stuck = t.nextTick(opts, start + 1_000)
+    expect(stuck).toBeDefined()
+    await hang.hung
     await t.nextTick(opts, start + 1_000 + TICK_STUCK_MS)
     hang.release()
-    await settle()
+    await stuck
     vi.mocked(Track.prototype.poll).mockRestore()
     expect(t.sessions()[0].status).toBe('ended')
 
