@@ -95,3 +95,10 @@ describe('L5: a file that exists is not "File not found", and a file that is no 
     })
   }
 })
+
+describe('M1: the Preview shows the scheme of an https address', () => {
+  it('prints the address through addressText, which keeps https://', () => {
+    const src = source('AppPreviewPanel.tsx')
+    expect(src).toMatch(/const host = display \? addressText\(display\) : null/)
+  })
+})

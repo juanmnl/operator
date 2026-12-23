@@ -12,7 +12,7 @@ import { hideLayersOver, runTileLoop, swallowWheel, withTimeout } from '../../li
 import type { ToastMessage } from '../Toast'
 import { PANEL_SUBHEAD_H } from '../../lib/chrome'
 import { formatPick, acceptPick } from '../../lib/preview-pick'
-import { toolbarTier, originChipLabel, scaleReadout, pointerMode, CONTROL_OFF_INK as OFF_INK, type ToolbarTier, type PointerMode } from '../../lib/preview-toolbar'
+import { toolbarTier, originChipLabel, addressText, scaleReadout, pointerMode, CONTROL_OFF_INK as OFF_INK, type ToolbarTier, type PointerMode } from '../../lib/preview-toolbar'
 import { layoutGrid, gridInk, type GridSpec } from '../../../shared/layout-grid'
 import { GridSettingsBand } from './GridSettingsBand'
 import { PreviewEditPanel } from './PreviewEditPanel'
@@ -413,7 +413,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const electronLiveRef = useRef(false)
   electronLiveRef.current = electronLive
   const nativeHost = !!pageKey && (electronLive || inspecting || (redlinesOn && !annotating))
-  const host = display ? display.replace(/^https?:\/\//, '') : null
+  const host = display ? addressText(display) : null
   // Best-effort route (the iframe is cross-origin — this is the URL WE loaded, not any
   // in-app navigation the user did afterwards).
   const route = useMemo(() => { try { return display ? new URL(display).pathname : '/' } catch { return '/' } }, [display])
@@ -1111,10 +1111,6 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
       )}
       </div>
 
-        {/* THE PERSISTENT STRIP, only ever reachable by an explicit pin. Not a toast, because
-          the condition PERSISTS — a toast is gone by the time you wonder why the app looks
-          wrong. Hairline warn border, transparent ground, no fill. `Dismiss` is per session +
-          port, so it does not re-nag; pinning a different foreign port raises it again. */}
       {/* A VISIT: the address came from a link in the terminal and is not the lane's pin. The
           strip stays for as long as the visit does, and holds the two ways out of it. */}
       {liveVisit && source === 'web' && (
@@ -1126,6 +1122,9 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           <span style={{ flex: 1, minWidth: 220 }}>
             Showing a link opened from the terminal. The{'\u00a0'}lane’s own address is{'\u00a0'}kept.
           </span>
+          {/* The two buttons wrap as one group, so a narrow panel never leaves one beside the text
+              and the other alone on the next line. */}
+          <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: 10, flexShrink: 0 }}>
           <button data-preview-visit-back onClick={() => onVisitEnd?.()} style={{ ...linkBtn, color: 'var(--accent)' }}>
             Back to the lane’s address
           </button>
@@ -1145,9 +1144,14 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           >
             Keep this address
           </button>
+          </span>
         </div>
       )}
 
+        {/* THE PERSISTENT STRIP, only ever reachable by an explicit pin. Not a toast, because
+          the condition PERSISTS — a toast is gone by the time you wonder why the app looks
+          wrong. Hairline warn border, transparent ground, no fill. `Dismiss` is per session +
+          port, so it does not re-nag; pinning a different foreign port raises it again. */}
       {pick.foreign && pick.url && pick.foreignServer && dismissedWarn !== pick.foreignServer.port && (
         <div data-no-drag style={{
           flexShrink: 0, display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap',

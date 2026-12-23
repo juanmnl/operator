@@ -21,9 +21,23 @@ export function toolbarTier(width: number): ToolbarTier {
 /** What the origin chip says. An external target shows its host. Narrow drops `localhost` but
  *  never the port, because the port is what identifies the server. */
 export function originChipLabel(url: string | null | undefined, port: number | null | undefined, tier: ToolbarTier): string {
-  if (url) { try { return new URL(url).host } catch { return url } }
+  if (url) {
+    try {
+      const u = new URL(url)
+      // https on this machine is the unusual case, and without the scheme the chip reads the same
+      // as the http address on that port. Another host's scheme is left out, as before.
+      const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1'
+      return local && u.protocol === 'https:' ? `https://${u.host}` : u.host
+    } catch { return url }
+  }
   if (port == null) return 'no server'
   return tier === 'narrow' ? `:${port}` : `localhost:${port}`
+}
+
+/** An address as the Preview prints it in a sentence: `http://` is implied and left out,
+ *  `https://` is shown. */
+export function addressText(url: string): string {
+  return url.replace(/^http:\/\//, '')
 }
 
 /** `768 · 62%` when a device preset is wider than the stage and is scaled down to fit it; null
