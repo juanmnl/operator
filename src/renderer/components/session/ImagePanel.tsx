@@ -12,7 +12,10 @@ import { IMAGE_PREVIEW_MAX_BYTES, formatBytes, type ImagePreview } from '../../.
 // viewer (the `external` glyph, as everywhere the app hands something to the system) and close
 // the tab (a word, so it shares a glyph with nothing).
 
-export function ImagePanel({ path, onClose }: { path: string; onClose: () => void }) {
+// `seq` goes up each time a link to an image is clicked (lib/panel-image). The file is read again
+// on every change of it, so a path the agent wrote again shows the new picture.
+
+export function ImagePanel({ path, seq, onClose }: { path: string; seq: number; onClose: () => void }) {
   const [preview, setPreview] = useState<ImagePreview | null>(null)
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null)
 
@@ -26,7 +29,7 @@ export function ImagePanel({ path, onClose }: { path: string; onClose: () => voi
       .catch(() => missing)
       .then((p) => { if (!cancelled) setPreview(p) })
     return () => { cancelled = true }
-  }, [path])
+  }, [path, seq])
 
   const name = preview?.name || path.split('/').pop() || path
   const tooLarge = preview !== null && !preview.ok && preview.reason === 'too-large'

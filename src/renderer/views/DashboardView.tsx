@@ -66,6 +66,7 @@ import { ImagePanel } from '../components/session/ImagePanel'
 import { TerminalLinkCard } from '../components/terminal/TerminalLinkCard'
 import { onPanelRequest } from '../lib/terminal-link-card'
 import { pinForUrl } from '../lib/preview-port'
+import { openPanelImage, closedPanelImage, type PanelImage } from '../lib/panel-image'
 import { SidePanelSlot } from '../components/session/SidePanelSlot'
 import { terminalCellWidth } from '../lib/terminal-options'
 import { TOOLBAR_BAND_H } from '../lib/chrome'
@@ -395,8 +396,9 @@ export function DashboardView() {
   // (The roster is PROJECT-level now — it lives in the ProjectView opened from the
   // project title, not per-session here.)
   // The image each session has open in the side panel's Image tab, by session id: a path from a
-  // link in the lane's terminal. In memory only; main reads the file when the tab shows it.
-  const [panelImages, setPanelImages] = useState<Record<string, string>>({})
+  // link in the lane's terminal, and a number that goes up on every click so the same path is
+  // read again (lib/panel-image). In memory only; main reads the file when the tab shows it.
+  const [panelImages, setPanelImages] = useState<Record<string, PanelImage>>({})
   const panelImage = activeSessionId ? panelImages[activeSessionId] : undefined
   // Bumped when a terminal link rewrote a session's Preview pin, so the Preview reads it again.
   const [previewPinSeq, setPreviewPinSeq] = useState(0)
@@ -553,7 +555,7 @@ export function DashboardView() {
     const sid = activeSessionIdRef.current
     if (!sid) return
     if (r.kind === 'image') {
-      setPanelImages((prev) => (prev[sid] === r.path ? prev : { ...prev, [sid]: r.path }))
+      setPanelImages((prev) => openPanelImage(prev, sid, r.path))
       setPanelOpen(true, { panelTab: 'image' })
       return
     }
@@ -570,12 +572,7 @@ export function DashboardView() {
     const sid = activeSessionIdRef.current
     if (!sid) return
     const patch = afterImageClosed(shownLayout(sessionLayoutsRef.current[sid], designViewRef.current), designViewRef.current)
-    setPanelImages((prev) => {
-      if (!(sid in prev)) return prev
-      const next = { ...prev }
-      delete next[sid]
-      return next
-    })
+    setPanelImages((prev) => closedPanelImage(prev, sid))
     if (patch.panelOpen === false) setPanelOpen(false)
     else if (patch.panelTab) patchLayout(patch)
   }, [setPanelOpen, patchLayout])
@@ -8135,7 +8132,7 @@ export function DashboardView() {
             // Preview has to stay in the panel while it slides out, or the panel leaves blank.
             preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession) : undefined}
             design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
-            image={effPanelTab === 'image' && panelImage ? <ImagePanel path={panelImage} onClose={closePanelImage} /> : undefined}
+            image={effPanelTab === 'image' && panelImage ? <ImagePanel path={panelImage.path} seq={panelImage.seq} onClose={closePanelImage} /> : undefined}
           />
         </>)}
       </SidePanelSlot>
