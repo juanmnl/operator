@@ -292,6 +292,73 @@ describe('L2: the Electron source and a visit', () => {
     expect(onWeb()).toBe(false)
   })
 
+  // Review #4833 L2: the second visit recorded "replaced: web", because the first had switched it.
+  it('after two links in a row, the way back restores the Electron source', async () => {
+    await startOnElectron()
+    await act(async () => { ui.click('http://localhost:4000/x') })
+    await settle()
+    await act(async () => { ui.click('http://localhost:4000/y') })
+    await settle()
+    expect(ui.visits.a.seq).toBe(2)
+    expect(frameSrc()).toBe('http://localhost:4000/y')
+    await stripBack()
+    await settle()
+    expect(onWeb()).toBe(false)
+  })
+
+  it('three links in a row, left with the Back arrow, restore it too', async () => {
+    await startOnElectron()
+    for (const path of ['x', 'y', 'z']) {
+      await act(async () => { ui.click(`http://localhost:4000/${path}`) })
+      await settle()
+    }
+    await act(async () => { button('Back').click() })
+    await settle()
+    expect(onWeb()).toBe(false)
+  })
+
+  it('a source chosen by hand during a visit is not undone by the way back', async () => {
+    await startOnElectron()
+    await act(async () => { ui.click('http://localhost:4000/x') })
+    await settle()
+    // The user goes to the Electron app and returns to Web themselves.
+    await act(async () => { sourceButton('Electron app').click() })
+    await settle()
+    await act(async () => { sourceButton('Web').click() })
+    await settle()
+    await stripBack()
+    await settle()
+    expect(frameSrc()).toBe('http://localhost:1423')
+  })
+
+  it('a second link after a source chosen by hand starts from that choice', async () => {
+    await startOnElectron()
+    await act(async () => { ui.click('http://localhost:4000/x') })
+    await settle()
+    await act(async () => { sourceButton('Electron app').click() })
+    await settle()
+    await act(async () => { sourceButton('Web').click() })
+    await settle()
+    // Web is now the user's own choice: the next visit replaces Web, and its way back stays on it.
+    await act(async () => { ui.click('http://localhost:4000/y') })
+    await settle()
+    await stripBack()
+    await settle()
+    expect(frameSrc()).toBe('http://localhost:1423')
+
+    // And the other way: Electron chosen by hand, then a link, then back.
+    await act(async () => { ui.click('http://localhost:4000/x') })
+    await settle()
+    await act(async () => { sourceButton('Electron app').click() })
+    await settle()
+    await act(async () => { ui.click('http://localhost:4000/y') })
+    await settle()
+    expect(frameSrc()).toBe('http://localhost:4000/y')
+    await stripBack()
+    await settle()
+    expect(onWeb()).toBe(false)
+  })
+
   it('a second visit after the first was left switches to the web page again', async () => {
     await startOnElectron()
     await act(async () => { ui.click('http://localhost:4000/x') })

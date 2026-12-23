@@ -209,17 +209,32 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // visit: a user who chose the Electron app during it is left there. "Back to the lane's
   // address" restores the Electron source when the visit is what replaced it (`leaveVisit`).
   // The record goes when the lane has no visit: a later visit may carry the same `seq`.
+  //
+  // A SECOND LINK CLICKED DURING A VISIT KEEPS THE FIRST ONE'S `from` (Review #4833 L2). By then
+  // the source is Web because the first visit made it so, and recording that as what was
+  // replaced lost the Electron source: the way back showed the web page. `from` is what the
+  // source was before the lane's visits began. The exception is a source the user chose by hand
+  // during a visit (`chooseSource`): that choice is theirs, so the next visit starts from it and
+  // the way back from the current one leaves the source alone.
   const visitSeq = visit?.seq
   const sourceRef = useRef(source)
   sourceRef.current = source
-  const visitSwitched = useRef(new Map<string, { seq: number; from: 'web' | 'electron' }>())
+  const visitSwitched = useRef(new Map<string, { seq: number; from: 'web' | 'electron'; byHand: boolean }>())
   useEffect(() => {
     const lane = storageKey ?? ''
     if (visitSeq == null) { visitSwitched.current.delete(lane); return }
-    if (visitSwitched.current.get(lane)?.seq === visitSeq) return
-    visitSwitched.current.set(lane, { seq: visitSeq, from: sourceRef.current })
+    const had = visitSwitched.current.get(lane)
+    if (had?.seq === visitSeq) return
+    const from = had && !had.byHand ? had.from : sourceRef.current
+    visitSwitched.current.set(lane, { seq: visitSeq, from, byHand: false })
     setSource('web')
   }, [visitSeq, storageKey])
+  /** The source control. A choice made during a visit is marked, so the visit does not undo it. */
+  const chooseSource = (next: 'web' | 'electron') => {
+    const rec = visitSwitched.current.get(storageKey ?? '')
+    if (rec) rec.byHand = true
+    setSource(next)
+  }
   /** The component's own root, measured for the bar's layout (see lib/preview-toolbar). */
   const rootRef = useRef<HTMLDivElement>(null)
   const [tier, setTier] = useState<ToolbarTier>('one')
@@ -420,7 +435,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
    *  address. The source is put back too, when this visit is what took it off the Electron app. */
   const leaveVisit = () => {
     const switched = visitSwitched.current.get(storageKey ?? '')
-    if (visit && switched?.seq === visit.seq && switched.from === 'electron') setSource('electron')
+    if (visit && switched?.seq === visit.seq && switched.from === 'electron' && !switched.byHand) setSource('electron')
     onVisitEnd?.()
   }
 
@@ -915,7 +930,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
         </span>
 
         {/* Web server or Electron app: only for a lane whose project is an Electron app. */}
-        <ElectronSourceControls state={electron} source={source} onSource={setSource} />
+        <ElectronSourceControls state={electron} source={source} onSource={chooseSource} />
 
         {/* THE ORIGIN CHIP. Opens the picker; never editable inline. That split is what makes
             "changing the server never touches the path" structural. */}
