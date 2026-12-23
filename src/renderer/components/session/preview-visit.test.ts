@@ -16,9 +16,10 @@ interface Lane { sid: string; terminalId: string; reserved: number; servers: Ses
 let host: HTMLDivElement
 let root: Root
 const saved: Record<string, unknown> = {}
-/** What `sessionPorts` answers, by terminal, and after how long. */
+/** What `sessionPorts` answers, by terminal. */
 let lanes: Record<string, Lane>
-let portsDelayMs: number
+/** When set, `sessionPorts` does not answer until this resolves. */
+let portsGate: Promise<void> | null
 /** The harness's state, as DashboardView keeps it. */
 let ui: { lane: string; visits: Record<string, PreviewVisit>; setLane: (sid: string) => void; click: (url: string) => void }
 let ended: string[]
@@ -56,16 +57,17 @@ beforeEach(() => {
   g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
   // Every address answers, so the frame is drawn and its `src` is the page shown.
   g.fetch = async () => new Response('')
-  portsDelayMs = 15
+  portsGate = null
   ended = []
   ;(window as { operator?: unknown }).operator = {
     // A lane whose project is an Electron app has a debugging port, and then the bar offers the
     // two sources. No window is attached in these tests: the Electron source shows its empty state.
     previewCdpTargets: async () => (electronApp ? { port: 9333, targets: [] } : { port: null, targets: [] }),
-    sessionPorts: (terminalId: string) => new Promise<SessionPort[]>((resolve) => {
-      const lane = Object.values(lanes).find((l) => l.terminalId === terminalId)
-      setTimeout(() => resolve(lane?.servers ?? []), portsDelayMs)
-    }),
+    sessionPorts: async (terminalId: string) => {
+      // Never in the same tick as the render that asked, as in the app.
+      await (portsGate ?? new Promise((r) => setTimeout(r, 5)))
+      return Object.values(lanes).find((l) => l.terminalId === terminalId)?.servers ?? []
+    },
   }
   electronApp = false
   localStorage.clear()
@@ -108,11 +110,14 @@ describe('M1: a visit is compared with the lane\'s own address only once that ad
   it('a click on the address the lane shows anyway is ended, and only after the lane has answered', async () => {
     lanes = { a: { sid: 'a', terminalId: 'ta', reserved: 1423, servers: [{ port: 1423, attributed: 'reserved' }] } }
     localStorage.setItem('operator.preview.path.main-a', '/admin')
-    portsDelayMs = 80
+    let answer = () => {}
+    portsGate = new Promise((r) => { answer = r })
     await mount('a', { a: { url: 'http://localhost:1423/admin', seq: 1 } })
-    await wait(30)
+    await settle()
     expect(ended).toEqual([])
-    await wait(120)
+    expect(strip()).not.toBeNull()
+    await act(async () => { answer() })
+    await settle()
     expect(ended).toEqual(['a'])
     expect(strip()).toBeNull()
     expect(frameSrc()).toBe('http://localhost:1423/admin')
@@ -299,5 +304,21 @@ describe('L2: the Electron source and a visit', () => {
     // The harness, like DashboardView, numbers a lane's visits from 1 again once one has ended.
     expect(ui.visits.a.seq).toBe(1)
     expect(frameSrc()).toBe('http://localhost:4000/y')
+  })
+})
+
+describe('a visit to an address where nothing answers', () => {
+  it('names the visit\'s address, not the lane\'s pin', async () => {
+    lanes = { a: { sid: 'a', terminalId: 'ta', reserved: 1423, servers: [] } }
+    localStorage.setItem('operator.preview.port.main-a', '1422')
+    ;(globalThis as Record<string, unknown>).fetch = async () => { throw new Error('refused') }
+    await mount('a', { a: { url: 'http://localhost:4000/visited', seq: 1 } })
+    await settle()
+    expect(strip()).not.toBeNull()
+    expect(host.textContent).toContain('Nothing is answering at localhost:4000/visited.')
+    expect(host.textContent).not.toContain('Nothing is answering at 1422')
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-preview-visit-back]')!.click() })
+    await settle()
+    expect(host.textContent).toContain('Nothing is answering at 1422.')
   })
 })

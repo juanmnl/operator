@@ -1507,7 +1507,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           )}
           {reach === 'down' && !(pick.foreignServer && !pick.url) && (
             <>
-              {override
+              {/* During a visit the address asked for is the visit's, not the lane's pin. */}
+              {liveVisit && host
+                ? `Nothing is answering at ${host}.`
+                : override
                 ? `Nothing is answering at ${override}.`
                 : host
                   ? `This session hasn’t started a server on ${host}. If its app runs on a different port, set it or scan for it.`
