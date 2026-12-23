@@ -14,7 +14,21 @@
 // between JPEG segments is skipped by libjpeg and is `null` here), and for GIF it reads what the
 // decoder uses, which is not only the header (see `gif`).
 
+//
+// THE SCANS ARE BOUNDED (Review #4826 L5). A JPEG and a GIF are read block by block up to the
+// frame header, on main's thread, over a file of up to 20 MB. A file of 0xff bytes was read as
+// 20 million fill bytes and held the thread for 1.7 s. A real file has a handful of blocks before
+// its frame header, so past the two limits below the answer is `null`, and the caller refuses
+// the file.
+
 export interface PixelSize { width: number; height: number }
+
+/** The most 0xff fill bytes read before one JPEG marker. The format allows any number; encoders
+ *  write none, or a few for alignment. */
+export const JPEG_MAX_FILL_BYTES = 16
+/** The most blocks read before the frame header: JPEG segments, or GIF extension blocks and
+ *  their data sub-blocks. A JPEG with a full set of ICC and metadata segments has a few hundred. */
+export const HEADER_MAX_BLOCKS = 4096
 
 const u16be = (b: Uint8Array, i: number) => (b[i] << 8) | b[i + 1]
 const u16le = (b: Uint8Array, i: number) => b[i] | (b[i + 1] << 8)
@@ -45,7 +59,9 @@ function gif(b: Uint8Array): PixelSize | null {
   let i = 13
   if (b[10] & 0x80) i += 3 << ((b[10] & 7) + 1)
   // Blocks, up to the first image descriptor. Every step moves forward.
+  let blocks = 0
   while (i < b.length) {
+    if (++blocks > HEADER_MAX_BLOCKS) return null
     if (b[i] === 0x2c) {
       // Image descriptor: left (2), top (2), width (2), height (2).
       if (i + 9 > b.length) return null
@@ -59,7 +75,10 @@ function gif(b: Uint8Array): PixelSize | null {
     // (0x3b) here means the file has no frame.
     if (b[i] !== 0x21) return null
     i += 2
-    while (i < b.length && b[i] !== 0) i += 1 + b[i]
+    while (i < b.length && b[i] !== 0) {
+      if (++blocks > HEADER_MAX_BLOCKS) return null
+      i += 1 + b[i]
+    }
     i += 1
   }
   return null
@@ -68,11 +87,18 @@ function gif(b: Uint8Array): PixelSize | null {
 function jpeg(b: Uint8Array): PixelSize | null {
   if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return null
   let i = 2
-  while (i + 3 < b.length) {
+  let fill = 0
+  for (let blocks = 0; i + 3 < b.length; blocks++) {
+    if (blocks > HEADER_MAX_BLOCKS) return null
     if (b[i] !== 0xff) return null
     const marker = b[i + 1]
     // Fill bytes before a marker.
-    if (marker === 0xff) { i++; continue }
+    if (marker === 0xff) {
+      if (++fill > JPEG_MAX_FILL_BYTES) return null
+      i++; blocks--
+      continue
+    }
+    fill = 0
     // Markers with no length: restarts, start and end of image, TEM.
     if ((marker >= 0xd0 && marker <= 0xd9) || marker === 0x01) { i += 2; continue }
     const len = u16be(b, i + 2)

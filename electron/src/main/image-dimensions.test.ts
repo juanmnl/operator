@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pixelSize } from './image-dimensions'
+import { pixelSize, JPEG_MAX_FILL_BYTES, HEADER_MAX_BLOCKS } from './image-dimensions'
 
 const be32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]
 const be16 = (n: number) => [(n >> 8) & 255, n & 255]
@@ -106,5 +106,51 @@ describe('pixelSize: width and height from an image header', () => {
     expect(pixelSize(pngHeader(10, 10).slice(0, 20))).toBeNull()
     expect(pixelSize(pngHeader(0, 10))).toBeNull()
     expect(pixelSize(Uint8Array.from([0xff, 0xd8, 0xff, 0xda, 0, 2]))).toBeNull()
+  })
+})
+
+// Review #4826 L5: a 20 MB file of 0xff bytes held main's thread for 1.7 s in the JPEG scan.
+describe('pixelSize: the scan up to the frame header is bounded', () => {
+  const sof0 = [0xff, 0xc0, ...be16(11), 8, ...be16(10), ...be16(20), 1, 1, 0x11, 0]
+  const fill = (n: number) => new Array(n).fill(0xff)
+
+  it('reads a JPEG with a few fill bytes before a marker, and gives up past the limit', () => {
+    // The marker's own 0xff is not a fill byte.
+    expect(pixelSize(Uint8Array.from([0xff, 0xd8, ...fill(JPEG_MAX_FILL_BYTES), ...sof0]))).toEqual({ width: 20, height: 10 })
+    expect(pixelSize(Uint8Array.from([0xff, 0xd8, ...fill(JPEG_MAX_FILL_BYTES + 1), ...sof0]))).toBeNull()
+  })
+
+  it('counts fill bytes before each marker, not across the file', () => {
+    const com = [0xff, 0xfe, ...be16(2)]
+    const bytes = [0xff, 0xd8]
+    for (let i = 0; i < 10; i++) bytes.push(...fill(JPEG_MAX_FILL_BYTES), ...com)
+    expect(pixelSize(Uint8Array.from([...bytes, ...sof0]))).toEqual({ width: 20, height: 10 })
+  })
+
+  it('gives up on a JPEG with more segments before its frame header than the limit', () => {
+    const many = (n: number) => { const out = [0xff, 0xd8]; for (let i = 0; i < n; i++) out.push(0xff, 0xfe, 0, 2); return out }
+    expect(pixelSize(Uint8Array.from([...many(HEADER_MAX_BLOCKS), ...sof0]))).toEqual({ width: 20, height: 10 })
+    expect(pixelSize(Uint8Array.from([...many(HEADER_MAX_BLOCKS + 1), ...sof0]))).toBeNull()
+  })
+
+  it('gives up on a GIF with more blocks before its first frame than the limit', () => {
+    // Each extension in the fixture is three blocks: itself and its two data sub-blocks.
+    const few = gifFile({ screen: [4, 4], frame: [0, 0, 4, 4], extensions: 100 })
+    expect(pixelSize(few)).toEqual({ width: 4, height: 4 })
+    expect(pixelSize(gifFile({ screen: [4, 4], frame: [0, 0, 4, 4], extensions: HEADER_MAX_BLOCKS }))).toBeNull()
+  })
+
+  it('answers at once for 20 MB of 0xff, and for 20 MB of empty blocks', () => {
+    const N = 20 * 1024 * 1024
+    const ff = Buffer.alloc(N, 0xff)
+    ff[1] = 0xd8
+    const gif = Buffer.alloc(N, 0)
+    gif.write('GIF89a')
+    for (let i = 13; i + 2 < N; i += 3) { gif[i] = 0x21; gif[i + 1] = 0xfe }
+    const t0 = performance.now()
+    expect(pixelSize(ff)).toBeNull()
+    expect(pixelSize(gif)).toBeNull()
+    // Unbounded, the first of these alone took 90 ms on an idle machine and 1.7 s on a busy one.
+    expect(performance.now() - t0).toBeLessThan(20)
   })
 })
