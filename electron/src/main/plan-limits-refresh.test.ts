@@ -8,17 +8,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 type Answer = 'timeout' | Error | null
 interface Run { options: { detached?: boolean }; answer: (a: Answer, stdout: string) => void }
 const runs: Run[] = []
+/** Set to spawn children without streams, as Node does when it cannot create the pipes. */
+let noStreams = false
 vi.mock('node:child_process', async () => {
   const { EventEmitter } = await import('node:events')
   const stream = () => Object.assign(new EventEmitter(), { setEncoding() { return this }, destroy() {} })
   return {
     spawn: (_file: string, _args: string[], options: Run['options']) => {
       // No pid, so the limit has no process to signal.
-      const child = Object.assign(new EventEmitter(), { stdout: stream(), stderr: stream(), exitCode: null, signalCode: null })
+      const streams = noStreams ? {} : { stdout: stream(), stderr: stream() }
+      const child: InstanceType<typeof EventEmitter> & { stdout?: InstanceType<typeof EventEmitter> } =
+        Object.assign(new EventEmitter(), streams, { exitCode: null, signalCode: null })
       runs.push({
         options,
         answer: (a, stdout) => {
-          if (stdout) child.stdout.emit('data', stdout)
+          if (stdout) child.stdout?.emit('data', stdout)
           if (a === 'timeout') vi.advanceTimersByTime(120_000)
           else if (a) child.emit('error', a)
           else child.emit('close', 0, null)
@@ -45,6 +49,7 @@ let fetchPlanLimits: typeof import('./plan-limits').fetchPlanLimits
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: T0 })
   runs.length = 0
+  noStreams = false
   vi.resetModules() // the cache is module state
   ;({ fetchPlanLimits } = await import('./plan-limits'))
 })
@@ -107,6 +112,25 @@ describe('a failed refresh after a good one', () => {
     expect(r.weekPct).toBe(40)
     expect(r.note).toBeUndefined()
     expect(r.refreshFailedAt).toBeUndefined()
+  })
+})
+
+describe('a child without streams (no file descriptors left)', () => {
+  // `spawn` returns such a child and emits `error` on it afterwards (Review #4940 L1).
+  it('settles with a note, and a later fetch can start', async () => {
+    noStreams = true
+    const r = await fetchWith(new Error('spawn /bin/zsh EMFILE'), '')
+    expect(r.note).toBe('`claude -p "/usage"` failed: spawn /bin/zsh EMFILE')
+    expect(r.refreshFailedAt).toBe(new Date().toISOString())
+    expect(vi.getTimerCount()).toBe(0) // the limit's timer is gone with it
+
+    noStreams = false
+    expect((await fetchWith(null, usage(31), true)).weekPct).toBe(31)
+  })
+
+  it('settles at the limit if no error arrives', async () => {
+    noStreams = true
+    expect((await fetchWith('timeout', '')).note).toContain("didn't answer within 120s")
   })
 })
 

@@ -41,6 +41,7 @@ No pty write path was added.
 - The figures are kept in memory. After an app restart, the meters are empty until the first fetch ends, which can take over a minute under load.
 - Why today's output has no "Current session" line is still unknown.
 - After a change of account (Review #4934 L2), the old account's figures are kept until the new account reports figures of its own or Operator restarts. The footer and the Tuning page stop showing their percentages after an hour. Until then, `claude` is run about every 2 minutes instead of every 5. Left as it is, as asked.
+- At the limit, a background program that the user's shell startup file started in the shell's process group is ended too (Review #4940 L2). This happens only on a timeout. A program that starts its own session is not in the group.
 
 ## Review #4934 fixes
 
