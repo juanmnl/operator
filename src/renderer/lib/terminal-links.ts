@@ -171,6 +171,26 @@ export function findLinkInWrappedRows(rows: readonly (readonly RowCell[])[], row
   return findLinksInWrappedRows(rows).find((l) => before(l.from, p) && before(p, l.to)) ?? null
 }
 
+// --- xterm's cached row links ---------------------------------------------------------------------
+
+/** xterm caches a row's links while the pointer stays on that row, and drops the cache only when
+ *  the pointer reaches another row or the hovered link's own row repaints. A row rewritten under a
+ *  resting pointer (a TUI repaints in place) kept its old links: a link in the new text got no
+ *  hover and no click until the pointer visited another row (seen in the running app, 2026-12-22).
+ *  This forgets the cached row, so the next pointer move asks the link providers again.
+ *
+ *  IT WRITES TWO PRIVATE FIELDS of xterm's Linkifier, `_activeLine` and `_lastBufferCell`, and
+ *  returns false without touching anything when the linkifier is not the shape it expects, so a
+ *  pane never breaks over it. A renamed field would bring the defect back silently; the canary in
+ *  terminal-activation.test.ts is where that fails. */
+export function forgetCachedRowLinks(term: unknown): boolean {
+  const linkifier = (term as { _core?: { linkifier?: { _activeLine?: number; _lastBufferCell?: unknown } } })._core?.linkifier
+  if (!linkifier || typeof linkifier._activeLine !== 'number') return false
+  linkifier._activeLine = -1
+  linkifier._lastBufferCell = undefined
+  return true
+}
+
 // --- Reading xterm's buffer -----------------------------------------------------------------------
 
 /** The rows of the wrapped line that contains buffer line `y` (0-based), top first, and the buffer

@@ -7,7 +7,7 @@ import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes'
 import '@xterm/xterm/css/xterm.css'
 import type { ITheme } from '@xterm/xterm'
 import { isLightBackground, detectDevServerPort, stripOrnaments, LINK_RE } from '../../lib/terminal'
-import { bufferRangeOf, classifyLink, findLinksInWrappedRows, readWrappedRows, type BufferRange, type TerminalMetrics } from '../../lib/terminal-links'
+import { bufferRangeOf, classifyLink, findLinksInWrappedRows, forgetCachedRowLinks, readWrappedRows, type BufferRange, type TerminalMetrics } from '../../lib/terminal-links'
 import { attachLinkCard, closeLinkCard, openLink, type LinkCardAttachment } from '../../lib/terminal-link-card'
 import { applyPaneActivation, buildTerminalOptions, getMacOptionIsMeta, planDeferredFit, shouldFitOnResize } from '../../lib/terminal-options'
 import { registerTerminal, unregisterTerminal } from '../../lib/terminal-registry'
@@ -306,17 +306,9 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
     }
     const linkCard = attachLinkCard(term, terminalId, linkMetrics)
     linkCardRef.current = linkCard
-    // xterm caches a row's links while the pointer stays on that row, and drops the cache only when
-    // the pointer reaches another row or the hovered link's own row repaints. A row rewritten
-    // under a resting pointer (a TUI repaints in place) kept its old links: a link in the new text
-    // got no hover and no click until the pointer visited another row (seen in the running app,
-    // 2026-12-22). Forget the cached row after each write, so the next pointer move asks again.
-    const linkCacheReset = term.onWriteParsed(() => {
-      const linkifier = (term as unknown as { _core?: { linkifier?: { _activeLine?: number; _lastBufferCell?: unknown } } })._core?.linkifier
-      if (!linkifier || typeof linkifier._activeLine !== 'number') return
-      linkifier._activeLine = -1
-      linkifier._lastBufferCell = undefined
-    })
+    // A row rewritten under a resting pointer kept its old links (lib/terminal-links
+    // `forgetCachedRowLinks`). Forget the cached row after each write.
+    const linkCacheReset = term.onWriteParsed(() => { forgetCachedRowLinks(term) })
     // Expose this live instance so app-level code (e.g. the ⌘K buffer-dump
     // diagnostic) can read its buffer. Unregistered on dispose below.
     registerTerminal(terminalId, term)
