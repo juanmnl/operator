@@ -63,8 +63,11 @@ export function parseTarget(input: string): PreviewTarget {
     try {
       const u = new URL(raw)
       // A localhost URL is still one of ours: keep it as port+path so a later port change can
-      // carry the path over, which is the whole point of storing them apart.
-      if ((u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.port) {
+      // carry the path over, which is the whole point of storing them apart. ONLY FOR `http:`.
+      // A port+path target is loaded as `http://localhost:<port>` (`pickPreviewUrl`), so an
+      // `https://localhost:8443` dev server stored that way was asked for plain HTTP on a TLS
+      // port and shown as not answering (Review #4814 M1). An https URL is taken whole.
+      if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.port) {
         return { port: Number(u.port), path: normalizePath(u.pathname + u.search + u.hash) }
       }
       return { path: '', url: raw }
@@ -93,8 +96,9 @@ function normalizePath(p: string): string {
 
 /** The Preview pin for a URL opened from a terminal link, as the two strings AppPreviewPanel
  *  stores apart: the origin (`operator.preview.port.<key>`) and the path
- *  (`operator.preview.path.<key>`). A localhost URL with a port pins the port and carries its
- *  path; anything else is pinned whole, with no separate path. */
+ *  (`operator.preview.path.<key>`). An `http:` localhost URL with a port pins the port and
+ *  carries its path; anything else, an `https:` URL included, is pinned whole with no separate
+ *  path, so its scheme is kept. */
 export function pinForUrl(url: string): { origin: string; path: string } {
   const t = parseTarget(url)
   if (t.url || t.port == null) return { origin: url.trim(), path: '' }

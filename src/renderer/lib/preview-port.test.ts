@@ -255,6 +255,15 @@ describe('pinForUrl: a URL clicked in the terminal, as the Preview stores it', (
     expect(pinForUrl('http://localhost/status')).toEqual({ origin: 'http://localhost/status', path: '' })
   })
 
+  // Review #4814 M1: the scheme was dropped and the Preview asked a TLS port for plain HTTP.
+  it('an https localhost URL keeps its scheme, as a pin and when the Preview loads it', () => {
+    const url = 'https://localhost:8443/x?y=1'
+    expect(pinForUrl(url)).toEqual({ origin: url, path: '' })
+    const pin = pinForUrl(url)
+    expect(pickPreviewUrl([], null, parseTarget(pin.origin)).url).toBe(url)
+    expect(pickPreviewUrl([], null, parseTarget('https://127.0.0.1:8443/')).url).toBe('https://127.0.0.1:8443/')
+  })
+
   it('what it returns reads back as the same target', () => {
     const pin = pinForUrl('http://localhost:3000/a/b')
     expect(parseTarget(pin.origin + pin.path)).toEqual(parseTarget('http://localhost:3000/a/b'))
