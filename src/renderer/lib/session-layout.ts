@@ -111,9 +111,25 @@ export function afterImageClosed(l: SessionLayout, design: boolean): LayoutPatch
  *  already shows. Opening it would move that surface into the panel, sending the main view to the
  *  Console and reloading the page, so the toggle is disabled instead. With the Design view off that
  *  is any time the main view shows Preview (Review M1, 2026-12-07). An open panel can always be
- *  closed. `l` is the layout on screen (`shownLayout`). */
-export function panelToggleBlocked(l: SessionLayout, design: boolean): boolean {
-  return !l.panelOpen && panelTabsFor(design).every((t) => t === l.mainView)
+ *  closed. `l` is the layout on screen (`shownLayout`).
+ *
+ *  `image`: the session has an image open. The Image tab is never the main view's surface, so
+ *  with one the panel always has something to open. Without this the toggle stayed disabled
+ *  after the panel was closed on an image with Preview in the main view, and the image came
+ *  back only by clicking its link again (Review #4814 L4). */
+export function panelToggleBlocked(l: SessionLayout, design: boolean, image = false): boolean {
+  return !l.panelOpen && panelTabsFor(design, image).every((t) => t === l.mainView)
+}
+
+/** What goes with opening the panel from its toggle: the tab to open on, when the stored one
+ *  cannot be it. The stored tab is kept while the panel offers it and the main view does not
+ *  already show it. Otherwise the panel opens on the first tab that is free, which is the Image
+ *  tab when the main view holds Preview and Design is off. Opening on the main view's own
+ *  surface would pull that surface out of the main view (`applyLayout`). */
+export function panelOpenPatch(l: SessionLayout, design: boolean, image = false): LayoutPatch {
+  const free = panelTabsFor(design, image).filter((t) => t !== l.mainView)
+  if (!free.length || free.includes(l.panelTab)) return {}
+  return { panelTab: free[0] }
 }
 
 /** Persisted layouts, COERCED to values this build still has.

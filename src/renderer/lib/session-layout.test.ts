@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  applyLayout, coerceLayouts, withoutDesign, shownLayout, panelToggleBlocked, panelTabsFor, afterImageClosed, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
+  applyLayout, coerceLayouts, withoutDesign, shownLayout, panelToggleBlocked, panelOpenPatch, panelTabsFor, afterImageClosed, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
   DEFAULT_LAYOUT, PREVIEW_PANEL_MIN_W, MIN_CONSOLE_W,
   type SessionLayout, type MainView, type PanelTab,
 } from './session-layout'
@@ -231,6 +231,42 @@ describe('the panel toggle with nothing to open (Review M1, 2026-12-07)', () => 
 
   it('never stops an open panel from closing', () => {
     expect(panelToggleBlocked(layout({ mainView: 'terminal', panelOpen: true, panelTab: 'preview' }), false)).toBe(false)
+  })
+
+  // Review #4814 L4: the Image tab was not counted, so the toggle stayed disabled.
+  it('is not blocked on main-view Preview while the session has an image open', () => {
+    const l = layout({ mainView: 'preview', panelOpen: false, panelTab: 'image' })
+    expect(panelToggleBlocked(l, false)).toBe(true)
+    expect(panelToggleBlocked(l, false, true)).toBe(false)
+  })
+
+  it('opening the panel keeps the stored tab when it is free to show', () => {
+    expect(panelOpenPatch(layout({ mainView: 'preview', panelTab: 'image' }), false, true)).toEqual({})
+    expect(panelOpenPatch(layout({ mainView: 'terminal', panelTab: 'preview' }), false, true)).toEqual({})
+    expect(panelOpenPatch(layout({ mainView: 'terminal', panelTab: 'design' }), true)).toEqual({})
+  })
+
+  it('opening the panel moves to the Image tab when the stored tab is the main view\'s surface', () => {
+    const l = layout({ mainView: 'preview', panelOpen: false, panelTab: 'preview' })
+    expect(panelOpenPatch(l, false, true)).toEqual({ panelTab: 'image' })
+    // And the main view keeps Preview.
+    expect(applyLayout(l, { ...panelOpenPatch(l, false, true), panelOpen: true })).toMatchObject({ mainView: 'preview', panelOpen: true, panelTab: 'image' })
+  })
+
+  it('opening the panel leaves a stored Image tab once the image is closed', () => {
+    expect(panelOpenPatch(layout({ mainView: 'terminal', panelTab: 'image' }), false, false)).toEqual({ panelTab: 'preview' })
+  })
+
+  it('with an image open, no unblocked open moves Preview out of the main view', () => {
+    for (const prev of ALL_STATES) {
+      for (const design of [false, true]) {
+        const shown = shownLayout(prev, design)
+        if (shown.panelOpen || panelToggleBlocked(shown, design, true)) continue
+        const next = applyLayout(shown, { ...panelOpenPatch(shown, design, true), panelOpen: true })
+        expect(next.mainView, JSON.stringify(prev)).toBe(shown.mainView)
+        expect(next.panelOpen).toBe(true)
+      }
+    }
   })
 
   it('every unblocked toggle with Design off keeps Preview where it was', () => {

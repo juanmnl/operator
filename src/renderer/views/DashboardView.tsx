@@ -108,7 +108,7 @@ import { planTaskSend, laneSendKind, laneStateOfTab } from '../lib/task-send'
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
-  applyLayout, coerceLayouts, shownLayout, panelTabsFor, afterImageClosed, panelToggleBlocked, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
+  applyLayout, coerceLayouts, shownLayout, panelTabsFor, afterImageClosed, panelToggleBlocked, panelOpenPatch, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
   PREVIEW_PANEL_MIN_W, consoleMinWidth, placePanel,
   type MainView, type PanelTab, type SessionLayout, type LayoutPatch,
 } from '../lib/session-layout'
@@ -392,14 +392,16 @@ export function DashboardView() {
   const panelOpenRef = useRef(panelOpen)
   panelOpenRef.current = panelOpen
   const panelTab: PanelTab = activeLayout.panelTab
-  const panelToggleOff = panelToggleBlocked(activeLayout, designView)
   // (The roster is PROJECT-level now — it lives in the ProjectView opened from the
   // project title, not per-session here.)
   // The image each session has open in the side panel's Image tab, by session id: a path from a
   // link in the lane's terminal, and a number that goes up on every click so the same path is
   // read again (lib/panel-image). In memory only; main reads the file when the tab shows it.
   const [panelImages, setPanelImages] = useState<Record<string, PanelImage>>({})
+  const panelImagesRef = useRef(panelImages)
+  panelImagesRef.current = panelImages
   const panelImage = activeSessionId ? panelImages[activeSessionId] : undefined
+  const panelToggleOff = panelToggleBlocked(activeLayout, designView, !!panelImage)
   // A localhost URL clicked in a session's terminal, by session id: the Preview shows it without
   // changing the session's stored pin (lib/preview-port, "A VISIT"). In memory only.
   const [previewVisits, setPreviewVisits] = useState<Record<string, PreviewVisit>>({})
@@ -549,8 +551,10 @@ export function DashboardView() {
     const sid = activeSessionIdRef.current
     if (!sid) return
     const shown = shownLayout(sessionLayoutsRef.current[sid], designViewRef.current)
-    if (panelToggleBlocked(shown, designViewRef.current)) return
-    setPanelOpen(!shown.panelOpen)
+    const image = !!panelImagesRef.current[sid]
+    if (panelToggleBlocked(shown, designViewRef.current, image)) return
+    if (shown.panelOpen) setPanelOpen(false)
+    else setPanelOpen(true, panelOpenPatch(shown, designViewRef.current, image))
   }, [setPanelOpen])
   // TERMINAL LINKS THAT OPEN IN THE SIDE PANEL (lib/terminal-links): a local image goes to the
   // Image tab, a localhost URL to the Preview tab. The click came from the Console, so the main
