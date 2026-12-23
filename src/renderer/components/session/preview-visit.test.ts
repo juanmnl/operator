@@ -1,0 +1,157 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { act, createElement as h, useState } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { AppPreviewPanel } from './AppPreviewPanel'
+import { endedVisit, startedVisit, type PreviewVisit } from '../../lib/preview-port'
+import type { SessionPort } from '../../../shared/types'
+
+// A VISIT IN THE REAL PANEL (Review #4826). A localhost link clicked in the terminal is shown in
+// the Preview without changing what the lane has stored. These render AppPreviewPanel itself, held
+// the way DashboardView holds it: one panel that is not remounted when the lane changes, one visit
+// per lane, ended through `onVisitEnd`. The tests that only read the component's source did not
+// see any of the defects below.
+
+interface Lane { sid: string; terminalId: string; reserved: number; servers: SessionPort[] }
+
+let host: HTMLDivElement
+let root: Root
+const saved: Record<string, unknown> = {}
+/** What `sessionPorts` answers, by terminal, and after how long. */
+let lanes: Record<string, Lane>
+let portsDelayMs: number
+/** The harness's state, as DashboardView keeps it. */
+let ui: { lane: string; visits: Record<string, PreviewVisit>; setLane: (sid: string) => void; click: (url: string) => void }
+let ended: string[]
+
+const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
+const settle = () => wait(60)
+const strip = () => host.querySelector<HTMLElement>('[data-preview-visit]')
+const frameSrc = () => host.querySelector('iframe')?.getAttribute('src') ?? null
+const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+const storedPath = (sid: string) => localStorage.getItem(`operator.preview.path.main-${sid}`)
+const storedPin = (sid: string) => localStorage.getItem(`operator.preview.port.main-${sid}`)
+
+function Harness({ first, visits: firstVisits }: { first: string; visits: Record<string, PreviewVisit> }) {
+  const [lane, setLane] = useState(first)
+  const [visits, setVisits] = useState(firstVisits)
+  ui = { lane, visits, setLane, click: (url) => setVisits((v) => startedVisit(v, lane, url)) }
+  const l = lanes[lane]
+  return h(AppPreviewPanel, {
+    url: `http://localhost:${l.reserved}`,
+    terminalId: l.terminalId,
+    storageKey: `main-${l.sid}`,
+    visit: visits[lane] ?? null,
+    onVisitEnd: () => { ended.push(lane); setVisits((v) => endedVisit(v, lane)) },
+  })
+}
+
+async function mount(first: string, visits: Record<string, PreviewVisit> = {}) {
+  await act(async () => { root.render(h(Harness, { first, visits })) })
+}
+
+beforeEach(() => {
+  const g = globalThis as Record<string, unknown>
+  for (const k of ['ResizeObserver', 'fetch']) saved[k] = g[k]
+  g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  // Every address answers, so the frame is drawn and its `src` is the page shown.
+  g.fetch = async () => new Response('')
+  portsDelayMs = 15
+  ended = []
+  ;(window as { operator?: unknown }).operator = {
+    sessionPorts: (terminalId: string) => new Promise<SessionPort[]>((resolve) => {
+      const lane = Object.values(lanes).find((l) => l.terminalId === terminalId)
+      setTimeout(() => resolve(lane?.servers ?? []), portsDelayMs)
+    }),
+  }
+  localStorage.clear()
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  const g = globalThis as Record<string, unknown>
+  for (const k of Object.keys(saved)) g[k] = saved[k]
+  delete (window as { operator?: unknown }).operator
+  localStorage.clear()
+})
+
+describe('M1: a visit is compared with the lane\'s own address only once that address is known', () => {
+  // The panel mounts on the click whenever it was closed or on the Image tab.
+  it('a click on :1423/ while /admin is stored shows :1423/, with the strip', async () => {
+    lanes = { a: { sid: 'a', terminalId: 'ta', reserved: 1423, servers: [{ port: 1423, attributed: 'reserved' }] } }
+    localStorage.setItem('operator.preview.path.main-a', '/admin')
+    await mount('a', { a: { url: 'http://localhost:1423/', seq: 1 } })
+    await settle()
+    expect(frameSrc()).toBe('http://localhost:1423')
+    expect(strip()).not.toBeNull()
+    expect(ended).toEqual([])
+    expect(storedPath('a')).toBe('/admin')
+  })
+
+  it('a click on :1423/ in a lane that also serves 5173 shows :1423/, with the strip', async () => {
+    lanes = { a: { sid: 'a', terminalId: 'ta', reserved: 1423, servers: [{ port: 5173, attributed: 'sniffed' }, { port: 1423, attributed: 'reserved' }] } }
+    await mount('a', { a: { url: 'http://localhost:1423/', seq: 1 } })
+    await settle()
+    expect(frameSrc()).toBe('http://localhost:1423')
+    expect(strip()).not.toBeNull()
+    expect(ended).toEqual([])
+  })
+
+  it('a click on the address the lane shows anyway is ended, and only after the lane has answered', async () => {
+    lanes = { a: { sid: 'a', terminalId: 'ta', reserved: 1423, servers: [{ port: 1423, attributed: 'reserved' }] } }
+    localStorage.setItem('operator.preview.path.main-a', '/admin')
+    portsDelayMs = 80
+    await mount('a', { a: { url: 'http://localhost:1423/admin', seq: 1 } })
+    await wait(30)
+    expect(ended).toEqual([])
+    await wait(120)
+    expect(ended).toEqual(['a'])
+    expect(strip()).toBeNull()
+    expect(frameSrc()).toBe('http://localhost:1423/admin')
+  })
+
+  it('lane B\'s visit is still there after a switch to lane A and back', async () => {
+    lanes = {
+      // Lane A's own address is the one lane B is visiting.
+      a: { sid: 'a', terminalId: 'ta', reserved: 5173, servers: [{ port: 5173, attributed: 'sniffed' }] },
+      b: { sid: 'b', terminalId: 'tb', reserved: 1424, servers: [{ port: 1424, attributed: 'reserved' }] },
+    }
+    await mount('b', { b: { url: 'http://localhost:5173/', seq: 1 } })
+    await settle()
+    expect(strip()).not.toBeNull()
+
+    await act(async () => { ui.setLane('a') })
+    await settle()
+    // Never shown in another lane.
+    expect(strip()).toBeNull()
+    expect(frameSrc()).toBe('http://localhost:5173')
+
+    await act(async () => { ui.setLane('b') })
+    await settle()
+    expect(ended).toEqual([])
+    expect(ui.visits.b).toEqual({ url: 'http://localhost:5173/', seq: 1 })
+    expect(strip()).not.toBeNull()
+    expect(frameSrc()).toBe('http://localhost:5173')
+    expect(storedPin('b')).toBeNull()
+  })
+
+  it('the pin and the path are the new lane\'s in the first render after a switch', async () => {
+    lanes = {
+      a: { sid: 'a', terminalId: 'ta', reserved: 1423, servers: [{ port: 1423, attributed: 'reserved' }] },
+      b: { sid: 'b', terminalId: 'tb', reserved: 1424, servers: [{ port: 1424, attributed: 'reserved' }] },
+    }
+    // Lane A's stored address is exactly what lane B is visiting.
+    localStorage.setItem('operator.preview.port.main-a', '4000')
+    localStorage.setItem('operator.preview.path.main-a', '/x')
+    await mount('a', { b: { url: 'http://localhost:4000/x', seq: 1 } })
+    await settle()
+    await act(async () => { ui.setLane('b') })
+    await settle()
+    expect(ended).toEqual([])
+    expect(strip()).not.toBeNull()
+    expect(frameSrc()).toBe('http://localhost:4000/x')
+  })
+})

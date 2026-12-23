@@ -65,6 +65,28 @@ async function ping(url: string, signal: AbortSignal): Promise<boolean> {
   }
 }
 
+/** A value that belongs to a lane (`key`), read with `read` and changed with the setter.
+ *
+ *  THE VALUE IS NEVER ANOTHER LANE'S. This panel is not remounted when the lane changes, and state
+ *  that an effect re-reads still holds the previous lane's value during the first render with the
+ *  new key. A visit was compared with that value and ended (Review #4826 M1). Here the state
+ *  remembers which key it was read for, and a render with another key reads the new lane's value
+ *  at once. */
+function useLaneValue<T>(key: string | null | undefined, read: (key: string | null | undefined) => T): [T, (value: T) => void] {
+  const [state, setState] = useState(() => ({ key, value: read(key) }))
+  const value = state.key === key ? state.value : read(key)
+  useEffect(() => { setState((s) => (s.key === key ? s : { key, value: read(key) })) }, [key, read])
+  const set = useCallback((next: T) => setState({ key, value: next }), [key])
+  return [value, set]
+}
+
+const readStored = (key: string | null | undefined): string | null => {
+  if (!key) return null
+  try { return localStorage.getItem(key) || null } catch { return null }
+}
+const readStoredPath = (key: string | null | undefined): string => readStored(key) ?? ''
+const NO_SERVERS: SessionPort[] = []
+
 export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onVisitEnd, projectId, projectName, onToast, onDispatch, annotate = false, onAnnotateChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
   url: string | null
   /** The session's terminal, so we can ask the backend which ports IT is serving on. */
@@ -113,29 +135,19 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // ("5173/admin"), a bare path ("/admin"), or a full URL. Kept as text rather than as a record
   // so the existing per-session storage keys keep working unchanged: every value ever written
   // there parses correctly under `parseTarget`, and there is no migration to get wrong.
-  const [override, setOverride] = useState<string | null>(() => {
-    if (!overrideKey) return null
-    try { return localStorage.getItem(overrideKey) || null } catch { return null }
-  })
-  // The initializer runs only once, but this panel isn't remounted per session — so on a
-  // switch (overrideKey changes) re-read the new session's pin, else session B keeps showing
-  // A's pinned URL. Within a session overrideKey is stable, so an in-session commitOverride
-  // isn't clobbered.
-  useEffect(() => {
-    try { setOverride(overrideKey ? localStorage.getItem(overrideKey) || null : null) } catch { setOverride(null) }
-  }, [overrideKey])
+  // This panel isn't remounted per session, so the pin is held with the key it was read for
+  // (`useLaneValue`): session B never shows A's pinned URL, not even for one render. Within a
+  // session the key is stable, so an in-session commitOverride isn't clobbered.
+  const [override, setOverride] = useLaneValue<string | null>(overrideKey, readStored)
   /** THE PATH, stored apart from the port — which is what makes "preserved across a server
    *  change" structural rather than a promise. The target URL is composed as origin + path at
    *  render time from two independently-persisted pieces, so switching :5173 → :1423 recomposes
    *  with the same path. If the new server has no such route it shows its own 404, which is the
    *  truthful outcome and better than silently resetting to `/` and hiding that they differ. */
   const pathKey = storageKey ? `operator.preview.path.${storageKey}` : null
-  const [pathInput, setPathInput] = useState('')
-  useEffect(() => {
-    // Re-read on session switch. The panel is NOT remounted per session — the same trap
-    // `overrideKey` already documents above.
-    try { setPathInput(pathKey ? localStorage.getItem(pathKey) || '' : '') } catch { setPathInput('') }
-  }, [pathKey])
+  // Read during the first render, and again at once on a session switch: the stored path is part
+  // of the lane's own address, which a visit is compared with.
+  const [pathInput, setPathInput] = useLaneValue<string>(pathKey, readStoredPath)
   /** A visit is on screen (set below, where the target is worked out). */
   const visitingRef = useRef(false)
   const commitPath = useCallback((raw: string) => {
@@ -168,7 +180,16 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // showing a sibling lane's app.
   // …and each carries HOW WELL it is attributed: a `foreign` port is answering but is not this
   // lane's, and must never be previewed as its app. See lib/preview-port.
-  const [servers, setServers] = useState<SessionPort[]>([])
+  // Held with the terminal they were asked for, and with whether that terminal has answered yet.
+  // Until it has, the list is empty and `serversKnown` is false: "no servers" and "not asked yet"
+  // are different, and a visit may only be compared with the lane's address once it is known.
+  const [serverState, setServerState] = useState<{ id: string | null | undefined; list: SessionPort[]; answered: boolean }>(
+    () => ({ id: terminalId, list: NO_SERVERS, answered: false }),
+  )
+  const serversMine = serverState.id === terminalId
+  const servers = serversMine ? serverState.list : NO_SERVERS
+  // With no terminal, or no way to ask, there is nothing to wait for.
+  const serversKnown = !terminalId || !window.operator?.sessionPorts || (serversMine && serverState.answered)
   const frameWrapRef = useRef<HTMLDivElement>(null)
   /** THE STAGE — the frame's VISIBLE box, and the one coordinate system everything drawn over
    *  the preview shares. See the derivation below `deviceLabel`. */
@@ -250,14 +271,17 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
     // `servers[0]`, it can stay stale-EQUAL across the switch (A's 5173 not in B's reserved
     // set → picks 5173 again), so the resolve effect (keyed on autoUrl) never re-runs and B
     // shows A's app. Clearing here forces autoUrl → B's reserved url immediately.
-    setServers([])
+    setServerState({ id: terminalId, list: NO_SERVERS, answered: false })
     setResolved(null)
     if (!terminalId) return
     let cancelled = false
+    const answer = (list: SessionPort[]) => { if (!cancelled) setServerState({ id: terminalId, list, answered: true }) }
     const poll = () => {
       window.operator.sessionPorts?.(terminalId)
-        .then((ps) => { if (!cancelled) setServers(ps || []) })
-        .catch(() => { /* best-effort: no servers is a normal answer, not an error */ })
+        .then((ps) => answer(ps || []))
+        // Best-effort: no servers is a normal answer, not an error. A failed first ask still
+        // counts as the answer, so a visit is not left waiting for one.
+        .catch(() => { if (!cancelled) setServerState((s) => (s.id === terminalId && s.answered ? s : { id: terminalId, list: NO_SERVERS, answered: true })) })
     }
     poll()
     const t = window.setInterval(poll, 4000)
@@ -273,8 +297,17 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
     return { ...pinned, path: pinned.url ? pinned.path : pathInput }
   }, [override, pathInput])
   // A VISIT (a localhost link clicked in the terminal) is shown in place of the stored target and
-  // changes nothing stored. One that points at what the Preview shows anyway is ended at once.
-  const visitRedundant = !!visit && visitIsRedundant(servers, url, storedTarget, visit)
+  // changes nothing stored. One that points at what the Preview shows anyway is ended.
+  //
+  // COMPARED ONLY WITH THIS LANE'S OWN ADDRESS, ONCE IT IS KNOWN (Review #4826 M1). The panel
+  // often mounts on the click itself (it was closed, or on the Image tab). The first version
+  // compared during that first render, with an empty server list and an empty path: a click on
+  // `:1423/` with `/admin` stored, or in a lane that also serves 5173, matched the placeholder
+  // address, the visit was ended, and the real values then loaded another page with no strip.
+  // After a lane switch the same comparison ran with the previous lane's values. So: the pin and
+  // the path are this lane's from the first render (`useLaneValue`), and the comparison waits
+  // for this terminal's first `sessionPorts` answer. Until then the visit is shown, with its strip.
+  const visitRedundant = !!visit && serversKnown && visitIsRedundant(servers, url, storedTarget, visit)
   const liveVisit = visit && !visitRedundant ? visit : null
   visitingRef.current = !!liveVisit
   useEffect(() => { if (visitRedundant) onVisitEnd?.() }, [visitRedundant, onVisitEnd])
