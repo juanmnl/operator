@@ -400,6 +400,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   }
 
 
+  /** The way out of a visit that keeps nothing: the strip's "Back to the lane's address" and the
+   *  bar's Back arrow. The stored pin and path were never changed, so ending it is all there is. */
+  const leaveVisit = () => { onVisitEnd?.() }
+
   /** The best server we CAN attribute, for the strip's "use this lane's" offer. */
   const ourBest = useMemo(() => pickPreviewPort(servers), [servers])
 
@@ -421,10 +425,16 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // RECORD WHAT WAS ACTUALLY LOADED, not what was asked for — a pick that resolved to nothing is
   // not an address anyone can go back to. `pushEntry` drops a repeat of the current entry, so the
   // 3s re-ping does not fill the stack.
+  //
+  // A VISIT IS NOT RECORDED (Review #4826 L1). Loading an entry stores its path, which is right
+  // for an address the user chose here. A visit's entry was reachable with Back then Forward, and
+  // that stored the visit's path with no Keep. During a visit, Back means the way out of it (see
+  // `leaveVisit`), and the history holds only the lane's own addresses.
+  const visiting = !!liveVisit
   useEffect(() => {
-    if (!pick.url) return
+    if (!pick.url || visiting) return
     setHistory((h) => pushEntry(h, { port: pick.port, path: target.path, url: target.url }))
-  }, [pick.url, pick.port, target.path, target.url])
+  }, [pick.url, pick.port, target.path, target.url, visiting])
   const display = resolved || pick.url
   // WHEN THE PAGE NEEDS OPERATOR'S SCRIPTS: Inspect, and redlines. Annotate is renderer DOM over the
   // stage, so redlines pause meanwhile. In ELECTRON this never changes which page is shown: main
@@ -868,9 +878,13 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
             They disable by ABSENCE OF INK, never by grey chrome or a `disabled` attribute. */}
         <span style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
           <button
-            onClick={() => { const h = goBack(history); setHistory(h); applyEntry(h) }}
-            title="Back to the last address you opened here (not the app's own history)"
-            style={{ ...navBtn, color: canGoBack(history) ? 'var(--fg-muted)' : 'var(--border)' }}
+            onClick={() => {
+              // From a visit, back is the lane's own address: nothing is loaded from the history.
+              if (liveVisit) { leaveVisit(); return }
+              const h = goBack(history); setHistory(h); applyEntry(h)
+            }}
+            title={liveVisit ? 'Back to the lane’s address' : "Back to the last address you opened here (not the app's own history)"}
+            style={{ ...navBtn, color: liveVisit || canGoBack(history) ? 'var(--fg-muted)' : 'var(--border)' }}
            aria-label="Back"><ToolbarIcon name="back" /></button>
           <button
             onClick={() => { const h = goForward(history); setHistory(h); applyEntry(h) }}
@@ -1158,7 +1172,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           {/* The two buttons wrap as one group, so a narrow panel never leaves one beside the text
               and the other alone on the next line. */}
           <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: 10, flexShrink: 0 }}>
-          <button data-preview-visit-back onClick={() => onVisitEnd?.()} style={{ ...linkBtn, color: 'var(--accent)' }}>
+          <button data-preview-visit-back onClick={leaveVisit} style={{ ...linkBtn, color: 'var(--accent)' }}>
             Back to the lane’s address
           </button>
           <button

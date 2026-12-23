@@ -155,3 +155,59 @@ describe('M1: a visit is compared with the lane\'s own address only once that ad
     expect(frameSrc()).toBe('http://localhost:4000/x')
   })
 })
+
+describe('L1: nothing from a visit is stored except through Keep', () => {
+  const oneLane = () => {
+    lanes = { a: { sid: 'a', terminalId: 'ta', reserved: 1423, servers: [{ port: 1423, attributed: 'reserved' }] } }
+    localStorage.setItem('operator.preview.path.main-a', '/home')
+  }
+  const visitFrom = async (url: string) => {
+    await mount('a')
+    await settle()
+    expect(frameSrc()).toBe('http://localhost:1423/home')
+    await act(async () => { ui.click(url) })
+    await settle()
+    expect(frameSrc()).toBe(url)
+    expect(strip()).not.toBeNull()
+  }
+
+  it('Back from a visit, then Forward, leaves the stored path and pin as they were', async () => {
+    oneLane()
+    await visitFrom('http://localhost:4000/visited')
+    await act(async () => { button('Back').click() })
+    await settle()
+    expect(ended).toEqual(['a'])
+    expect(frameSrc()).toBe('http://localhost:1423/home')
+    await act(async () => { button('Forward').click() })
+    await settle()
+    expect(frameSrc()).toBe('http://localhost:1423/home')
+    expect(strip()).toBeNull()
+    expect(storedPath('a')).toBe('/home')
+    expect(storedPin('a')).toBeNull()
+  })
+
+  it('the strip\'s Back, then the bar\'s Back and Forward, store nothing either', async () => {
+    oneLane()
+    await visitFrom('http://localhost:4000/visited')
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-preview-visit-back]')!.click() })
+    await settle()
+    await act(async () => { button('Back').click() })
+    await settle()
+    await act(async () => { button('Forward').click() })
+    await settle()
+    expect(frameSrc()).toBe('http://localhost:1423/home')
+    expect(storedPath('a')).toBe('/home')
+    expect(storedPin('a')).toBeNull()
+  })
+
+  it('Keep is the one thing that stores the visit\'s address', async () => {
+    oneLane()
+    await visitFrom('http://localhost:4000/visited')
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-preview-visit-keep]')!.click() })
+    await settle()
+    expect(storedPin('a')).toBe('4000')
+    expect(storedPath('a')).toBe('/visited')
+    expect(strip()).toBeNull()
+    expect(frameSrc()).toBe('http://localhost:4000/visited')
+  })
+})
