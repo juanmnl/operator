@@ -1,10 +1,10 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { mkdtemp, writeFile, mkdir, symlink, rm, open } from 'node:fs/promises'
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest'
+import { mkdtemp, writeFile, mkdir, symlink, rm, open, unlink } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { imageInfo, imagePreview, imagePathForSystem } from './image-preview'
+import { imageInfo, imagePreview, imagePathForSystem, imagePreviewTestHooks } from './image-preview'
 import { IMAGE_PREVIEW_MAX_BYTES, IMAGE_PREVIEW_MAX_PIXELS, SVG_PREVIEW_MAX_BYTES } from '../../../src/shared/image-preview'
 import { pngHeader } from './image-dimensions.test'
 
@@ -160,5 +160,56 @@ describe('imagePathForSystem', () => {
     for (const bad of [p('gone.png'), p('notes.txt'), p('link-to-text.png'), p('folder.png'), 'shot.png', null]) {
       expect(await imagePathForSystem(bad), String(bad)).toBeNull()
     }
+  })
+})
+
+// Review #4814 L1. Resolving the path and opening the file are two steps. The hook runs between
+// them, where a second process would act.
+describe('a path changed between the check and the open', () => {
+  afterEach(() => { delete imagePreviewTestHooks.afterResolve })
+
+  it('an image swapped for a symlink to a text file returns none of the text', async () => {
+    await writeFile(p('swap.png'), PNG)
+    imagePreviewTestHooks.afterResolve = async () => {
+      await unlink(p('swap.png'))
+      await symlink(p('notes.txt'), p('swap.png'))
+    }
+    const r = await imagePreview(p('swap.png'))
+    expect(r.ok).toBe(false)
+    expect(JSON.stringify(r)).not.toContain(Buffer.from('not an image').toString('base64'))
+  })
+
+  it('the same swap gives the system viewer no path', async () => {
+    await writeFile(p('swap2.png'), PNG)
+    imagePreviewTestHooks.afterResolve = async () => {
+      await unlink(p('swap2.png'))
+      await symlink(p('notes.txt'), p('swap2.png'))
+    }
+    expect(await imagePathForSystem(p('swap2.png'))).toBeNull()
+  })
+
+  it('a link repointed at a text file after it resolved to an image is refused', async () => {
+    await symlink(p('shot.png'), p('repoint.png'))
+    imagePreviewTestHooks.afterResolve = async () => {
+      await unlink(p('repoint.png'))
+      await symlink(p('notes.txt'), p('repoint.png'))
+    }
+    expect(await imagePreview(p('repoint.png'))).toEqual({ ok: false, reason: 'not-image', name: 'repoint.png' })
+  })
+
+  it('a link repointed at another image is refused: the file in hand is not the one the path names', async () => {
+    await writeFile(p('other.png'), PNG)
+    await symlink(p('shot.png'), p('repoint2.png'))
+    imagePreviewTestHooks.afterResolve = async () => {
+      await unlink(p('repoint2.png'))
+      await symlink(p('other.png'), p('repoint2.png'))
+    }
+    expect(await imagePreview(p('repoint2.png'))).toEqual({ ok: false, reason: 'not-found', name: 'repoint2.png' })
+  })
+
+  it('with no change in between, the file is read as before', async () => {
+    imagePreviewTestHooks.afterResolve = async () => {}
+    expect((await imagePreview(p('link-to-image.png'))).ok).toBe(true)
+    expect(await imagePathForSystem(p('link-to-image.png'))).toMatch(/shot\.png$/)
   })
 })

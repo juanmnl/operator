@@ -10,11 +10,22 @@
 //     its header says at most IMAGE_PREVIEW_MAX_PIXELS pixels. The byte cap alone lets through a
 //     small file that decodes to gigabytes.
 //
-// The size and file type are read from the open handle the bytes then come from, so the file
-// cannot be swapped between the check and the read. Nothing here fetches from the network, and a
-// refusal is a value, never a throw: the card shows "File not found" from it.
-import { constants } from 'node:fs'
-import { open, realpath } from 'node:fs/promises'
+// RESOLVING THE PATH AND OPENING THE FILE ARE TWO STEPS, and another process can change the path
+// between them: with a real image swapped for a symlink to a text file in a loop, about one call
+// in ten returned the text file (Review #4814 L1). `openChecked` closes that:
+//
+//   - the resolved path is opened with O_NOFOLLOW, so a symlink put in its place is not followed;
+//   - the size and file type are read from the open handle the bytes then come from;
+//   - after the open the path is resolved again, and what it now names must still have an image
+//     extension and be the file that was opened (same device and inode).
+//
+// So the bytes returned are those of a regular file that an image-named path resolved to after
+// it was opened. `imagePathForSystem` runs the same checks, but the system viewer then opens the
+// file by path: a swap after the checks cannot be excluded there.
+//
+// Nothing here fetches from the network, and a refusal is a value, never a throw.
+import { constants, type Stats } from 'node:fs'
+import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { basename, isAbsolute } from 'node:path'
 import {
   IMAGE_MIME, IMAGE_PREVIEW_MAX_BYTES, IMAGE_PREVIEW_MAX_PIXELS, imageByteCap, imageExtensionOf,
@@ -42,22 +53,56 @@ async function checkPath(path: unknown): Promise<Checked> {
   return { ok: true, real, name }
 }
 
-async function read(path: unknown, withBytes: boolean, maxBytes: number, maxPixels = IMAGE_PREVIEW_MAX_PIXELS): Promise<ImagePreview | ImageInfo> {
+/** For the tests: runs after the path was resolved and before the file is opened, which is where
+ *  another process would swap the path. Unset in the app. */
+export const imagePreviewTestHooks: { afterResolve?: () => Promise<void> } = {}
+
+type Opened =
+  | { ok: true; fh: FileHandle; st: Stats; real: string; name: string }
+  | { ok: false; reason: ImageRefusal; name: string }
+
+/** Every check, ending with an open handle on a regular file. The caller closes `fh`. */
+async function openChecked(path: unknown): Promise<Opened> {
   const checked = await checkPath(path)
   if (!checked.ok) return checked
   const { real, name } = checked
-  let fh
+  await imagePreviewTestHooks.afterResolve?.()
+  let fh: FileHandle
   // O_NONBLOCK: opening a named pipe for reading waits for a writer, on one of libuv's four file
   // threads. Four hovers over an image-named pipe stopped every other file operation in main
   // until the app restarted (Review #4814 M2). With the flag the open returns at once, and the
   // regular-file check below refuses the pipe. It has no effect on a regular file.
-  try { fh = await open(real, constants.O_RDONLY | constants.O_NONBLOCK) } catch (e) {
+  // O_NOFOLLOW: `real` has no symlink left in it, so one found there now was put there since.
+  try { fh = await open(real, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW) } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
+    if (code === 'ELOOP') return { ok: false, reason: 'not-image', name }
     return { ok: false, reason: code === 'ENOENT' || code === 'ENOTDIR' ? 'not-found' : 'unreadable', name }
   }
+  let keep = false
   try {
     const st = await fh.stat()
     if (!st.isFile()) return { ok: false, reason: 'not-found', name }
+    // The path again, now that the file is open: it must still name an image, and that image
+    // must be the file in hand.
+    let now: string
+    let nowSt: Stats
+    try { now = await realpath(path as string); nowSt = await stat(now) } catch { return { ok: false, reason: 'not-found', name } }
+    if (!imageExtensionOf(now)) return { ok: false, reason: 'not-image', name }
+    if (nowSt.dev !== st.dev || nowSt.ino !== st.ino) return { ok: false, reason: 'not-found', name }
+    keep = true
+    return { ok: true, fh, st, real, name }
+  } catch {
+    return { ok: false, reason: 'unreadable', name }
+  } finally {
+    if (!keep) await fh.close().catch(() => {})
+  }
+}
+
+async function read(path: unknown, withBytes: boolean, maxBytes: number, maxPixels = IMAGE_PREVIEW_MAX_PIXELS): Promise<ImagePreview | ImageInfo> {
+  const opened = await openChecked(path)
+  if (!opened.ok) return opened
+  const { fh, st, real, name } = opened
+  try {
     if (!withBytes) return { ok: true, name, bytes: st.size }
     const ext = imageExtensionOf(real)!
     const limit = Math.min(maxBytes, imageByteCap(ext))
@@ -94,11 +139,13 @@ export function imagePreview(path: unknown, maxBytes = IMAGE_PREVIEW_MAX_BYTES, 
   return read(path, true, maxBytes, maxPixels) as Promise<ImagePreview>
 }
 
-/** The resolved path to hand the system viewer, or null when the path fails the checks. No size
- *  cap: the system viewer reads the file itself. */
+/** The resolved path to hand the system viewer, or null when the path fails the checks: the same
+ *  ones as a preview, on an opened handle. No size cap: the system viewer reads the file itself.
+ *  The viewer opens the file by this path, so the checks describe the path as it was when this
+ *  returned. */
 export async function imagePathForSystem(path: unknown): Promise<string | null> {
-  const info = await imageInfo(path)
-  if (!info.ok) return null
-  const checked = await checkPath(path)
-  return checked.ok ? checked.real : null
+  const opened = await openChecked(path)
+  if (!opened.ok) return null
+  await opened.fh.close().catch(() => {})
+  return opened.real
 }
