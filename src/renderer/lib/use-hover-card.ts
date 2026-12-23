@@ -45,6 +45,56 @@ export function closeHoverCards(): void {
   dispatch({ type: 'close' })
 }
 
+/** The store itself, for a card that is not a sidebar row: the terminal's link card
+ *  (lib/terminal-link-card) opens and closes through the same `openFor` field, so a link card and
+ *  a rail card cannot be open together either. */
+export const hoverCardStore = {
+  dispatch,
+  subscribe,
+  getState: (): HoverCardState => state,
+}
+
+// --- is the pointer still there? --------------------------------------------------------------
+//
+// THE CAUSE OF THE STUCK CARDS THAT WERE LEFT (2026-12-22). Everything above closes a card when
+// an EVENT says the pointer left: the row's `mouseleave`, or one of the listeners below. Nothing
+// ever asked where the pointer IS. So a card stayed for as long as no such event arrived, and
+// three ordinary things deliver none of them:
+//
+//   - a `mouseleave` the row never gets (its element was replaced under the pointer, a drag
+//     started, a native menu took the mouse);
+//   - a wheel turn over something that scrolls without a DOM `scroll` event. xterm 6 draws its
+//     own scrollbar and moves its rows itself, so scrolling the terminal fires none;
+//   - content redrawn under a pointer that did not move (the terminal again).
+//
+// The fix is a check instead of one more event: the card being tracked registers the region that
+// keeps it, and every real `mousemove` tests the pointer against it. A pointer anywhere else
+// closes the card, whichever leave event was or was not delivered. `wheel` joins the close
+// listeners for the second case; the third is the terminal's own (lib/terminal-link-card).
+
+/** Does this pointer position keep the card? */
+export type HoverRegion = (e: MouseEvent) => boolean
+let region: { id: string; keeps: HoverRegion } | null = null
+
+/** Register what keeps `id`'s card. One slot: only one target is ever tracked. */
+export function setHoverRegion(id: string, keeps: HoverRegion): void {
+  region = { id, keeps }
+}
+
+/** True from the moment the pointer left the window (or the window lost focus) until it next
+ *  moves inside it. A hover reported in between is stale: xterm re-reports a link from its last
+ *  mouse event after a redraw, wherever the pointer has gone since. */
+let pointerGone = false
+export const isPointerGone = (): boolean => pointerGone
+
+/** Every real pointer move: the pointer is here, and it either keeps the tracked card or not. */
+export function verifyPointer(e: MouseEvent): void {
+  pointerGone = false
+  const id = state.openFor ?? state.pendingFor
+  if (!id || !region || region.id !== id) return
+  if (!region.keeps(e)) dispatch({ type: 'leave', id })
+}
+
 // --- the global close listeners, installed once ----------------------------------------------
 //
 // EVERY WAY A POINTER STOPS BEING OVER A ROW. The old hook covered three of these; the rest are
@@ -66,17 +116,25 @@ export interface HoverCloseTargets {
 export function installHoverCloseListeners(
   { win, doc }: HoverCloseTargets,
   close: () => void = closeHoverCards,
+  move: (e: MouseEvent) => void = verifyPointer,
 ): void {
-  win.addEventListener('blur', close)
+  // The pointer is no longer over the window: close, and distrust hovers until it moves again.
+  const gone = () => { pointerGone = true; close() }
+  win.addEventListener('blur', gone)
   win.addEventListener('resize', close)
-  doc.addEventListener('visibilitychange', close)
+  doc.addEventListener('visibilitychange', gone)
   // `mouseout` with a null relatedTarget is the reliable "pointer left the document" signal;
   // `mouseleave` on documentElement covers the browsers that prefer it.
-  doc.addEventListener('mouseout', (e) => { if (!(e as MouseEvent).relatedTarget) close() })
-  doc.documentElement.addEventListener('mouseleave', close)
+  doc.addEventListener('mouseout', (e) => { if (!(e as MouseEvent).relatedTarget) gone() })
+  doc.documentElement.addEventListener('mouseleave', gone)
   // Capture: the sidebar scroller's own scroll does not bubble, and a scroll is precisely the
   // event that moves a row out from under a cursor that never moved.
   doc.addEventListener('scroll', close, true)
+  // A wheel turn, whether or not a DOM `scroll` follows it. The terminal scrolls itself and
+  // cancels the wheel event, so no `scroll` ever reaches the listener above from there.
+  doc.addEventListener('wheel', close, true)
+  // Where the pointer is, against the region that keeps the tracked card (see `verifyPointer`).
+  doc.addEventListener('mousemove', (e) => move(e as MouseEvent), true)
   // Any keydown. Someone who has started typing is not reading a hover card, and this also
   // catches ⌘Tab-adjacent chords that never produce a blur.
   doc.addEventListener('keydown', close, true)
@@ -106,7 +164,11 @@ export function useHoverCard(id: string, offset = 8): HoverCard {
 
   const dismiss = useCallback(() => { dispatch({ type: 'leave', id }) }, [id])
 
-  const onMouseEnter = useCallback((_e: ReactMouseEvent) => {
+  const onMouseEnter = useCallback((e: ReactMouseEvent) => {
+    // The element the pointer entered keeps the card. A move over anything outside it closes the
+    // card even when that element's `mouseleave` never comes (see `verifyPointer`).
+    const el = e.currentTarget as Element | null
+    if (el) setHoverRegion(id, (ev) => el.isConnected && ev.target instanceof Node && el.contains(ev.target))
     dispatch({ type: 'enter', id, now: Date.now() })
     if (timerRef.current) window.clearTimeout(timerRef.current)
     // The rest delay: flicking down a column of orbs to find one should show no cards at all.

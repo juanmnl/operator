@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { Terminal } from '@xterm/xterm'
+import { forgetCachedRowLinks } from './terminal-links'
 import { applyPaneActivation, ACTIVE_SCROLLBACK, INACTIVE_SCROLLBACK, type ActivatingTerminal } from './terminal-options'
 import xtermPackage from '@xterm/xterm/package.json'
 import appPackage from '../../../package.json'
@@ -192,6 +193,53 @@ describe('applyPaneActivation — the viewport follows the scrollback trim', () 
     // The two-argument form: `scrollToLine(line, disableSmoothScroll)`. The one-argument
     // `scrollToLine` on the public Terminal is RELATIVE and cannot do the repair.
     expect((viewport!.scrollToLine as (...a: unknown[]) => void).length, 'Viewport.scrollToLine changed shape').toBe(2)
+    t.dispose()
+  })
+
+  // THE SECOND CANARY (Review #4814 M3). `forgetCachedRowLinks` writes two private fields of
+  // xterm's Linkifier and does nothing when they are missing. A rename would bring back "a
+  // rewritten row keeps its old links" with every other test passing, so the behaviour is tested
+  // here on a real Terminal: after the reset, a pointer move on the same row asks the link
+  // providers again.
+  const moveTo = (t: Terminal, col: number, row: number) => {
+    const screen = t.element!.querySelector('.xterm-screen') as HTMLElement
+    // jsdom computes no padding for an unstyled element, and xterm reads it to place the pointer.
+    screen.style.padding = '0px'
+    screen.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: col * 8 + 4, clientY: row * CELL_H + 4 }))
+  }
+  type Linkifier = { _activeLine?: unknown; _lastBufferCell?: unknown }
+  const linkifierOf = (t: Terminal) => (t as unknown as { _core?: { linkifier?: Linkifier } })._core?.linkifier
+
+  it('CANARY: the Linkifier fields forgetCachedRowLinks writes exist on a real opened Terminal', async () => {
+    const t = await longPane(4)
+    const linkifier = linkifierOf(t)
+    expect(linkifier, 'Terminal._core.linkifier is gone: a rewritten row keeps its old links again').toBeDefined()
+    expect(typeof linkifier!._activeLine, 'Linkifier._activeLine is gone or changed type').toBe('number')
+    // Not a property until the first pointer move, so it is checked after one.
+    moveTo(t, 2, 1)
+    expect('_lastBufferCell' in linkifier!, 'Linkifier._lastBufferCell is gone').toBe(true)
+    expect(linkifier!._lastBufferCell, 'Linkifier._lastBufferCell is not set by a pointer move').toBeDefined()
+    expect(forgetCachedRowLinks(t)).toBe(true)
+    expect(linkifier!._activeLine).toBe(-1)
+    expect(linkifier!._lastBufferCell).toBeUndefined()
+    t.dispose()
+  })
+
+  it('CANARY: after forgetCachedRowLinks, a pointer move on the same row asks the link providers again', async () => {
+    const t = await longPane(4)
+    const asked: number[] = []
+    t.registerLinkProvider({ provideLinks: (y, cb) => { asked.push(y); cb(undefined) } })
+    moveTo(t, 2, 1)
+    const first = asked.length
+    expect(first, 'the provider is asked on the first move onto a row').toBeGreaterThan(0)
+    // xterm's own behaviour, and the reason the reset exists: another cell of the same row is
+    // answered from the cached row.
+    moveTo(t, 6, 1)
+    expect(asked.length).toBe(first)
+    // The same cell again, after the reset: asked again. This needs BOTH fields cleared.
+    expect(forgetCachedRowLinks(t)).toBe(true)
+    moveTo(t, 6, 1)
+    expect(asked.length).toBe(first + 1)
     t.dispose()
   })
 

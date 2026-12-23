@@ -63,8 +63,11 @@ export function parseTarget(input: string): PreviewTarget {
     try {
       const u = new URL(raw)
       // A localhost URL is still one of ours: keep it as port+path so a later port change can
-      // carry the path over, which is the whole point of storing them apart.
-      if ((u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.port) {
+      // carry the path over, which is the whole point of storing them apart. ONLY FOR `http:`.
+      // A port+path target is loaded as `http://localhost:<port>` (`pickPreviewUrl`), so an
+      // `https://localhost:8443` dev server stored that way was asked for plain HTTP on a TLS
+      // port and shown as not answering (Review #4814 M1). An https URL is taken whole.
+      if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.port) {
         return { port: Number(u.port), path: normalizePath(u.pathname + u.search + u.hash) }
       }
       return { path: '', url: raw }
@@ -89,6 +92,53 @@ export function parseTarget(input: string): PreviewTarget {
 function normalizePath(p: string): string {
   if (!p || p === '/') return ''
   return p.startsWith('/') ? p : `/${p}`
+}
+
+// A VISIT: a URL opened from a link in the lane's terminal.
+//
+// It is shown in the Preview WITHOUT becoming the lane's pin. The first version wrote the clicked
+// URL over the stored pin and path: a Preview that followed the lane's server stayed on the
+// clicked port after the server moved, and a pin the user had set was lost (Review #4814 L3).
+// A visit is kept in memory beside the stored target. While it is on, the Preview shows it and
+// says so, with the way back; ending it shows the stored target again, untouched.
+
+/** A URL clicked in a session's terminal. `seq` goes up on each click in that session. */
+export interface PreviewVisit { url: string; seq: number }
+
+/** A link was clicked in session `sid`. */
+export function startedVisit(prev: Readonly<Record<string, PreviewVisit>>, sid: string, url: string): Record<string, PreviewVisit> {
+  return { ...prev, [sid]: { url, seq: (prev[sid]?.seq ?? 0) + 1 } }
+}
+
+/** The session's visit ended. The same object when it had none. */
+export function endedVisit(prev: Readonly<Record<string, PreviewVisit>>, sid: string): Record<string, PreviewVisit> {
+  if (!(sid in prev)) return prev as Record<string, PreviewVisit>
+  const next = { ...prev }
+  delete next[sid]
+  return next
+}
+
+/** Where a visit points. An `http:` localhost URL with a port is a port and a path; anything
+ *  else, an `https:` URL included, is taken whole, so its scheme is kept. */
+export function visitTarget(url: string): PreviewTarget {
+  return parseTarget(url)
+}
+
+/** The target on screen: the visit's while one is on, else the stored one. */
+export function shownTarget(stored: PreviewTarget, visit: PreviewVisit | null | undefined): PreviewTarget {
+  return visit ? visitTarget(visit.url) : stored
+}
+
+/** Does the visit load exactly the address the Preview would load by itself? Then there is
+ *  nothing to say and nothing to go back to, and the caller ends it. */
+export function visitIsRedundant(
+  servers: readonly SessionPort[],
+  reservedUrl: string | null,
+  stored: PreviewTarget,
+  visit: PreviewVisit,
+): boolean {
+  const own = pickPreviewUrl(servers, reservedUrl, stored).url
+  return own !== null && own === pickPreviewUrl(servers, reservedUrl, visitTarget(visit.url)).url
 }
 
 /** What to show in the address box for a target. The inverse of `parseTarget` for everything the

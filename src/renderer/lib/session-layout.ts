@@ -7,7 +7,10 @@ export type MainView = 'terminal' | 'design' | 'preview'
 /** The right side panel's tabs: the two that show the project's app (Preview, and the Design
  *  board's frames of it). Each exists once per session: in the main view or in the side panel.
  *  The panel's reading tabs, Plan and Diff, were removed on 2026-12-07. */
-export type PanelTab = 'preview' | 'design'
+/** `image` is a third tab that exists only while the session has an image open from a terminal
+ *  link (lib/terminal-links). It is not an app surface: the rules below about one surface per
+ *  session do not apply to it, and it is not restored after a restart (`coerceLayouts`). */
+export type PanelTab = 'preview' | 'design' | 'image'
 const APP_SURFACES: PanelTab[] = ['preview', 'design']
 const isAppSurface = (t: string): t is PanelTab => (APP_SURFACES as string[]).includes(t)
 
@@ -86,18 +89,47 @@ export function shownLayout(stored: SessionLayout | undefined, design: boolean):
   return design ? l : withoutDesign(l)
 }
 
-/** The side panel's tabs: Preview, and Design while that view is on. */
-export function panelTabsFor(design: boolean): PanelTab[] {
-  return design ? ['design', 'preview'] : ['preview']
+/** The side panel's tabs: Preview, Design while that view is on, and Image while the session
+ *  has an image open. */
+export function panelTabsFor(design: boolean, image = false): PanelTab[] {
+  const tabs: PanelTab[] = design ? ['design', 'preview'] : ['preview']
+  return image ? [...tabs, 'image'] : tabs
+}
+
+/** The layout change that goes with closing the session's image. On another tab nothing changes.
+ *  On the Image tab the panel moves to a tab that is free to show (Preview first), and when the
+ *  main view already holds every other surface the panel closes: selecting that surface's tab
+ *  would pull it out of the main view (`applyLayout`). `l` is the layout on screen. */
+export function afterImageClosed(l: SessionLayout, design: boolean): LayoutPatch {
+  if (l.panelTab !== 'image') return {}
+  const free = panelTabsFor(design).filter((t) => t !== l.mainView)
+  if (!free.length) return { panelOpen: false }
+  return { panelTab: free.includes('preview') ? 'preview' : free[0] }
 }
 
 /** The panel toggle has nothing to open: every tab the panel offers is the surface the main view
  *  already shows. Opening it would move that surface into the panel, sending the main view to the
  *  Console and reloading the page, so the toggle is disabled instead. With the Design view off that
  *  is any time the main view shows Preview (Review M1, 2026-12-07). An open panel can always be
- *  closed. `l` is the layout on screen (`shownLayout`). */
-export function panelToggleBlocked(l: SessionLayout, design: boolean): boolean {
-  return !l.panelOpen && panelTabsFor(design).every((t) => t === l.mainView)
+ *  closed. `l` is the layout on screen (`shownLayout`).
+ *
+ *  `image`: the session has an image open. The Image tab is never the main view's surface, so
+ *  with one the panel always has something to open. Without this the toggle stayed disabled
+ *  after the panel was closed on an image with Preview in the main view, and the image came
+ *  back only by clicking its link again (Review #4814 L4). */
+export function panelToggleBlocked(l: SessionLayout, design: boolean, image = false): boolean {
+  return !l.panelOpen && panelTabsFor(design, image).every((t) => t === l.mainView)
+}
+
+/** What goes with opening the panel from its toggle: the tab to open on, when the stored one
+ *  cannot be it. The stored tab is kept while the panel offers it and the main view does not
+ *  already show it. Otherwise the panel opens on the first tab that is free, which is the Image
+ *  tab when the main view holds Preview and Design is off. Opening on the main view's own
+ *  surface would pull that surface out of the main view (`applyLayout`). */
+export function panelOpenPatch(l: SessionLayout, design: boolean, image = false): LayoutPatch {
+  const free = panelTabsFor(design, image).filter((t) => t !== l.mainView)
+  if (!free.length || free.includes(l.panelTab)) return {}
+  return { panelTab: free[0] }
 }
 
 /** Persisted layouts, COERCED to values this build still has.

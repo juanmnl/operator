@@ -62,6 +62,11 @@ import { FooterReading } from '../components/session/FooterReading'
 import { usePlanLimits } from '../lib/plan-limits'
 import { TuningView } from '../components/tuning/TuningView'
 import { CanvasPanel } from '../components/session/CanvasPanel'
+import { ImagePanel } from '../components/session/ImagePanel'
+import { TerminalLinkCard } from '../components/terminal/TerminalLinkCard'
+import { onPanelRequest } from '../lib/terminal-link-card'
+import { startedVisit, endedVisit, type PreviewVisit } from '../lib/preview-port'
+import { openPanelImage, closedPanelImage, type PanelImage } from '../lib/panel-image'
 import { SidePanelSlot } from '../components/session/SidePanelSlot'
 import { terminalCellWidth } from '../lib/terminal-options'
 import { TOOLBAR_BAND_H } from '../lib/chrome'
@@ -103,7 +108,7 @@ import { planTaskSend, laneSendKind, laneStateOfTab } from '../lib/task-send'
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
-  applyLayout, coerceLayouts, shownLayout, panelTabsFor, panelToggleBlocked, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
+  applyLayout, coerceLayouts, shownLayout, panelTabsFor, afterImageClosed, panelToggleBlocked, panelOpenPatch, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
   PREVIEW_PANEL_MIN_W, consoleMinWidth, placePanel,
   type MainView, type PanelTab, type SessionLayout, type LayoutPatch,
 } from '../lib/session-layout'
@@ -387,10 +392,24 @@ export function DashboardView() {
   const panelOpenRef = useRef(panelOpen)
   panelOpenRef.current = panelOpen
   const panelTab: PanelTab = activeLayout.panelTab
-  const panelToggleOff = panelToggleBlocked(activeLayout, designView)
   // (The roster is PROJECT-level now — it lives in the ProjectView opened from the
   // project title, not per-session here.)
-  const panelTabs = panelTabsFor(designView)
+  // The image each session has open in the side panel's Image tab, by session id: a path from a
+  // link in the lane's terminal, and a number that goes up on every click so the same path is
+  // read again (lib/panel-image). In memory only; main reads the file when the tab shows it.
+  const [panelImages, setPanelImages] = useState<Record<string, PanelImage>>({})
+  const panelImagesRef = useRef(panelImages)
+  panelImagesRef.current = panelImages
+  const panelImage = activeSessionId ? panelImages[activeSessionId] : undefined
+  const panelToggleOff = panelToggleBlocked(activeLayout, designView, !!panelImage)
+  // A localhost URL clicked in a session's terminal, by session id: the Preview shows it without
+  // changing the session's stored pin (lib/preview-port, "A VISIT"). In memory only.
+  const [previewVisits, setPreviewVisits] = useState<Record<string, PreviewVisit>>({})
+  const endPreviewVisit = useCallback(() => {
+    const sid = activeSessionIdRef.current
+    if (sid) setPreviewVisits((prev) => endedVisit(prev, sid))
+  }, [])
+  const panelTabs = panelTabsFor(designView, !!panelImage)
   const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'preview'
   const previewInPanel = panelOpen && effPanelTab === 'preview'
   const patchLayout = useCallback((patch: LayoutPatch) => {
@@ -532,9 +551,34 @@ export function DashboardView() {
     const sid = activeSessionIdRef.current
     if (!sid) return
     const shown = shownLayout(sessionLayoutsRef.current[sid], designViewRef.current)
-    if (panelToggleBlocked(shown, designViewRef.current)) return
-    setPanelOpen(!shown.panelOpen)
+    const image = !!panelImagesRef.current[sid]
+    if (panelToggleBlocked(shown, designViewRef.current, image)) return
+    if (shown.panelOpen) setPanelOpen(false)
+    else setPanelOpen(true, panelOpenPatch(shown, designViewRef.current, image))
   }, [setPanelOpen])
+  // TERMINAL LINKS THAT OPEN IN THE SIDE PANEL (lib/terminal-links): a local image goes to the
+  // Image tab, a localhost URL to the Preview tab. The click came from the Console, so the main
+  // view is the Console and opening the panel moves no surface out of it. The Preview gets the
+  // URL as a visit: it shows it and leaves the session's stored pin and path alone.
+  useEffect(() => onPanelRequest((r) => {
+    const sid = activeSessionIdRef.current
+    if (!sid) return
+    if (r.kind === 'image') {
+      setPanelImages((prev) => openPanelImage(prev, sid, r.path))
+      setPanelOpen(true, { panelTab: 'image' })
+      return
+    }
+    setPreviewVisits((prev) => startedVisit(prev, sid, r.url))
+    setPanelOpen(true, { panelTab: 'preview' })
+  }), [setPanelOpen])
+  const closePanelImage = useCallback(() => {
+    const sid = activeSessionIdRef.current
+    if (!sid) return
+    const patch = afterImageClosed(shownLayout(sessionLayoutsRef.current[sid], designViewRef.current), designViewRef.current)
+    setPanelImages((prev) => closedPanelImage(prev, sid))
+    if (patch.panelOpen === false) setPanelOpen(false)
+    else if (patch.panelTab) patchLayout(patch)
+  }, [setPanelOpen, patchLayout])
   // Scratch terminal (ShellSheet) — opens as a bottom sheet from the main actions footer. ONE PER
   // SESSION (lib/scratch-shell): main keeps each session's shell and its output, keyed by the lane's
   // key, until the lane or project is closed, the app quits or the shell exits. Shown or hidden is
@@ -7367,6 +7411,8 @@ export function DashboardView() {
         // `main-` in BOTH slots. A `panel-` key would reset the pin, the path and the
         // annotations on every move.
         storageKey={`main-${session.id}`}
+        visit={previewVisits[session.id] ?? null}
+        onVisitEnd={endPreviewVisit}
         projectId={projId}
         projectName={projects.find((p) => p.id === projId)?.name ?? session.projectName}
         onToast={pushToast}
@@ -8090,6 +8136,7 @@ export function DashboardView() {
             // Preview has to stay in the panel while it slides out, or the panel leaves blank.
             preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession) : undefined}
             design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
+            image={effPanelTab === 'image' && panelImage ? <ImagePanel path={panelImage.path} seq={panelImage.seq} onClose={closePanelImage} /> : undefined}
           />
         </>)}
       </SidePanelSlot>
@@ -8126,6 +8173,8 @@ export function DashboardView() {
         />
       )}
 
+      {/* The hover card for links in the lane terminal: one for the app (lib/terminal-link-card). */}
+      <TerminalLinkCard />
       <Toasts messages={toasts} onDismiss={dismissToast} onDismissAll={dismissAllToasts} />
     </div>
     </PageBackProvider>

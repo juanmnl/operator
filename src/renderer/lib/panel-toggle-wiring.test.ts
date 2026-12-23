@@ -22,12 +22,12 @@ function bodyOf(name: string): string {
 
 describe('M1: the toggle is disabled when the panel has nothing to open', () => {
   it('togglePanel does nothing when the toggle is blocked', () => {
-    expect(bodyOf('togglePanel')).toMatch(/if \(panelToggleBlocked\(shown, designViewRef\.current\)\) return/)
+    expect(bodyOf('togglePanel')).toMatch(/if \(panelToggleBlocked\(shown, designViewRef\.current, image\)\) return/)
   })
 
   it('the toolbar gets the blocked state', () => {
     expect(src).toMatch(/panelToggleDisabled=\{panelToggleOff\}/)
-    expect(bodyOf('panelToggleOff')).toContain('panelToggleBlocked(activeLayout, designView)')
+    expect(bodyOf('panelToggleOff')).toContain('panelToggleBlocked(activeLayout, designView, !!panelImage)')
   })
 })
 
@@ -39,4 +39,12 @@ describe('M2: setPanelOpen, togglePanel and patchLayout read the layout on scree
       expect(body).not.toMatch(/(sessionLayoutsRef\.current|prev)\[sid\]\??\.panelOpen/)
     })
   }
+})
+
+describe('Review #4814 L4: the toggle counts the Image tab', () => {
+  it('togglePanel reads whether the session has an image, and opens on a tab that is free', () => {
+    const body = bodyOf('togglePanel')
+    expect(body).toMatch(/const image = !!panelImagesRef\.current\[sid\]/)
+    expect(body).toMatch(/setPanelOpen\(true, panelOpenPatch\(shown, designViewRef\.current, image\)\)/)
+  })
 })

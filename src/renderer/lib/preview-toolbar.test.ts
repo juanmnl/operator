@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { toolbarTier, originChipLabel, scaleReadout, pointerMode, ONE_ROW_MIN_W, TWO_ROW_MIN_W } from './preview-toolbar'
+import { toolbarTier, originChipLabel, addressText, scaleReadout, pointerMode, ONE_ROW_MIN_W, TWO_ROW_MIN_W } from './preview-toolbar'
 
 describe('toolbarTier', () => {
   it('one row from 880, two rows from 520, narrow below', () => {
@@ -25,6 +25,13 @@ describe('originChipLabel', () => {
   it('shows an external target\'s host at every tier', () => {
     expect(originChipLabel('https://example.com/pricing', 5173, 'narrow')).toBe('example.com')
     expect(originChipLabel('not a url', null, 'one')).toBe('not a url')
+  })
+
+  // Review #4814 M1: an https link on localhost keeps its scheme, and the chip has to show it.
+  it('shows https on this machine, where the port alone reads as the http address', () => {
+    expect(originChipLabel('https://localhost:8443/app?x=1', null, 'one')).toBe('https://localhost:8443')
+    expect(originChipLabel('https://127.0.0.1:8443/', null, 'narrow')).toBe('https://127.0.0.1:8443')
+    expect(originChipLabel('http://localhost:8443/app', null, 'one')).toBe('localhost:8443')
   })
 
   it('says so when there is no server', () => {
@@ -55,5 +62,12 @@ describe('pointerMode', () => {
 
   it('Annotate wins if both flags are briefly on', () => {
     expect(pointerMode(true, true)).toBe('annotate')
+  })
+})
+
+describe('addressText', () => {
+  it('leaves http:// out and keeps https://', () => {
+    expect(addressText('http://localhost:5173/admin')).toBe('localhost:5173/admin')
+    expect(addressText('https://localhost:8443/app?x=1')).toBe('https://localhost:8443/app?x=1')
   })
 })
