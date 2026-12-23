@@ -3,7 +3,7 @@ import type { MemoryLaneInfo } from '../../lib/lane-memory-view'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Project, SavedSession, TuningData } from '../../../shared/types'
 import { PageShell, sectionHeader, sectionDesc, SECTION_GAP } from '../settings/PageShell'
-import { TONE_FILL, toneFor, readable, hasData, usePlanLimits } from '../../lib/plan-limits'
+import { TONE_FILL, toneFor, readable, hasData, hasCurrentData, updatedAgo, usePlanLimits } from '../../lib/plan-limits'
 import { modelFamilyLabel } from '../../lib/roster'
 import {
   joinLanes, biggestChange, cacheHealth, formatTokens, formatCost, formatChars,
@@ -83,7 +83,7 @@ export function TuningView({ projects, saved, onOpenRoster, memoryLanes, onSuspe
   const [data, setData] = useState<TuningData | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const { limits, loading: limitsLoading } = usePlanLimits()
+  const { limits, loading: limitsLoading, now: limitsNow } = usePlanLimits()
 
   const load = useCallback((d: number) => {
     setLoading(true)
@@ -159,7 +159,7 @@ export function TuningView({ projects, saved, onOpenRoster, memoryLanes, onSuspe
         <>
           <BiggestChange card={card1} onOpenRoster={onOpenRoster} />
           <SpendByLane lanes={lanes} maxLane={maxLane} onOpenRoster={onOpenRoster} />
-          <ProjectShare data={data} limits={limits} limitsLoading={limitsLoading} />
+          <ProjectShare data={data} limits={limits} limitsNow={limitsNow} limitsLoading={limitsLoading} />
           <ContextPressure lanes={lanes} />
           <ToolOutput lanes={lanes} onOpenRoster={onOpenRoster} />
           <Cache data={data} />
@@ -313,10 +313,13 @@ function laneNote(l: LaneRow): string {
 
 // ── 3.3 Project share ────────────────────────────────────────────────────────────────────────
 
-function ProjectShare({ data, limits, limitsLoading }: { data: TuningData; limits: ReturnType<typeof usePlanLimits>['limits']; limitsLoading: boolean }) {
+function ProjectShare({ data, limits, limitsNow, limitsLoading }: { data: TuningData; limits: ReturnType<typeof usePlanLimits>['limits']; limitsNow: number; limitsLoading: boolean }) {
   const total = data.byProject.reduce((n, p) => n + p.tokens, 0)
   const week = readable(limits?.weekPct)
-  const known = hasData(limits)
+  // The footer's rule: an old reading, or one whose session window has ended, shows no percentage.
+  const known = hasCurrentData(limits, limitsNow)
+  // Only figures have an age. Without any, `fetchedAt` is when the failed fetch ended.
+  const age = hasData(limits) ? updatedAgo(limits?.fetchedAt, limitsNow) : null
   return (
     <section style={{ marginBottom: SECTION_GAP }}>
       <h3 style={sectionHeader}>Project share of the window</h3>
@@ -338,6 +341,11 @@ function ProjectShare({ data, limits, limitsLoading }: { data: TuningData; limit
               The plan percentage comes from Claude Code and is not available right now.{' '}
               The split below still reads.
             </span>
+          </div>
+        )}
+        {limits?.refreshFailedAt && (
+          <div data-plan-refresh-failed style={{ marginTop: 6, fontSize: 11, lineHeight: 1.45, color: 'var(--fg-muted)', textWrap: 'pretty' }}>
+            {[age && `Last read ${age}`, limits.note].filter(Boolean).join(' · ')}
           </div>
         )}
 

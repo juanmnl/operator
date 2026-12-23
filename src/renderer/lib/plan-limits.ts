@@ -327,6 +327,13 @@ export function updatedAgo(fetchedAt: string | undefined, now: number): string |
   return hours === 1 ? '1h ago' : `${hours}h ago`
 }
 
+/** "refresh failed Dec 23, 1:00 PM", or `null` when the latest refresh did not fail. */
+export function refreshFailedText(l: PlanLimits | null | undefined): string | null {
+  const t = l?.refreshFailedAt ? Date.parse(l.refreshFailedAt) : NaN
+  if (Number.isNaN(t)) return null
+  return `refresh failed ${new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+}
+
 /** SVG arc geometry for the ring: the dash pair for a circle of radius `r` swept to `pct`.
  *  Returned rather than drawn so the sweep can be asserted numerically. */
 export function ringDash(pct: number | null, r: number): { dash: number; gap: number; circumference: number } {

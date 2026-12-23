@@ -2,16 +2,32 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // WHAT A FAILED OR SLOW REFRESH DOES. Measured 2026-12-23: `claude -p '/usage'` took 59 s and 88 s
 // on a loaded machine against a 30 s limit, so every fetch failed and each failure replaced the
-// figures. `execFile` is replaced here, so a test decides when the CLI answers and with what.
+// figures. `spawn` is replaced here, so a test decides when the CLI answers and with what. Real
+// shells, and what the limit does to them, are in plan-limits-limit.test.ts.
 
-type Callback = (err: (Error & { killed?: boolean }) | null, stdout: string) => void
-const runs: Array<{ options: { timeout: number }; answer: Callback }> = []
-vi.mock('node:child_process', () => ({
-  execFile: (_file: string, _args: string[], options: { timeout: number }, answer: Callback) => {
-    runs.push({ options, answer })
-    return { stdin: { end: () => {} } }
-  },
-}))
+type Answer = 'timeout' | Error | null
+interface Run { options: { detached?: boolean }; answer: (a: Answer, stdout: string) => void }
+const runs: Run[] = []
+vi.mock('node:child_process', async () => {
+  const { EventEmitter } = await import('node:events')
+  const stream = () => Object.assign(new EventEmitter(), { setEncoding() { return this }, destroy() {} })
+  return {
+    spawn: (_file: string, _args: string[], options: Run['options']) => {
+      // No pid, so the limit has no process to signal.
+      const child = Object.assign(new EventEmitter(), { stdout: stream(), stderr: stream(), exitCode: null, signalCode: null })
+      runs.push({
+        options,
+        answer: (a, stdout) => {
+          if (stdout) child.stdout.emit('data', stdout)
+          if (a === 'timeout') vi.advanceTimersByTime(120_000)
+          else if (a) child.emit('error', a)
+          else child.emit('close', 0, null)
+        },
+      })
+      return child
+    },
+  }
+})
 
 const usage = (week: number) => [
   'You are currently using your subscription to power your Claude Code usage',
@@ -21,14 +37,13 @@ const usage = (week: number) => [
   '',
   "What's contributing to your usage?",
 ].join('\n')
-const timeout = () => Object.assign(new Error('Command failed'), { killed: true })
 
 const T0 = Date.parse('2026-12-23T18:00:00.000Z')
 const MIN = 60_000
 let fetchPlanLimits: typeof import('./plan-limits').fetchPlanLimits
 
 beforeEach(async () => {
-  vi.useFakeTimers({ toFake: ['Date'], now: T0 })
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: T0 })
   runs.length = 0
   vi.resetModules() // the cache is module state
   ;({ fetchPlanLimits } = await import('./plan-limits'))
@@ -36,7 +51,7 @@ beforeEach(async () => {
 afterEach(() => { vi.useRealTimers() })
 
 /** Start a fetch that must run the CLI, and answer it. */
-async function fetchWith(err: Parameters<Callback>[0], stdout: string, force = false) {
+async function fetchWith(err: Answer, stdout: string, force = false) {
   const before = runs.length
   const p = fetchPlanLimits(force)
   expect(runs).toHaveLength(before + 1)
@@ -45,22 +60,26 @@ async function fetchWith(err: Parameters<Callback>[0], stdout: string, force = f
 }
 
 describe('the time limit', () => {
-  it('gives the CLI 120 s', async () => {
-    const r = await fetchWith(timeout(), '')
-    expect(runs[0].options.timeout).toBe(120_000)
-    expect(r.note).toContain("didn't answer within 120s")
+  it('gives the CLI 120 s, in its own process group', async () => {
+    let settled = false
+    const p = fetchPlanLimits().finally(() => { settled = true })
+    expect(runs[0].options.detached).toBe(true)
+    await vi.advanceTimersByTimeAsync(119_999)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await p).note).toContain("didn't answer within 120s")
   })
 
   it('reports a timeout as one even when the shell printed something first', async () => {
-    const r = await fetchWith(timeout(), 'Welcome back\n')
+    const r = await fetchWith('timeout', 'Welcome back\n')
     expect(r.note).toContain("didn't answer within 120s")
-    expect(r.refreshFailedAt).toBe(new Date(T0).toISOString())
+    expect(r.refreshFailedAt).toBe(new Date().toISOString())
   })
 })
 
 describe('a failed refresh after a good one', () => {
-  const failures: Array<[string, Parameters<Callback>[0], string, string]> = [
-    ['a timeout', timeout(), '', "didn't answer within 120s"],
+  const failures: Array<[string, Answer, string, string]> = [
+    ['a timeout', 'timeout', '', "didn't answer within 120s"],
     ['an error', new Error('spawn failed'), '', 'spawn failed'],
     ['an answer without figures', null, 'Could not load usage data', 'Could not load usage data'],
   ]
@@ -69,11 +88,12 @@ describe('a failed refresh after a good one', () => {
       const first = await fetchWith(null, usage(31))
       vi.setSystemTime(T0 + 10 * MIN)
       const r = await fetchWith(err, stdout)
+      const failedAt = new Date() // a timeout has moved the clock by the limit
       expect(r.weekPct).toBe(31)
       expect(r.modelPct).toBe(12)
       expect(r.fetchedAt).toBe(first.fetchedAt)
-      expect(r.refreshFailedAt).toBe(new Date(T0 + 10 * MIN).toISOString())
-      const when = new Date(T0 + 10 * MIN).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+      expect(r.refreshFailedAt).toBe(failedAt.toISOString())
+      const when = failedAt.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
       expect(r.note).toContain(`Refresh failed ${when}`)
       expect(r.note).toContain(reason)
     })
@@ -81,8 +101,8 @@ describe('a failed refresh after a good one', () => {
 
   it('keeps them through a second failure, and a good answer then clears the failure', async () => {
     await fetchWith(null, usage(31))
-    await fetchWith(timeout(), '', true)
-    expect((await fetchWith(timeout(), '', true)).weekPct).toBe(31)
+    await fetchWith('timeout', '', true)
+    expect((await fetchWith('timeout', '', true)).weekPct).toBe(31)
     const r = await fetchWith(null, usage(40), true)
     expect(r.weekPct).toBe(40)
     expect(r.note).toBeUndefined()
@@ -101,11 +121,12 @@ describe('how long an answer is served', () => {
   })
 
   it('asks again 2 minutes after a failure', async () => {
-    await fetchWith(timeout(), '')
-    vi.setSystemTime(T0 + 2 * MIN - 1)
+    await fetchWith('timeout', '')
+    const failedAt = Date.now()
+    vi.setSystemTime(failedAt + 2 * MIN - 1)
     await fetchPlanLimits()
     expect(runs).toHaveLength(1)
-    vi.setSystemTime(T0 + 2 * MIN)
+    vi.setSystemTime(failedAt + 2 * MIN)
     expect((await fetchWith(null, usage(31))).weekPct).toBe(31)
   })
 

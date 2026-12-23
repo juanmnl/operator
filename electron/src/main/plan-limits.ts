@@ -5,7 +5,7 @@
 // Parsing prose is fragile by nature, which is why an unexpected answer comes back as a `note`
 // on an otherwise-empty result rather than as an error or, worse, as zeroes: an empty meter
 // with no explanation is indistinguishable from a broken one.
-import { execFile } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { loginShell } from './login-shell'
 
 export interface PlanLimits {
@@ -114,29 +114,63 @@ function hasFigures(l: PlanLimits): boolean {
   return l.sessionPct != null || l.weekPct != null || l.modelPct != null
 }
 
-/** Run the CLI once. `error` is set when it failed or timed out without printing any figures. */
-function askClaude(): Promise<{ value: PlanLimits; error?: string }> {
+/** Output past this ends the fetch, so a startup file that prints without end cannot fill memory. */
+const MAX_OUTPUT = 4 * 1024 * 1024
+
+/** End the shell and everything it started. `spawn` made the shell the leader of its own process
+ *  group, so this reaches no process that some other code started. An interactive zsh or bash
+ *  ignores SIGTERM while it runs a startup file or waits for a command, hence SIGKILL. Once the
+ *  shell itself has exited there is nothing to end: what may remain is a background program the
+ *  user's startup files left on purpose, and the group id is no longer ours to rely on. */
+function killGroup(child: ChildProcess): void {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
+  try { process.kill(-child.pid, 'SIGKILL') } catch { /* it exited just now */ }
+}
+
+/** Run the CLI once. `error` is set when it failed or timed out without printing any figures.
+ *
+ *  Settles at `limitMs` at the latest, from the timer here and not from the shell's exit, so a shell
+ *  that cannot be ended does not hold `inFlight`. */
+function askClaude(limitMs: number): Promise<{ value: PlanLimits; error?: string }> {
   return new Promise((resolve) => {
     // THE USER'S login shell, for the same reason terminals use one: `claude` is usually on a
     // PATH that only an interactive login shell sets up, and `/bin/sh` reads `~/.profile`
     // instead of `~/.zshrc` — which is how the shipped 0.17.0 got `claude: command not found`.
-    const child = execFile(loginShell(), ['-ilc', "claude -p '/usage'"], { timeout: TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout) => {
-        const value = parseUsage(stdout)
-        const timedOut = (err as (NodeJS.ErrnoException & { killed?: boolean }) | null)?.killed
-        // On a timeout, stdout can hold text the shell's startup files printed. That text is not
-        // the CLI's answer, so the timeout is what gets reported.
-        if (timedOut && !hasFigures(value)) {
-          resolve({ value, error: `\`claude -p "/usage"\` didn't answer within ${TIMEOUT_MS / 1000}s.` })
-        } else if (err && !stdout) {
-          resolve({ value, error: `\`claude -p "/usage"\` failed: ${err.message}` })
-        } else {
-          resolve({ value })
-        }
-      })
-    // Close stdin, as `planlimits.rs:281` does with `Stdio::null()`. An interactive shell holding
+    //
+    // No stdin, as `planlimits.rs:281` does with `Stdio::null()`. An interactive shell holding
     // an open pipe it can read from is a shell that can sit there until the timeout.
-    child.stdin?.end()
+    const child = spawn(loginShell(), ['-ilc', "claude -p '/usage'"], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    const finish = (error?: string) => {
+      clearTimeout(timer)
+      const value = parseUsage(stdout)
+      resolve(error && !hasFigures(value) ? { value, error } : { value })
+    }
+    const stop = () => {
+      killGroup(child)
+      child.stdout.destroy()
+      child.stderr.destroy()
+    }
+    // On a timeout, stdout can hold text the shell's startup files printed. That text is not the
+    // CLI's answer, so the timeout is what gets reported.
+    const timer = setTimeout(() => {
+      stop()
+      finish(`\`claude -p "/usage"\` didn't answer within ${limitMs / 1000}s.`)
+    }, limitMs)
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk
+      if (stdout.length > MAX_OUTPUT) { stop(); finish('`claude -p "/usage"` printed too much to read.') }
+    })
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      if (stderr.length < 4000) stderr += chunk
+    })
+    child.on('error', (err) => finish(`\`claude -p "/usage"\` failed: ${err.message}`))
+    child.on('close', (code, signal) => {
+      // With output, what it printed says more than the exit code does (`parseUsage` quotes it).
+      if ((code === 0 && !signal) || stdout) finish()
+      else finish(`\`claude -p "/usage"\` failed: ${stderr.trim() || (signal ? `ended by ${signal}` : `exit code ${code}`)}`)
+    })
   })
 }
 
@@ -168,9 +202,10 @@ function settle({ value, error }: { value: PlanLimits; error?: string }): PlanLi
  *  the UI and a rejected promise there shows nothing at all. When an earlier answer had figures,
  *  a failed refresh returns those, with their original `fetchedAt` and `refreshFailedAt` set.
  *
- *  `force` skips the wait between fetches. It does not start a second process beside a running one. */
-export function fetchPlanLimits(force = false): Promise<PlanLimits> {
+ *  `force` skips the wait between fetches. It does not start a second process beside a running one.
+ *  `limitMs` is for tests. */
+export function fetchPlanLimits(force = false, limitMs = TIMEOUT_MS): Promise<PlanLimits> {
   if (!force && last && Date.now() - last.at < last.ttl) return Promise.resolve(last.value)
-  inFlight ??= askClaude().then(settle).finally(() => { inFlight = null })
+  inFlight ??= askClaude(limitMs).then(settle).finally(() => { inFlight = null })
   return inFlight
 }
