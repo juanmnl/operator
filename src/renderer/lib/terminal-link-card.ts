@@ -17,6 +17,11 @@
 //   - a lane switch: the pane going inactive, or unmounting;
 //   - Escape, and any other key.
 //
+// ESCAPE WITH A CARD OPEN CLOSES THE CARD AND GOES NO FURTHER. The terminal has focus while a
+// card is up, and in Claude Code Escape interrupts the turn: the key that dismissed a card also
+// stopped the agent (Review #4814). The listener below takes that Escape before xterm sees it.
+// Every other key still reaches the terminal, and so does Escape when no card is open.
+//
 // NOTHING HERE WRITES TO A PTY. It reads xterm's buffer and the pointer position; the actions go
 // to main's `openExternal` / `imageOpenSystem` or to the side panel.
 import type { IBuffer, IDisposable } from '@xterm/xterm'
@@ -83,6 +88,21 @@ if (typeof document !== 'undefined') {
 /** The card on screen, or null. Stable between store changes, for `useSyncExternalStore`. */
 export function getOpenLinkCard(): LinkCard | null {
   return current && hoverCardStore.getState().openFor === current.id ? current : null
+}
+
+/** Escape while a card is on screen: close it and stop the key there. Returns whether it did. */
+export function escapeClosesLinkCard(e: Pick<KeyboardEvent, 'key' | 'preventDefault' | 'stopImmediatePropagation'>): boolean {
+  if (e.key !== 'Escape' || !getOpenLinkCard()) return false
+  closeLinkCard()
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  return true
+}
+
+// On `window`, in the capture phase: the first listener a key event meets, before the document's
+// and before xterm's on its textarea.
+if (typeof window !== 'undefined') {
+  window.addEventListener('keydown', escapeClosesLinkCard, true)
 }
 
 export const subscribeLinkCard = hoverCardStore.subscribe

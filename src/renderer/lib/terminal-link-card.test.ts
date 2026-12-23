@@ -218,6 +218,63 @@ describe('the card closes on each of the five triggers', () => {
     expect(getOpenLinkCard()).not.toBeNull()
   })
 
+  // Review #4814: the Escape that closed the card also reached the terminal, where it interrupts
+  // Claude Code. The terminal's key listener is on a textarea inside the document, as xterm's is.
+  describe('Escape and the terminal', () => {
+    let textarea: HTMLTextAreaElement
+    let seen: string[]
+    const onKey = (e: KeyboardEvent) => { seen.push(e.key) }
+    const press = (key: string) => {
+      const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      textarea.dispatchEvent(e)
+      return e
+    }
+    beforeEach(() => {
+      seen = []
+      textarea = document.createElement('textarea')
+      document.body.appendChild(textarea)
+      textarea.addEventListener('keydown', onKey)
+    })
+    afterEach(() => { textarea.remove() })
+
+    it('with a card open, Escape closes the card and does not reach the terminal', () => {
+      openCard()
+      const e = press('Escape')
+      expect(getOpenLinkCard()).toBeNull()
+      expect(seen).toEqual([])
+      expect(e.defaultPrevented).toBe(true)
+    })
+
+    it('the next Escape, with no card, reaches the terminal', () => {
+      openCard()
+      press('Escape')
+      const e = press('Escape')
+      expect(seen).toEqual(['Escape'])
+      expect(e.defaultPrevented).toBe(false)
+    })
+
+    it('with no card open, Escape reaches the terminal', () => {
+      press('Escape')
+      expect(seen).toEqual(['Escape'])
+    })
+
+    it('while the card is still waiting out its delay, Escape reaches the terminal', () => {
+      pane.hover(ON_LINK, '/tmp/shot.png')
+      press('Escape')
+      expect(seen).toEqual(['Escape'])
+      vi.advanceTimersByTime(HOVER_REST_MS)
+      expect(getOpenLinkCard()).toBeNull()
+    })
+
+    it('any other key closes the card and still reaches the terminal', () => {
+      openCard()
+      const e = press('a')
+      expect(getOpenLinkCard()).toBeNull()
+      expect(seen).toEqual(['a'])
+      expect(e.defaultPrevented).toBe(false)
+    })
+  })
+
   it('5. Escape', () => {
     openCard()
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
