@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest'
-import { mkdtemp, writeFile, mkdir, symlink, rm, open, unlink } from 'node:fs/promises'
+import { mkdtemp, writeFile, mkdir, symlink, rm, open, unlink, chmod } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -57,8 +57,38 @@ describe('imagePreview', () => {
     expect((await imagePreview(p('link-to-image.png'))).ok).toBe(true)
   })
 
-  it('reports a directory with an image name as not found', async () => {
-    expect(await imagePreview(p('folder.png'))).toEqual({ ok: false, reason: 'not-found', name: 'folder.png' })
+  // Review #4814 L5: a thing that exists is not reported as missing.
+  it('reports a directory with an image name as not an image', async () => {
+    expect(await imagePreview(p('folder.png'))).toEqual({ ok: false, reason: 'not-image', name: 'folder.png' })
+  })
+
+  it.skipIf(process.getuid?.() === 0)('reports a file this user may not read as a permission refusal', async () => {
+    await writeFile(p('locked.png'), PNG)
+    await chmod(p('locked.png'), 0o000)
+    try {
+      expect(await imagePreview(p('locked.png'))).toEqual({ ok: false, reason: 'no-permission', name: 'locked.png' })
+      expect(await imageInfo(p('locked.png'))).toEqual({ ok: false, reason: 'no-permission', name: 'locked.png' })
+    } finally {
+      await chmod(p('locked.png'), 0o644)
+    }
+  })
+
+  it.skipIf(process.getuid?.() === 0)('reports a file in a folder this user may not enter as a permission refusal', async () => {
+    await mkdir(p('locked-dir'))
+    await writeFile(p('locked-dir/in.png'), PNG)
+    await chmod(p('locked-dir'), 0o000)
+    try {
+      expect(await imagePreview(p('locked-dir/in.png'))).toEqual({ ok: false, reason: 'no-permission', name: 'in.png' })
+    } finally {
+      await chmod(p('locked-dir'), 0o755)
+    }
+  })
+
+  it('returns a file with an image name and other content: the renderer finds it cannot be drawn', async () => {
+    await writeFile(p('text.png'), 'this is text, not a PNG')
+    const r = await imagePreview(p('text.png'))
+    expect(r).toMatchObject({ ok: true, name: 'text.png' })
+    expect(r).not.toHaveProperty('width')
   })
 
   // Review #4814 M2. Opening a pipe for reading waits for a writer; the read must not.
@@ -71,7 +101,7 @@ describe('imagePreview', () => {
         new Promise<typeof late>((res) => setTimeout(() => res(late), 1500)),
       ])
       expect(r).not.toBe(late)
-      expect(r).toMatchObject({ ok: false, name: 'pipe.png' })
+      expect(r).toEqual({ ok: false, reason: 'not-image', name: 'pipe.png' })
       const info = await Promise.race([
         imageInfo(p('pipe.png')),
         new Promise<typeof late>((res) => setTimeout(() => res(late), 1500)),

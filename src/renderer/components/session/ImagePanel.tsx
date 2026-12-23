@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ToolbarIcon } from '../ToolbarIcon'
 import { tildePath } from '../../lib/format'
-import { imageMetaText, imageRefusalText, isTooLarge, type ImagePreview } from '../../../shared/image-preview'
+import { IMAGE_UNDECODABLE_TEXT, imageMetaText, imageRefusalText, isTooLarge, type ImagePreview } from '../../../shared/image-preview'
 
 // The side panel's Image tab: a local image opened from a link in the lane's terminal
 // (lib/terminal-links). The file is read through main (`imagePreview`), which answers only for a
@@ -18,11 +18,14 @@ import { imageMetaText, imageRefusalText, isTooLarge, type ImagePreview } from '
 export function ImagePanel({ path, seq, onClose }: { path: string; seq: number; onClose: () => void }) {
   const [preview, setPreview] = useState<ImagePreview | null>(null)
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null)
+  // The <img> could not decode the bytes main returned (a text file named `.png`).
+  const [broken, setBroken] = useState(false)
 
   useEffect(() => {
     let cancelled = false
     setPreview(null)
     setNatural(null)
+    setBroken(false)
     const missing: ImagePreview = { ok: false, reason: 'not-found', name: path.split('/').pop() ?? path }
     const read = window.operator?.imagePreview
     Promise.resolve(read ? read(path) : missing)
@@ -69,19 +72,20 @@ export function ImagePanel({ path, seq, onClose }: { path: string; seq: number; 
         flex: 1, minHeight: 0, minWidth: 0, display: 'grid', placeItems: 'center',
         padding: 'var(--sp-5)', overflow: 'hidden',
       }}>
-        {preview?.ok && (
+        {preview?.ok && !broken && (
           <img
             src={preview.dataUrl}
             alt={name}
             draggable={false}
             onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+            onError={() => setBroken(true)}
             style={{ maxWidth: '100%', maxHeight: '100%', minWidth: 0, minHeight: 0, objectFit: 'contain', display: 'block' }}
           />
         )}
-        {(missing || tooLarge) && (
-          <div data-image-panel-state={preview && !preview.ok ? preview.reason : undefined} style={{ maxWidth: 320, textAlign: 'center', fontFamily: 'var(--font-mono)', lineHeight: 1.5 }}>
+        {(missing || tooLarge || broken) && (
+          <div data-image-panel-state={preview && !preview.ok ? preview.reason : 'undecodable'} style={{ maxWidth: 320, textAlign: 'center', fontFamily: 'var(--font-mono)', lineHeight: 1.5 }}>
             <div style={{ fontSize: 'var(--text-sm)', color: 'var(--fg)' }}>
-              {preview && !preview.ok ? imageRefusalText(preview) : ''}
+              {preview && !preview.ok ? imageRefusalText(preview) : IMAGE_UNDECODABLE_TEXT}
             </div>
             <div style={{ marginTop: 'var(--sp-2)', fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', wordBreak: 'break-all' }}>
               {tildePath(path)}

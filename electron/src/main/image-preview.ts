@@ -48,7 +48,11 @@ async function checkPath(path: unknown): Promise<Checked> {
   const name = basename(path)
   if (!imageExtensionOf(path)) return { ok: false, reason: 'not-image', name }
   let real: string
-  try { real = await realpath(path) } catch { return { ok: false, reason: 'not-found', name } }
+  try { real = await realpath(path) } catch (e) {
+    // A folder on the way that this user may not enter: the file may well exist.
+    const code = (e as NodeJS.ErrnoException).code
+    return { ok: false, reason: code === 'EACCES' || code === 'EPERM' ? 'no-permission' : 'not-found', name }
+  }
   if (!imageExtensionOf(real)) return { ok: false, reason: 'not-image', name }
   return { ok: true, real, name }
 }
@@ -76,12 +80,14 @@ async function openChecked(path: unknown): Promise<Opened> {
   try { fh = await open(real, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW) } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     if (code === 'ELOOP') return { ok: false, reason: 'not-image', name }
+    if (code === 'EACCES' || code === 'EPERM') return { ok: false, reason: 'no-permission', name }
     return { ok: false, reason: code === 'ENOENT' || code === 'ENOTDIR' ? 'not-found' : 'unreadable', name }
   }
   let keep = false
   try {
     const st = await fh.stat()
-    if (!st.isFile()) return { ok: false, reason: 'not-found', name }
+    // A directory or a pipe with an image name exists: it is not an image, not a missing file.
+    if (!st.isFile()) return { ok: false, reason: 'not-image', name }
     // The path again, now that the file is open: it must still name an image, and that image
     // must be the file in hand.
     let now: string

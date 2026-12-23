@@ -78,3 +78,20 @@ describe('L2: a localhost link shows while the Preview source is the Electron ap
     expect(src).toMatch(/useEffect\(\(\) => \{ if \(visitSeq != null\) setSource\('web'\) \}, \[visitSeq, storageKey\]\)/)
   })
 })
+
+describe('L5: a file that exists is not "File not found", and a file that is no picture says so', () => {
+  for (const name of ['TerminalLinkCard.tsx', 'ImagePanel.tsx']) {
+    it(`${name} has no message of its own for a refusal`, () => {
+      const src = source(name)
+      expect(src).not.toContain('File not found')
+      expect(src).toMatch(/imageRefusalText\(preview/)
+    })
+
+    it(`${name} replaces a picture that fails to load with a line of text`, () => {
+      const src = source(name)
+      expect(src).toMatch(/<img\s[^<]*?onError=\{\(\) => setBroken\(true\)\}/)
+      expect(src).toMatch(/\{preview\?\.ok && !broken && \(\s*<img/)
+      expect(src).toContain('IMAGE_UNDECODABLE_TEXT}')
+    })
+  }
+})

@@ -4,14 +4,15 @@ import {
   closeLinkCard, getOpenLinkCard, openLink, setLinkCardRect, subscribeLinkCard, type LinkCard,
 } from '../../lib/terminal-link-card'
 import { CARD_GAP, placeCard } from '../../lib/terminal-links'
-import { imageMetaText, imageRefusalText, isTooLarge, type ImagePreview } from '../../../shared/image-preview'
+import { IMAGE_UNDECODABLE_TEXT, imageMetaText, imageRefusalText, isTooLarge, type ImagePreview } from '../../../shared/image-preview'
 
 // The hover card for a link in the lane terminal. Mounted once (DashboardView): there is one card
 // in the app at a time, and lib/terminal-link-card says which link it is for and when it closes.
 //
 //   - a local image: a thumbnail, the file name, its pixel size and file size;
 //   - an http(s) URL: the full address. Nothing is fetched from the network for it;
-//   - a path that names no readable image: "File not found" and the path.
+//   - a path main will not read: why, in one line (`imageRefusalText`), and the path;
+//   - a file that is not a picture: a line saying so in place of the thumbnail.
 //
 // Each card lists what a click and a ⌘-click on the link do, as its two actions: the side panel
 // (`panel` glyph) and the system default (`external` glyph).
@@ -49,8 +50,10 @@ function Card({ card }: { card: LinkCard }) {
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const preview = useImagePreview(target.kind === 'image' ? target.path : null)
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null)
-  // An action that found no file turns the card into the "File not found" card.
+  // An action that opened nothing turns the card into the refusal card.
   const [gone, setGone] = useState(false)
+  // The <img> could not decode the bytes main returned.
+  const [broken, setBroken] = useState(false)
 
   // Placed after layout and before paint, from the card's real size, and again when its content
   // changes height (the image's state). The box is reported so the pointer can rest on the card.
@@ -60,7 +63,7 @@ function Card({ card }: { card: LinkCard }) {
     const next = placeCard(card.anchor, card.pointerX, { width: el.offsetWidth, height: el.offsetHeight }, { width: window.innerWidth, height: window.innerHeight })
     setPos((prev) => (prev && prev.left === next.left && prev.top === next.top ? prev : next))
     setLinkCardRect({ left: next.left, top: next.top, right: next.left + el.offsetWidth, bottom: next.top + el.offsetHeight })
-  }, [card, preview, gone])
+  }, [card, preview, gone, broken])
   useEffect(() => () => setLinkCardRect(null), [])
 
   const run = (system: boolean) => {
@@ -73,6 +76,8 @@ function Card({ card }: { card: LinkCard }) {
   // Too many bytes or too many pixels: no thumbnail, and the system viewer is still offered.
   const tooLarge = !gone && isTooLarge(preview)
   const missing = gone || (preview !== null && !preview.ok && !tooLarge)
+  // Why nothing is shown: main's own reason when it gave one.
+  const refusalText = imageRefusalText(preview && !preview.ok ? preview : { ok: false, reason: 'not-found', name: '' })
 
   return (
     <div
@@ -98,7 +103,7 @@ function Card({ card }: { card: LinkCard }) {
     >
       {target.kind === 'image' && missing && (
         <>
-          <div style={{ fontSize: 'var(--text-sm)', color: 'var(--fg)' }}>File not found</div>
+          <div data-link-card-state={preview && !preview.ok ? preview.reason : 'not-found'} style={{ fontSize: 'var(--text-sm)', color: 'var(--fg)' }}>{refusalText}</div>
           <div data-link-card-path style={pathStyle}>{target.path}</div>
         </>
       )}
@@ -109,18 +114,24 @@ function Card({ card }: { card: LinkCard }) {
             height: THUMB_H, display: 'grid', placeItems: 'center', overflow: 'hidden',
             borderRadius: 'var(--radius-xs)', background: 'var(--bg-terminal)',
           }}>
-            {preview?.ok && (
+            {preview?.ok && !broken && (
               <img
                 src={preview.dataUrl}
                 alt=""
                 draggable={false}
                 onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+                onError={() => setBroken(true)}
                 style={{ maxWidth: '100%', maxHeight: THUMB_H, objectFit: 'contain', display: 'block' }}
               />
             )}
             {tooLarge && (
               <span data-link-card-state={preview.reason} style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', textAlign: 'center', padding: '0 var(--sp-5)' }}>
                 {imageRefusalText(preview)}
+              </span>
+            )}
+            {preview?.ok && broken && (
+              <span data-link-card-state="undecodable" style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', textAlign: 'center', padding: '0 var(--sp-5)' }}>
+                {IMAGE_UNDECODABLE_TEXT}
               </span>
             )}
           </div>

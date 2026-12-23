@@ -47,11 +47,17 @@ export function imageExtensionOf(path: string): ImageExtension | null {
   return ext && (IMAGE_EXTENSIONS as readonly string[]).includes(ext) ? ext as ImageExtension : null
 }
 
-/** Why main refused a path. `not-found` covers a missing file and a path that is not a regular
- *  file; `not-image` an extension outside the list (of the path or of a symlink's target);
- *  `unreadable` a file that exists and could not be opened; `too-large` a file over its byte cap;
- *  `too-many-pixels` an image over IMAGE_PREVIEW_MAX_PIXELS. */
-export type ImageRefusal = 'not-found' | 'not-image' | 'unreadable' | 'too-large' | 'too-many-pixels'
+/** Why main refused a path. Each has its own line of text (`imageRefusalText`): a file that
+ *  exists is never reported as not found (Review #4814 L5).
+ *
+ *  - `not-found`: nothing is at the path, or the path is not one main reads (relative, empty);
+ *  - `not-image`: an extension outside the list (of the path or of a symlink's target), or
+ *    something that is not a regular file (a directory, a pipe);
+ *  - `no-permission`: the file exists and this user may not read it;
+ *  - `unreadable`: the file exists and could not be read for another reason;
+ *  - `too-large`: over its byte cap;
+ *  - `too-many-pixels`: over IMAGE_PREVIEW_MAX_PIXELS. */
+export type ImageRefusal = 'not-found' | 'not-image' | 'no-permission' | 'unreadable' | 'too-large' | 'too-many-pixels'
 
 /** What a refusal carries: the file's size when it was read, the byte cap that applied
  *  (`too-large`), and the pixel size from the header (`too-many-pixels`). */
@@ -87,9 +93,16 @@ export function imageRefusalText(p: ImageRefused): string {
   switch (p.reason) {
     case 'too-large': return `Too large to preview (limit ${formatBytes(p.limit ?? IMAGE_PREVIEW_MAX_BYTES)})`
     case 'too-many-pixels': return 'Too large to preview'
-    default: return 'File not found'
+    case 'not-image': return 'Not an image file'
+    case 'no-permission': return 'No permission to read this file'
+    case 'unreadable': return 'This file could not be read'
+    case 'not-found': return 'File not found'
   }
 }
+
+/** For a file main accepted and the <img> could not decode: a text file named `.png`, a cut
+ *  download. Main does not inspect content, so this is found only when the picture fails to load. */
+export const IMAGE_UNDECODABLE_TEXT = 'Not a readable image'
 
 /** "1280 × 800 · 151.2 KB". The pixel size is the one main read from the header, else the one
  *  the loaded <img> reports (`natural`: an SVG, or main gave none). */

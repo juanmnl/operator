@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
-  IMAGE_PREVIEW_MAX_BYTES, SVG_PREVIEW_MAX_BYTES, imageByteCap, imageMetaText, imageRefusalText, isTooLarge,
+  IMAGE_PREVIEW_MAX_BYTES, IMAGE_UNDECODABLE_TEXT, SVG_PREVIEW_MAX_BYTES, imageByteCap, imageMetaText, imageRefusalText, isTooLarge,
+  type ImageRefusal,
   type ImagePreview,
 } from './image-preview'
 
@@ -31,6 +32,18 @@ describe('what the card and the panel say about an image', () => {
     expect(isTooLarge(ok)).toBe(false)
     expect(isTooLarge(null)).toBe(false)
     expect(isTooLarge({ ok: false, reason: 'not-found', name: 'a.png' })).toBe(false)
+  })
+
+  // Review #4814 L5: every refusal read "File not found", including for files that exist.
+  it('each refusal has its own line, and only a missing file is not found', () => {
+    const text = (reason: ImageRefusal) => imageRefusalText({ ok: false, reason, name: 'a.png' })
+    expect(text('not-found')).toBe('File not found')
+    expect(text('not-image')).toBe('Not an image file')
+    expect(text('no-permission')).toBe('No permission to read this file')
+    expect(text('unreadable')).toBe('This file could not be read')
+    const all: ImageRefusal[] = ['not-found', 'not-image', 'no-permission', 'unreadable', 'too-large', 'too-many-pixels']
+    expect(all.filter((r) => text(r) === 'File not found')).toEqual(['not-found'])
+    expect(IMAGE_UNDECODABLE_TEXT).toBe('Not a readable image')
   })
 
   it('the pixel size comes from main, else from the loaded image', () => {
