@@ -17,7 +17,10 @@ export interface PlanLimits {
   modelPct?: number | null
   modelResets?: string | null
   plan?: string | null
+  /** When the figures were read. A failed refresh does not move it. */
   fetchedAt: string
+  /** Set when the latest refresh failed: the figures, if any, are from an earlier fetch. */
+  refreshFailedAt?: string | null
   note?: string | null
 }
 
@@ -91,36 +94,83 @@ export function parseUsage(stdout: string): PlanLimits {
   return out
 }
 
-let cache: { at: number; value: PlanLimits } | null = null
+/** How long an answer is served before the next caller asks again. */
 const TTL_MS = 5 * 60 * 1000
-const TIMEOUT_MS = 30_000
+/** The same, after a failed refresh. Shorter, so the meters recover soon after the machine does, and
+ *  long enough that a machine too slow to answer is not kept running `claude` without a pause. The
+ *  renderer's `RETRY_MS` must stay equal, as `FRESH_MS` does with `TTL_MS`. */
+const RETRY_MS = 2 * 60 * 1000
+/** Measured 2026-12-23 at a load average of 35: 59 s and 88 s, both with a complete answer. */
+const TIMEOUT_MS = 120_000
 
-/** Never rejects. An unreadable answer comes back with empty fields and a `note`, because the
- *  caller is a meter in the UI and a rejected promise there shows nothing at all. */
-export async function fetchPlanLimits(force = false): Promise<PlanLimits> {
-  if (!force && cache && Date.now() - cache.at < TTL_MS) return cache.value
-  const value = await new Promise<PlanLimits>((resolve) => {
+/** The result of the last fetch, and how long to serve it. */
+let last: { at: number; ttl: number; value: PlanLimits } | null = null
+/** The last answer that had figures. Only another answer with figures replaces it. */
+let good: PlanLimits | null = null
+/** The running fetch, shared by every caller that arrives before it ends. */
+let inFlight: Promise<PlanLimits> | null = null
+
+function hasFigures(l: PlanLimits): boolean {
+  return l.sessionPct != null || l.weekPct != null || l.modelPct != null
+}
+
+/** Run the CLI once. `error` is set when it failed or timed out without printing any figures. */
+function askClaude(): Promise<{ value: PlanLimits; error?: string }> {
+  return new Promise((resolve) => {
     // THE USER'S login shell, for the same reason terminals use one: `claude` is usually on a
     // PATH that only an interactive login shell sets up, and `/bin/sh` reads `~/.profile`
     // instead of `~/.zshrc` — which is how the shipped 0.17.0 got `claude: command not found`.
     const child = execFile(loginShell(), ['-ilc', "claude -p '/usage'"], { timeout: TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
       (err, stdout) => {
-        if (err && !stdout) {
-          const timedOut = (err as NodeJS.ErrnoException & { killed?: boolean }).killed
-          resolve({
-            fetchedAt: new Date().toISOString(),
-            note: timedOut
-              ? `\`claude -p "/usage"\` didn't answer within ${TIMEOUT_MS / 1000}s.`
-              : `\`claude -p "/usage"\` failed: ${err.message}`,
-          })
-          return
+        const value = parseUsage(stdout)
+        const timedOut = (err as (NodeJS.ErrnoException & { killed?: boolean }) | null)?.killed
+        // On a timeout, stdout can hold text the shell's startup files printed. That text is not
+        // the CLI's answer, so the timeout is what gets reported.
+        if (timedOut && !hasFigures(value)) {
+          resolve({ value, error: `\`claude -p "/usage"\` didn't answer within ${TIMEOUT_MS / 1000}s.` })
+        } else if (err && !stdout) {
+          resolve({ value, error: `\`claude -p "/usage"\` failed: ${err.message}` })
+        } else {
+          resolve({ value })
         }
-        resolve(parseUsage(stdout))
       })
     // Close stdin, as `planlimits.rs:281` does with `Stdio::null()`. An interactive shell holding
     // an open pipe it can read from is a shell that can sit there until the timeout.
     child.stdin?.end()
   })
-  cache = { at: Date.now(), value }
-  return value
+}
+
+/** Turn one answer into what callers get, and record it. */
+function settle({ value, error }: { value: PlanLimits; error?: string }): PlanLimits {
+  const at = Date.now()
+  if (hasFigures(value)) {
+    good = value
+    last = { at, ttl: TTL_MS, value }
+    return value
+  }
+  // An account that has never reported figures (API billing) answers this way every time. That is
+  // its normal answer and not a failure, so it keeps the full TTL.
+  if (!error && !good) {
+    last = { at, ttl: TTL_MS, value }
+    return value
+  }
+  const reason = error ?? value.note ?? '`claude -p "/usage"` gave no percentages.'
+  const refreshFailedAt = new Date(at).toISOString()
+  const when = new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+  const kept: PlanLimits = good
+    ? { ...good, refreshFailedAt, note: `Refresh failed ${when}: ${reason}` }
+    : { fetchedAt: refreshFailedAt, refreshFailedAt, note: reason }
+  last = { at, ttl: RETRY_MS, value: kept }
+  return kept
+}
+
+/** Never rejects. An unreadable answer comes back with a `note`, because the caller is a meter in
+ *  the UI and a rejected promise there shows nothing at all. When an earlier answer had figures,
+ *  a failed refresh returns those, with their original `fetchedAt` and `refreshFailedAt` set.
+ *
+ *  `force` skips the wait between fetches. It does not start a second process beside a running one. */
+export function fetchPlanLimits(force = false): Promise<PlanLimits> {
+  if (!force && last && Date.now() - last.at < last.ttl) return Promise.resolve(last.value)
+  inFlight ??= askClaude().then(settle).finally(() => { inFlight = null })
+  return inFlight
 }

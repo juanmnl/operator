@@ -5,7 +5,7 @@ import { modelFamilyLabel } from '../../lib/roster'
 import { toneFor, TONE_FILL, TONE_INK, updatedAgo, type PlanLimits } from '../../lib/plan-limits'
 import {
   contextReading, planReading, planSummary, planCellTitle, planPanelStatus, planPanelPlacement,
-  planBasis, type AnchorRect,
+  planBasis, SESSION_MISSING, type AnchorRect,
 } from '../../lib/footer-reading'
 import { useDismiss } from '../../lib/use-dismiss'
 
@@ -315,7 +315,7 @@ function PlanPanel({ panelRef, anchor, limits, now, loading, onRefresh, onOpenTu
   limits: PlanLimits | null; now: number; loading: boolean
   onRefresh?: () => void; onOpenTuning?: () => void; onClose: () => void
 }) {
-  const { state, rows } = planReading(limits, now, loading)
+  const { state, rows, sessionMissing } = planReading(limits, now, loading)
   const place = planPanelPlacement(anchor, { w: window.innerWidth, h: window.innerHeight })
   const age = updatedAgo(limits?.fetchedAt, now)
   const basis = planBasis(limits?.plan)
@@ -366,6 +366,14 @@ function PlanPanel({ panelRef, anchor, limits, now, loading, onRefresh, onOpenTu
         // RHYTHM: 4px and 3px inside a row, 14px between rows, so each limit's label, bar and reset
         // line group as one unit. They used to share one step and read as a single list of lines.
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '14px 12px 12px' }}>
+          {/* The session row keeps its place when its figure is absent, with the reason and no bar:
+              a bar would read as 0%. */}
+          {sessionMissing && (
+            <div data-plan-row="session">
+              <div style={{ fontSize: 12, color: 'var(--fg)' }}>Current session</div>
+              <div style={{ marginTop: 3, fontSize: 10, color: 'var(--fg-muted)' }}>{SESSION_MISSING}</div>
+            </div>
+          )}
           {rows.map((row) => {
             const pct = Math.round(row.pct)
             const tone = toneFor(pct)
