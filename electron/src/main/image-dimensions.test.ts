@@ -121,6 +121,42 @@ describe('pixelSize: the scan up to the frame header is bounded', () => {
     expect(pixelSize(Uint8Array.from([...many(HEADER_MAX_BLOCKS + 1), ...sof0]))).toBeNull()
   })
 
+  // The GIF scan has two limits on one count: one where it meets a block (an extension, or the
+  // frame itself) and one where it steps over an extension's data sub-blocks. Each of the two
+  // tests below is decided by one of them alone: with that limit removed and the other left in,
+  // the file is read and the test fails. No clock is involved.
+  const gifHead = [...str('GIF89a'), ...le16(4), ...le16(4), 0, 0, 0]
+  const gifFrame = [0x2c, ...le16(0), ...le16(0), ...le16(4), ...le16(4), 0]
+
+  it('gives up on a GIF with 4097 empty extensions before its first frame', () => {
+    // An empty extension is one block: 21, a label, and the zero length that ends it.
+    const withEmpty = (n: number) => {
+      const out = [...gifHead]
+      for (let i = 0; i < n; i++) out.push(0x21, 0xfe, 0x00)
+      return Uint8Array.from([...out, ...gifFrame])
+    }
+    expect(HEADER_MAX_BLOCKS).toBe(4096)
+    // The frame is a block too, so 4095 extensions and the frame are exactly the limit.
+    expect(pixelSize(withEmpty(4095))).toEqual({ width: 4, height: 4 })
+    expect(pixelSize(withEmpty(4096))).toBeNull()
+    expect(pixelSize(withEmpty(4097))).toBeNull()
+  })
+
+  it('gives up on a GIF whose one extension holds 4097 one-byte sub-blocks', () => {
+    // A sub-block here is a length of 1 and one data byte. The extension is one block, each
+    // sub-block is one more, and the frame after them is another.
+    const withSubBlocks = (n: number) => {
+      const out = [...gifHead, 0x21, 0xfe]
+      for (let i = 0; i < n; i++) out.push(0x01, 0x7f)
+      return Uint8Array.from([...out, 0x00, ...gifFrame])
+    }
+    // 1 + 4094 + the frame are exactly the limit.
+    expect(pixelSize(withSubBlocks(4094))).toEqual({ width: 4, height: 4 })
+    // 1 + 4096: the last sub-block is over it, before the frame is reached.
+    expect(pixelSize(withSubBlocks(4096))).toBeNull()
+    expect(pixelSize(withSubBlocks(4097))).toBeNull()
+  })
+
   it('gives up on a GIF with more blocks before its first frame than the limit', () => {
     // Each extension in the fixture is three blocks: itself and its two data sub-blocks.
     const few = gifFile({ screen: [4, 4], frame: [0, 0, 4, 4], extensions: 100 })
