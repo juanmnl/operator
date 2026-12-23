@@ -92,12 +92,29 @@ const FILE_URL_RE = new RegExp(`file://${URL_BODY}`, 'gi')
 //     `_`, `-`, `/`, or `.` and a letter), so `shot.png (151.2KB)` and `shot.png.` end at `png`
 //     and `shot.png.bak` is not an image path.
 //
-// A sentence that names a non-image path and later an image file name with spaces between them
-// ("/tmp/a.txt, then shot.png") reads as one path. It is offered as a link, and hovering or
-// clicking it shows "File not found"; nothing is opened.
+// ORDINARY TEXT MUST NOT BECOME A LINK (Review #4814 L6). A false link shows "File not found",
+// and while the CLI has mouse tracking on it also takes the click away from the CLI. So:
+//
+//   - the path has a directory: `/logo.png` and `/review the file shot.png` have none and are a
+//     web-root reference and a slash command with words after it. The directory's own name has
+//     no space, so the words after a slash command are never its file name;
+//   - a space ends the path after `,` `;` `:` and after a file extension that starts with a
+//     letter, so "/tmp/a.txt, then shot.png" and "/src/App.tsx and logo.png" are not paths. A
+//     name like "Screen Shot 2026-12-22 at 10.29.08 (2).png" is: `.08` is not an extension;
+//   - a path that is the value of a quoted attribute (`src="/assets/logo.png"`), a markdown
+//     link target (`](/assets/logo.png)`) or a CSS `url(/assets/logo.png)` is a web path;
+//   - text that continues straight on from a URL's end is not a path (`findLinksInText`).
+//
+// What this still gets wrong: a sentence with no punctuation and no extension before the image
+// name ("/tmp/output folder shot.png" when the file is "/tmp/output") reads as one path.
 const PATH_CHAR = '[^\\s"\'`<>|*\\0]'
+const SEGMENT_CHAR = '[^\\s"\'`<>|*\\0/]'
+const NOT_A_WEB_PATH = '(?<!=["\'`])(?<!\\]\\()(?<!url\\(["\']?)'
+const SPACE_IN_NAME = '(?<![,;:])(?<!\\.[A-Za-z][A-Za-z0-9]{0,5})[^\\S\\r\\n](?![/\\s])'
 const IMAGE_PATH_RE = new RegExp(
-  `(?<=^|[\\s"'\`(\\[<=])/(?!/)(?:${PATH_CHAR}|[^\\S\\r\\n](?![/\\s]))*?\\.(?:png|jpe?g|gif|webp|svg)(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])`,
+  `(?<=^|[\\s"'\`(\\[<=])${NOT_A_WEB_PATH}/(?!/)${SEGMENT_CHAR}+/`
+  + `(?:${PATH_CHAR}|${SPACE_IN_NAME})*?`
+  + '\\.(?:png|jpe?g|gif|webp|svg)(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])',
   'gi',
 )
 
@@ -115,18 +132,23 @@ export interface TextLink {
 export function findLinksInText(text: string): TextLink[] {
   const out: TextLink[] = []
   const free = (start: number, end: number) => out.every((l) => end <= l.start || start >= l.end)
-  const add = (re: RegExp, keep: (t: LinkTarget) => boolean) => {
+  const add = (re: RegExp, keep: (t: LinkTarget) => boolean, skip?: (start: number) => boolean) => {
     for (const m of text.matchAll(re)) {
       const start = m.index
       const end = start + m[0].length
-      if (!free(start, end)) continue
+      if (!free(start, end) || skip?.(start)) continue
       const target = classifyLink(m[0])
       if (keep(target)) out.push({ start, end, uri: m[0], target })
     }
   }
   add(new RegExp(LINK_RE.source, 'g'), () => true)
   add(FILE_URL_RE, (t) => t.kind === 'image')
-  add(IMAGE_PATH_RE, (t) => t.kind === 'image')
+  // Text that runs on from the end of a URL with no space is the rest of that address as the
+  // writer meant it, not a local path: in `https://h.com/a[/b/x.png` the URL rule stops at `[`,
+  // and `/b/x.png` was then offered as a file.
+  const urls = [...out]
+  const afterUrl = (start: number) => urls.some((l) => l.end <= start && !/\s/.test(text.slice(l.end, start)))
+  add(IMAGE_PATH_RE, (t) => t.kind === 'image', afterUrl)
   return out.sort((a, b) => a.start - b.start)
 }
 

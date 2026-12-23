@@ -102,6 +102,49 @@ describe('findLinksInText', () => {
     expect(uris('see shots/a.png and ./b.png')).toEqual([])
   })
 
+  // Review #4814 L6: ordinary text became a link that shows "File not found", and with mouse
+  // tracking on took the click away from the CLI.
+  it('does not take a web-root reference or a slash command for a path: a path has a directory', () => {
+    expect(uris('<img src="/logo.png">')).toEqual([])
+    expect(uris('see /logo.png')).toEqual([])
+    expect(uris('/review the file shot.png')).toEqual([])
+    expect(uris('run /compact then open shot.png')).toEqual([])
+  })
+
+  it('does not join a path to a later file name across punctuation or another file\'s extension', () => {
+    expect(uris('/tmp/a.txt, then shot.png')).toEqual([])
+    expect(uris('wrote /tmp/notes.md; see shot.png')).toEqual([])
+    expect(uris('in /tmp/out: shot.png')).toEqual([])
+    expect(uris('I updated /src/App.tsx and added logo.png')).toEqual([])
+    // The image path itself is still found when it comes second.
+    expect(uris('/tmp/a.txt, then /tmp/shot.png')).toEqual(['/tmp/shot.png'])
+  })
+
+  it('still finds a screenshot name with dots, spaces and parentheses in it', () => {
+    const name = '/Users/me/Desktop/Screen Shot 2026-12-22 at 10.29.08 (2).png'
+    expect(uris(`[image] ${name} (4.2KB)`)).toEqual([name])
+    expect(uris('[image] /Users/me/My Pictures/v1.2 final cut.JPG')).toEqual(['/Users/me/My Pictures/v1.2 final cut.JPG'])
+  })
+
+  it('does not take a web path in markup for a local file', () => {
+    expect(uris('<img src="/assets/logo.png" />')).toEqual([])
+    expect(uris("icon: href='/static/icons/app.svg'")).toEqual([])
+    expect(uris('![logo](/assets/logo.png)')).toEqual([])
+    expect(uris('background: url(/img/hero.webp);')).toEqual([])
+    expect(uris('background: url("/img/hero.webp");')).toEqual([])
+    // A quoted or bracketed local path is still one, and so is a flag's value.
+    expect(uris('saved "/tmp/out/shot.png"')).toEqual(['/tmp/out/shot.png'])
+    expect(uris('(/tmp/out/shot.png)')).toEqual(['/tmp/out/shot.png'])
+    expect(uris('--out=/tmp/out/shot.png')).toEqual(['/tmp/out/shot.png'])
+  })
+
+  it('does not offer the text after a URL\'s end as a local path', () => {
+    expect(uris('https://h.com/a[/b/x.png')).toEqual(['https://h.com/a'])
+    expect(uris('https://h.com/a"/b/c/x.png')).toEqual(['https://h.com/a'])
+    // After a space it is a separate thing.
+    expect(uris('https://h.com/a [/tmp/b/x.png]')).toEqual(['https://h.com/a', '/tmp/b/x.png'])
+  })
+
   it('finds http(s) URLs by the terminal rule, and the path inside one is not a second link', () => {
     expect(uris('open https://example.com/img/a.png now')).toEqual(['https://example.com/img/a.png'])
     expect(uris('dev server: http://localhost:5173/admin.')).toEqual(['http://localhost:5173/admin'])
