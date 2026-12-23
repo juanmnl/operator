@@ -5,7 +5,8 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { imageInfo, imagePreview, imagePathForSystem } from './image-preview'
-import { IMAGE_PREVIEW_MAX_BYTES } from '../../../src/shared/image-preview'
+import { IMAGE_PREVIEW_MAX_BYTES, IMAGE_PREVIEW_MAX_PIXELS, SVG_PREVIEW_MAX_BYTES } from '../../../src/shared/image-preview'
+import { pngHeader } from './image-dimensions.test'
 
 // What main will and will not read when the renderer sends it a path from a terminal link.
 
@@ -30,7 +31,7 @@ afterAll(async () => { await rm(dir, { recursive: true, force: true }) })
 describe('imagePreview', () => {
   it('returns a regular image file as a data URL with its name and size', async () => {
     const r = await imagePreview(p('shot.png'))
-    expect(r).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length, dataUrl: `data:image/png;base64,${PNG.toString('base64')}` })
+    expect(r).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length, dataUrl: `data:image/png;base64,${PNG.toString('base64')}`, width: 1, height: 1 })
   })
 
   it('accepts a name with spaces, parentheses and an upper-case extension', async () => {
@@ -98,7 +99,37 @@ describe('imagePreview', () => {
 
   it('refuses a file over the cap and says how large it is', async () => {
     const r = await imagePreview(p('shot.png'), PNG.length - 1)
-    expect(r).toEqual({ ok: false, reason: 'too-large', name: 'shot.png', bytes: PNG.length })
+    expect(r).toEqual({ ok: false, reason: 'too-large', name: 'shot.png', bytes: PNG.length, limit: PNG.length - 1 })
+  })
+
+  // Review #4814 M5. The byte cap is on the compressed file: this one is a few dozen bytes and
+  // would decode to about 3.6 GB.
+  it('refuses an image over the pixel limit, with its pixel size and none of its bytes', async () => {
+    await writeFile(p('huge-pixels.png'), pngHeader(30000, 30000))
+    const r = await imagePreview(p('huge-pixels.png'))
+    expect(r).toEqual({ ok: false, reason: 'too-many-pixels', name: 'huge-pixels.png', bytes: 33, width: 30000, height: 30000 })
+    expect(JSON.stringify(r)).not.toContain('base64')
+  })
+
+  it('accepts an image at the pixel limit and refuses one pixel row over it', async () => {
+    await writeFile(p('at-limit.png'), pngHeader(10000, 10000))
+    await writeFile(p('over-limit.png'), pngHeader(10000, 10001))
+    expect(await imagePreview(p('at-limit.png'))).toMatchObject({ ok: true, width: 10000, height: 10000 })
+    expect(await imagePreview(p('over-limit.png'))).toMatchObject({ ok: false, reason: 'too-many-pixels' })
+  })
+
+  it('the pixel limit is 100 million', () => {
+    expect(IMAGE_PREVIEW_MAX_PIXELS).toBe(100_000_000)
+  })
+
+  it('gives an SVG a lower byte cap, and names it in the refusal', async () => {
+    expect(SVG_PREVIEW_MAX_BYTES).toBe(2 * 1024 * 1024)
+    const body = `<svg xmlns="http://www.w3.org/2000/svg">${'<g/>'.repeat(Math.ceil(SVG_PREVIEW_MAX_BYTES / 4))}</svg>`
+    await writeFile(p('big.svg'), body)
+    expect(await imagePreview(p('big.svg'))).toEqual({ ok: false, reason: 'too-large', name: 'big.svg', bytes: body.length, limit: SVG_PREVIEW_MAX_BYTES })
+    // The same number of bytes in a raster file is under its cap.
+    await writeFile(p('big.png'), Buffer.concat([pngHeader(4, 4), Buffer.alloc(body.length)]))
+    expect((await imagePreview(p('big.png'))).ok).toBe(true)
   })
 
   it('the cap is 20 MB', () => {

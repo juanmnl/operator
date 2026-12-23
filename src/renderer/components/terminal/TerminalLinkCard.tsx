@@ -4,7 +4,7 @@ import {
   closeLinkCard, getOpenLinkCard, openLink, setLinkCardRect, subscribeLinkCard, type LinkCard,
 } from '../../lib/terminal-link-card'
 import { CARD_GAP, placeCard } from '../../lib/terminal-links'
-import { IMAGE_PREVIEW_MAX_BYTES, formatBytes, type ImagePreview } from '../../../shared/image-preview'
+import { imageMetaText, imageRefusalText, isTooLarge, type ImagePreview } from '../../../shared/image-preview'
 
 // The hover card for a link in the lane terminal. Mounted once (DashboardView): there is one card
 // in the app at a time, and lib/terminal-link-card says which link it is for and when it closes.
@@ -70,8 +70,9 @@ function Card({ card }: { card: LinkCard }) {
     })
   }
 
-  const missing = gone || (preview !== null && !preview.ok && preview.reason !== 'too-large')
-  const tooLarge = !gone && preview !== null && !preview.ok && preview.reason === 'too-large'
+  // Too many bytes or too many pixels: no thumbnail, and the system viewer is still offered.
+  const tooLarge = !gone && isTooLarge(preview)
+  const missing = gone || (preview !== null && !preview.ok && !tooLarge)
 
   return (
     <div
@@ -118,8 +119,8 @@ function Card({ card }: { card: LinkCard }) {
               />
             )}
             {tooLarge && (
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', textAlign: 'center', padding: '0 var(--sp-5)' }}>
-                Too large to preview (limit {formatBytes(IMAGE_PREVIEW_MAX_BYTES)})
+              <span data-link-card-state={preview.reason} style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', textAlign: 'center', padding: '0 var(--sp-5)' }}>
+                {imageRefusalText(preview)}
               </span>
             )}
           </div>
@@ -130,7 +131,7 @@ function Card({ card }: { card: LinkCard }) {
             {preview?.name ?? target.path.split('/').pop()}
           </div>
           <div data-link-card-meta style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', minHeight: '1.4em' }}>
-            {imageMeta(preview, natural)}
+            {imageMetaText(preview, natural)}
           </div>
           <Actions>
             <Action icon="panel" label="Side panel" hint="click" onClick={() => run(false)} />
@@ -156,14 +157,6 @@ function Card({ card }: { card: LinkCard }) {
     </div>
     </div>
   )
-}
-
-/** "1280 × 800 · 151.2 KB": the pixel size once the image has loaded, and the file size. */
-function imageMeta(preview: ImagePreview | null, natural: { w: number; h: number } | null): string {
-  if (!preview) return ''
-  const size = preview.bytes != null ? formatBytes(preview.bytes) : ''
-  const px = preview.ok && natural && natural.w > 0 && natural.h > 0 ? `${natural.w} × ${natural.h}` : ''
-  return [px, size].filter(Boolean).join(' · ')
 }
 
 const pathStyle: CSSProperties = {

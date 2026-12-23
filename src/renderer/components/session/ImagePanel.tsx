@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ToolbarIcon } from '../ToolbarIcon'
 import { tildePath } from '../../lib/format'
-import { IMAGE_PREVIEW_MAX_BYTES, formatBytes, type ImagePreview } from '../../../shared/image-preview'
+import { imageMetaText, imageRefusalText, isTooLarge, type ImagePreview } from '../../../shared/image-preview'
 
 // The side panel's Image tab: a local image opened from a link in the lane's terminal
 // (lib/terminal-links). The file is read through main (`imagePreview`), which answers only for a
@@ -32,12 +32,10 @@ export function ImagePanel({ path, seq, onClose }: { path: string; seq: number; 
   }, [path, seq])
 
   const name = preview?.name || path.split('/').pop() || path
-  const tooLarge = preview !== null && !preview.ok && preview.reason === 'too-large'
+  // Too many bytes or too many pixels: no picture, and the system viewer is still offered.
+  const tooLarge = isTooLarge(preview)
   const missing = preview !== null && !preview.ok && !tooLarge
-  const meta = [
-    preview?.ok && natural && natural.w > 0 && natural.h > 0 ? `${natural.w} × ${natural.h}` : '',
-    preview?.bytes != null ? formatBytes(preview.bytes) : '',
-  ].filter(Boolean).join(' · ')
+  const meta = imageMetaText(preview, natural)
 
   return (
     <div data-image-panel style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
@@ -81,9 +79,9 @@ export function ImagePanel({ path, seq, onClose }: { path: string; seq: number; 
           />
         )}
         {(missing || tooLarge) && (
-          <div data-image-panel-state={missing ? 'not-found' : 'too-large'} style={{ maxWidth: 320, textAlign: 'center', fontFamily: 'var(--font-mono)', lineHeight: 1.5 }}>
+          <div data-image-panel-state={preview && !preview.ok ? preview.reason : undefined} style={{ maxWidth: 320, textAlign: 'center', fontFamily: 'var(--font-mono)', lineHeight: 1.5 }}>
             <div style={{ fontSize: 'var(--text-sm)', color: 'var(--fg)' }}>
-              {missing ? 'File not found' : `Too large to preview (limit ${formatBytes(IMAGE_PREVIEW_MAX_BYTES)})`}
+              {preview && !preview.ok ? imageRefusalText(preview) : ''}
             </div>
             <div style={{ marginTop: 'var(--sp-2)', fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', wordBreak: 'break-all' }}>
               {tildePath(path)}

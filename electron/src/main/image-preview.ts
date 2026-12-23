@@ -6,7 +6,9 @@
 //   - what it resolves to, through any symlinks, also has an image extension, so a link named
 //     `x.png` that points at another kind of file is refused;
 //   - it is a regular file (not a directory, socket or device);
-//   - for the bytes, it is at most IMAGE_PREVIEW_MAX_BYTES.
+//   - for the bytes, it is within its byte cap (20 MB; 2 MB for an SVG) and, for a raster image,
+//     its header says at most IMAGE_PREVIEW_MAX_PIXELS pixels. The byte cap alone lets through a
+//     small file that decodes to gigabytes.
 //
 // The size and file type are read from the open handle the bytes then come from, so the file
 // cannot be swapped between the check and the read. Nothing here fetches from the network, and a
@@ -15,9 +17,10 @@ import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { basename, isAbsolute } from 'node:path'
 import {
-  IMAGE_MIME, IMAGE_PREVIEW_MAX_BYTES, imageExtensionOf,
+  IMAGE_MIME, IMAGE_PREVIEW_MAX_BYTES, IMAGE_PREVIEW_MAX_PIXELS, imageByteCap, imageExtensionOf,
   type ImageInfo, type ImagePreview, type ImageRefusal,
 } from '../../../src/shared/image-preview'
+import { pixelSize } from './image-dimensions'
 
 /** The longest path accepted. macOS's PATH_MAX is 1024; this leaves room and bounds the input. */
 const MAX_PATH_CHARS = 4096
@@ -39,7 +42,7 @@ async function checkPath(path: unknown): Promise<Checked> {
   return { ok: true, real, name }
 }
 
-async function read(path: unknown, withBytes: boolean, maxBytes: number): Promise<ImagePreview | ImageInfo> {
+async function read(path: unknown, withBytes: boolean, maxBytes: number, maxPixels = IMAGE_PREVIEW_MAX_PIXELS): Promise<ImagePreview | ImageInfo> {
   const checked = await checkPath(path)
   if (!checked.ok) return checked
   const { real, name } = checked
@@ -56,12 +59,23 @@ async function read(path: unknown, withBytes: boolean, maxBytes: number): Promis
     const st = await fh.stat()
     if (!st.isFile()) return { ok: false, reason: 'not-found', name }
     if (!withBytes) return { ok: true, name, bytes: st.size }
-    if (st.size > maxBytes) return { ok: false, reason: 'too-large', name, bytes: st.size }
+    const ext = imageExtensionOf(real)!
+    const limit = Math.min(maxBytes, imageByteCap(ext))
+    if (st.size > limit) return { ok: false, reason: 'too-large', name, bytes: st.size, limit }
     const buf = await fh.readFile()
     // A file that grew past the cap between the stat and the read is still refused.
-    if (buf.length > maxBytes) return { ok: false, reason: 'too-large', name, bytes: buf.length }
-    const mime = IMAGE_MIME[imageExtensionOf(real)!]
-    return { ok: true, name, bytes: buf.length, dataUrl: `data:${mime};base64,${buf.toString('base64')}` }
+    if (buf.length > limit) return { ok: false, reason: 'too-large', name, bytes: buf.length, limit }
+    // The pixel size, from the header. Above the limit no bytes go to the renderer: decoding is
+    // what costs, and a hover is enough to start it.
+    const px = ext === 'svg' ? null : pixelSize(buf)
+    if (px && px.width * px.height > maxPixels) {
+      return { ok: false, reason: 'too-many-pixels', name, bytes: buf.length, width: px.width, height: px.height }
+    }
+    const mime = IMAGE_MIME[ext]
+    return {
+      ok: true, name, bytes: buf.length, dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+      ...(px ? { width: px.width, height: px.height } : {}),
+    }
   } catch {
     return { ok: false, reason: 'unreadable', name }
   } finally {
@@ -74,9 +88,10 @@ export function imageInfo(path: unknown): Promise<ImageInfo> {
   return read(path, false, IMAGE_PREVIEW_MAX_BYTES) as Promise<ImageInfo>
 }
 
-/** The file as a data URL, when it passes every check above. */
-export function imagePreview(path: unknown, maxBytes = IMAGE_PREVIEW_MAX_BYTES): Promise<ImagePreview> {
-  return read(path, true, maxBytes) as Promise<ImagePreview>
+/** The file as a data URL, when it passes every check above. The two limits are parameters for
+ *  the tests; the app uses the defaults. */
+export function imagePreview(path: unknown, maxBytes = IMAGE_PREVIEW_MAX_BYTES, maxPixels = IMAGE_PREVIEW_MAX_PIXELS): Promise<ImagePreview> {
+  return read(path, true, maxBytes, maxPixels) as Promise<ImagePreview>
 }
 
 /** The resolved path to hand the system viewer, or null when the path fails the checks. No size

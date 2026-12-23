@@ -38,3 +38,16 @@ describe('M4: an image link clicked again is read again', () => {
     expect(effect.slice(0, effect.indexOf('\n  }, [') + 40)).toMatch(/\}, \[path, seq\]\)/)
   })
 })
+
+describe('M5: the card and the panel show main\'s refusal for size, and draw nothing for it', () => {
+  for (const name of ['TerminalLinkCard.tsx', 'ImagePanel.tsx']) {
+    it(`${name} takes the message from imageRefusalText and treats both size refusals alike`, () => {
+      const src = source(name)
+      expect(src).toMatch(/isTooLarge\(preview\)/)
+      expect(src).toMatch(/imageRefusalText\(preview\)/)
+      expect(src).not.toMatch(/reason === 'too-large'/)
+      // The picture is drawn only from an accepted preview.
+      expect(src).toMatch(/\{preview\?\.ok && [^<]*\(\s*<img/)
+    })
+  }
+})

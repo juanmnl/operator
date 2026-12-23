@@ -4,7 +4,8 @@
 //
 // The renderer never reads a file. It sends a path; main answers only for a regular file whose
 // name (and, for a symlink, whose target's name) ends in one of these extensions, and returns the
-// bytes only when the file is at most IMAGE_PREVIEW_MAX_BYTES (electron/src/main/image-preview.ts).
+// bytes only when the file is within its byte cap (`imageByteCap`) and, for a raster image, within
+// IMAGE_PREVIEW_MAX_PIXELS (electron/src/main/image-preview.ts).
 
 /** The extensions a terminal link to a local file must end in to get a preview. Lower case. */
 export const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] as const
@@ -14,6 +15,21 @@ export type ImageExtension = typeof IMAGE_EXTENSIONS[number]
  *  and no bytes; the card and the side panel say it is too large and offer the system viewer. The
  *  bytes cross IPC as a base64 data URL (about 27 MB of text at the cap). */
 export const IMAGE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024
+
+/** The most pixels (width x height) an image may have to be previewed: 100 million, which is
+ *  about 400 MB once decoded at four bytes a pixel. The byte cap is on the compressed file and
+ *  says little about this: a 30000 x 30000 PNG of one colour is about 100 KB. Main reads the size
+ *  from the file's header and returns no bytes above the limit (Review #4814 M5). */
+export const IMAGE_PREVIEW_MAX_PIXELS = 100_000_000
+
+/** The largest SVG file main reads for a preview: 2 MB. An SVG has no pixel size to check, and
+ *  a small one can still be costly to draw, so its byte cap is lower than the raster one. */
+export const SVG_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
+
+/** The byte cap for a file with this extension. */
+export function imageByteCap(ext: ImageExtension): number {
+  return ext === 'svg' ? SVG_PREVIEW_MAX_BYTES : IMAGE_PREVIEW_MAX_BYTES
+}
 
 export const IMAGE_MIME: Record<ImageExtension, string> = {
   png: 'image/png',
@@ -33,18 +49,58 @@ export function imageExtensionOf(path: string): ImageExtension | null {
 
 /** Why main refused a path. `not-found` covers a missing file and a path that is not a regular
  *  file; `not-image` an extension outside the list (of the path or of a symlink's target);
- *  `unreadable` a file that exists and could not be opened; `too-large` a file over the cap. */
-export type ImageRefusal = 'not-found' | 'not-image' | 'unreadable' | 'too-large'
+ *  `unreadable` a file that exists and could not be opened; `too-large` a file over its byte cap;
+ *  `too-many-pixels` an image over IMAGE_PREVIEW_MAX_PIXELS. */
+export type ImageRefusal = 'not-found' | 'not-image' | 'unreadable' | 'too-large' | 'too-many-pixels'
+
+/** What a refusal carries: the file's size when it was read, the byte cap that applied
+ *  (`too-large`), and the pixel size from the header (`too-many-pixels`). */
+export interface ImageRefused {
+  ok: false
+  reason: ImageRefusal
+  name: string
+  bytes?: number
+  limit?: number
+  width?: number
+  height?: number
+}
 
 /** A file's name and size, with no bytes. */
 export type ImageInfo =
   | { ok: true; name: string; bytes: number }
-  | { ok: false; reason: ImageRefusal; name: string; bytes?: number }
+  | ImageRefused
 
-/** The same, with the file as a data URL when it is under the cap. */
+/** The same, with the file as a data URL when it is under the caps. `width` and `height` are the
+ *  pixel size from the file's header; an SVG has none. */
 export type ImagePreview =
-  | { ok: true; name: string; bytes: number; dataUrl: string }
-  | { ok: false; reason: ImageRefusal; name: string; bytes?: number }
+  | { ok: true; name: string; bytes: number; dataUrl: string; width?: number; height?: number }
+  | ImageRefused
+
+/** Is this a refusal for size: too many bytes or too many pixels? The system viewer is still
+ *  offered for these. */
+export function isTooLarge(p: ImagePreview | ImageInfo | null): p is ImageRefused {
+  return !!p && !p.ok && (p.reason === 'too-large' || p.reason === 'too-many-pixels')
+}
+
+/** The one line a card or the panel shows for a refusal. */
+export function imageRefusalText(p: ImageRefused): string {
+  switch (p.reason) {
+    case 'too-large': return `Too large to preview (limit ${formatBytes(p.limit ?? IMAGE_PREVIEW_MAX_BYTES)})`
+    case 'too-many-pixels': return 'Too large to preview'
+    default: return 'File not found'
+  }
+}
+
+/** "1280 × 800 · 151.2 KB". The pixel size is the one main read from the header, else the one
+ *  the loaded <img> reports (`natural`: an SVG, or main gave none). */
+export function imageMetaText(p: ImagePreview | null, natural: { w: number; h: number } | null): string {
+  if (!p) return ''
+  const w = p.width ?? (p.ok ? natural?.w : undefined)
+  const h = p.height ?? (p.ok ? natural?.h : undefined)
+  const px = w && h && w > 0 && h > 0 ? `${w} × ${h}` : ''
+  const size = p.bytes != null ? formatBytes(p.bytes) : ''
+  return [px, size].filter(Boolean).join(' · ')
+}
 
 /** "151.2 KB", "3.4 MB", "812 B". Decimal steps of 1024, one decimal above bytes. */
 export function formatBytes(n: number): string {
