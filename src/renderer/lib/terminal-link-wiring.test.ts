@@ -64,20 +64,15 @@ describe('L3: a localhost link is a visit, not a new pin', () => {
   it('AppPreviewPanel shows the visit over the stored target and offers the way back', () => {
     const src = source('AppPreviewPanel.tsx')
     expect(src).toMatch(/const target = useMemo\(\(\) => shownTarget\(storedTarget, liveVisit\)/)
-    expect(src).toMatch(/data-preview-visit-back onClick=\{\(\) => onVisitEnd\?\.\(\)\}/)
+    expect(src).toMatch(/data-preview-visit-back onClick=\{leaveVisit\}/)
     // The path field is not the lane's during a visit, and nothing typed there is stored.
     expect(src).toMatch(/readOnly=\{!!liveVisit\}/)
     expect(src).toMatch(/if \(visitingRef\.current\) return/)
   })
 })
 
-describe('L2: a localhost link shows while the Preview source is the Electron app', () => {
-  it('each new visit switches the stage to the web source', () => {
-    const src = source('AppPreviewPanel.tsx')
-    expect(src).toMatch(/const visitSeq = visit\?\.seq/)
-    expect(src).toMatch(/useEffect\(\(\) => \{ if \(visitSeq != null\) setSource\('web'\) \}, \[visitSeq, storageKey\]\)/)
-  })
-})
+// The Electron source and a visit (Review #4814 L2, #4826 L2) are tested with the real panel in
+// components/session/preview-visit.test.ts.
 
 describe('L5: a file that exists is not "File not found", and a file that is no picture says so', () => {
   for (const name of ['TerminalLinkCard.tsx', 'ImagePanel.tsx']) {

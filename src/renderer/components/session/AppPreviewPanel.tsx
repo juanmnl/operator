@@ -201,10 +201,25 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const [source, setSource] = useState<'web' | 'electron'>('web')
   const electron = usePreviewElectron(terminalId ?? undefined, source === 'electron')
   // A localhost link clicked in the terminal is a web address. With the source on the Electron
-  // app the click changed the target and nothing on screen (Review #4814 L2), so each new visit
-  // switches the stage to the web source. The source control switches it back.
+  // app the click changed the target and nothing on screen (Review #4814 L2), so a new visit
+  // switches the stage to the web source.
+  //
+  // ONCE PER VISIT, AND UNDONE BY THE WAY BACK (Review #4826 L2). The switch is recorded by lane
+  // with the source it replaced. Coming back to a lane whose visit is still on is not a new
+  // visit: a user who chose the Electron app during it is left there. "Back to the lane's
+  // address" restores the Electron source when the visit is what replaced it (`leaveVisit`).
+  // The record goes when the lane has no visit: a later visit may carry the same `seq`.
   const visitSeq = visit?.seq
-  useEffect(() => { if (visitSeq != null) setSource('web') }, [visitSeq, storageKey])
+  const sourceRef = useRef(source)
+  sourceRef.current = source
+  const visitSwitched = useRef(new Map<string, { seq: number; from: 'web' | 'electron' }>())
+  useEffect(() => {
+    const lane = storageKey ?? ''
+    if (visitSeq == null) { visitSwitched.current.delete(lane); return }
+    if (visitSwitched.current.get(lane)?.seq === visitSeq) return
+    visitSwitched.current.set(lane, { seq: visitSeq, from: sourceRef.current })
+    setSource('web')
+  }, [visitSeq, storageKey])
   /** The component's own root, measured for the bar's layout (see lib/preview-toolbar). */
   const rootRef = useRef<HTMLDivElement>(null)
   const [tier, setTier] = useState<ToolbarTier>('one')
@@ -401,8 +416,13 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
 
 
   /** The way out of a visit that keeps nothing: the strip's "Back to the lane's address" and the
-   *  bar's Back arrow. The stored pin and path were never changed, so ending it is all there is. */
-  const leaveVisit = () => { onVisitEnd?.() }
+   *  bar's Back arrow. The stored pin and path were never changed, so ending it restores the
+   *  address. The source is put back too, when this visit is what took it off the Electron app. */
+  const leaveVisit = () => {
+    const switched = visitSwitched.current.get(storageKey ?? '')
+    if (visit && switched?.seq === visit.seq && switched.from === 'electron') setSource('electron')
+    onVisitEnd?.()
+  }
 
   /** The best server we CAN attribute, for the strip's "use this lane's" offer. */
   const ourBest = useMemo(() => pickPreviewPort(servers), [servers])

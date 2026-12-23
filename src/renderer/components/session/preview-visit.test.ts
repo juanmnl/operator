@@ -22,6 +22,7 @@ let portsDelayMs: number
 /** The harness's state, as DashboardView keeps it. */
 let ui: { lane: string; visits: Record<string, PreviewVisit>; setLane: (sid: string) => void; click: (url: string) => void }
 let ended: string[]
+let electronApp: boolean
 
 const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 const settle = () => wait(60)
@@ -58,11 +59,15 @@ beforeEach(() => {
   portsDelayMs = 15
   ended = []
   ;(window as { operator?: unknown }).operator = {
+    // A lane whose project is an Electron app has a debugging port, and then the bar offers the
+    // two sources. No window is attached in these tests: the Electron source shows its empty state.
+    previewCdpTargets: async () => (electronApp ? { port: 9333, targets: [] } : { port: null, targets: [] }),
     sessionPorts: (terminalId: string) => new Promise<SessionPort[]>((resolve) => {
       const lane = Object.values(lanes).find((l) => l.terminalId === terminalId)
       setTimeout(() => resolve(lane?.servers ?? []), portsDelayMs)
     }),
   }
+  electronApp = false
   localStorage.clear()
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -209,5 +214,90 @@ describe('L1: nothing from a visit is stored except through Keep', () => {
     expect(storedPath('a')).toBe('/visited')
     expect(strip()).toBeNull()
     expect(frameSrc()).toBe('http://localhost:4000/visited')
+  })
+})
+
+describe('L2: the Electron source and a visit', () => {
+  const sourceButton = (label: string) => [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!
+  /** The web source draws the frame; the Electron source, with no window attached, does not. */
+  const onWeb = () => host.querySelector('iframe') !== null
+  const twoLanes = () => {
+    electronApp = true
+    lanes = {
+      a: { sid: 'a', terminalId: 'ta', reserved: 1423, servers: [{ port: 1423, attributed: 'reserved' }] },
+      b: { sid: 'b', terminalId: 'tb', reserved: 1424, servers: [{ port: 1424, attributed: 'reserved' }] },
+    }
+  }
+  const startOnElectron = async () => {
+    twoLanes()
+    await mount('a')
+    await settle()
+    await act(async () => { sourceButton('Electron app').click() })
+    await settle()
+    expect(onWeb()).toBe(false)
+  }
+  const stripBack = () => act(async () => { host.querySelector<HTMLButtonElement>('[data-preview-visit-back]')!.click() })
+
+  it('a click switches to the web page, and "Back to the lane\'s address" restores the Electron source', async () => {
+    await startOnElectron()
+    await act(async () => { ui.click('http://localhost:4000/x') })
+    await settle()
+    expect(frameSrc()).toBe('http://localhost:4000/x')
+    await stripBack()
+    await settle()
+    expect(ended).toEqual(['a'])
+    expect(onWeb()).toBe(false)
+    expect(strip()).toBeNull()
+  })
+
+  it('the bar\'s Back arrow restores it too', async () => {
+    await startOnElectron()
+    await act(async () => { ui.click('http://localhost:4000/x') })
+    await settle()
+    await act(async () => { button('Back').click() })
+    await settle()
+    expect(onWeb()).toBe(false)
+  })
+
+  it('a visit that started on the web source leaves the source alone on the way back', async () => {
+    twoLanes()
+    await mount('a')
+    await settle()
+    await act(async () => { ui.click('http://localhost:4000/x') })
+    await settle()
+    await stripBack()
+    await settle()
+    expect(frameSrc()).toBe('http://localhost:1423')
+  })
+
+  it('choosing the Electron app during a visit holds after a switch to another lane and back', async () => {
+    twoLanes()
+    await mount('a')
+    await settle()
+    await act(async () => { ui.click('http://localhost:4000/x') })
+    await settle()
+    await act(async () => { sourceButton('Electron app').click() })
+    await settle()
+    expect(onWeb()).toBe(false)
+    await act(async () => { ui.setLane('b') })
+    await settle()
+    await act(async () => { ui.setLane('a') })
+    await settle()
+    expect(ui.visits.a).toBeDefined()
+    expect(onWeb()).toBe(false)
+  })
+
+  it('a second visit after the first was left switches to the web page again', async () => {
+    await startOnElectron()
+    await act(async () => { ui.click('http://localhost:4000/x') })
+    await settle()
+    await stripBack()
+    await settle()
+    expect(onWeb()).toBe(false)
+    await act(async () => { ui.click('http://localhost:4000/y') })
+    await settle()
+    // The harness, like DashboardView, numbers a lane's visits from 1 again once one has ended.
+    expect(ui.visits.a.seq).toBe(1)
+    expect(frameSrc()).toBe('http://localhost:4000/y')
   })
 })
