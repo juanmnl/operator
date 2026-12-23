@@ -99,6 +99,10 @@ function jpeg(b: Uint8Array): PixelSize | null {
       continue
     }
     fill = 0
+    // FF 00 IS NOT A MARKER (Review #4833 L1). A decoder skips it and looks for the next marker.
+    // Read here as a segment with a length, it let a file choose where this reader went next:
+    // past the real frame header and onto a false, smaller one. So it has no size.
+    if (marker === 0x00) return null
     // Markers with no length: restarts, start and end of image, TEM.
     if ((marker >= 0xd0 && marker <= 0xd9) || marker === 0x01) { i += 2; continue }
     const len = u16be(b, i + 2)

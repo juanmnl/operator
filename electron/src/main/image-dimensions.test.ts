@@ -72,6 +72,19 @@ describe('pixelSize: width and height from an image header', () => {
     expect(pixelSize(Uint8Array.from([0xff, 0xd8, ...app0, 0x00, ...sof0]))).toBeNull()
   })
 
+  // Review #4833 L1. A decoder skips FF 00 and the two bytes after it, and finds the real frame
+  // header (640 x 480). Read as a segment of length 15, FF 00 carried this reader over that
+  // header and onto a second one (10 x 10).
+  it('gives no size to a JPEG that uses FF 00 to step over its real frame header', () => {
+    const real = [0xff, 0xc0, ...be16(11), 8, ...be16(480), ...be16(640), 1, 1, 0x11, 0]
+    const fake = [0xff, 0xc0, ...be16(11), 8, ...be16(10), ...be16(10), 1, 1, 0x11, 0]
+    expect(real.length).toBe(13)
+    const crafted = Uint8Array.from([0xff, 0xd8, 0xff, 0x00, ...be16(2 + real.length), ...real, ...fake])
+    expect(pixelSize(crafted)).toBeNull()
+    // The same bytes without the FF 00 step: the first frame header is the one read.
+    expect(pixelSize(Uint8Array.from([0xff, 0xd8, ...real, ...fake]))).toEqual({ width: 640, height: 480 })
+  })
+
   it('gives no size to a format it does not read', () => {
     expect(pixelSize(bmpHeader(30000, 30000))).toBeNull()
   })
