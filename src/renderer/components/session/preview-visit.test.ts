@@ -322,3 +322,65 @@ describe('a visit to an address where nothing answers', () => {
     expect(host.textContent).toContain('Nothing is answering at 1422.')
   })
 })
+
+// Review #4833 M1. The lit row of the port menu means "unpin". During a visit the lit row is the
+// visit's port, and choosing it deleted the lane's own pin.
+describe('M1 (#4833): the port menu during a visit pins the port chosen', () => {
+  const serves = (...ports: number[]) => {
+    lanes = { a: { sid: 'a', terminalId: 'ta', reserved: 1423, servers: ports.map((port) => ({ port, attributed: 'sniffed' as const })) } }
+  }
+  const choose = async (port: number) => {
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[title="Choose which server to preview"]')!.click() })
+    const row = host.querySelector<HTMLButtonElement>(`[data-preview-port-row="${port}"]`)
+    expect(row, `the menu lists :${port}`).not.toBeNull()
+    await act(async () => { row!.click() })
+    await settle()
+  }
+  const visitAndChoose = async (pin: number, visited: number) => {
+    localStorage.setItem('operator.preview.port.main-a', String(pin))
+    await mount('a', { a: { url: `http://localhost:${visited}/v`, seq: 1 } })
+    await settle()
+    expect(frameSrc()).toBe(`http://localhost:${visited}/v`)
+    expect(strip()).not.toBeNull()
+    await choose(visited)
+    expect(frameSrc()).toBe(`http://localhost:${visited}`)
+    expect(storedPin('a')).toBe(String(visited))
+    expect(strip()).toBeNull()
+    expect(ended).toEqual(['a'])
+  }
+
+  it('pin 4000, visit 5173, choose 5173: shows 5173 and pins it', async () => {
+    serves(4000, 5173)
+    await visitAndChoose(4000, 5173)
+  })
+
+  it('pin 5173, visit 4000, choose 4000: shows 4000 and pins it', async () => {
+    serves(4000, 5173)
+    await visitAndChoose(5173, 4000)
+  })
+
+  it('pin 4000, visit 3000, choose 3000: shows 3000 and pins it', async () => {
+    serves(3000, 4000, 5173)
+    await visitAndChoose(4000, 3000)
+  })
+
+  it('with no visit, choosing another port pins it (control)', async () => {
+    serves(4000, 5173)
+    localStorage.setItem('operator.preview.port.main-a', '4000')
+    await mount('a')
+    await settle()
+    await choose(5173)
+    expect(frameSrc()).toBe('http://localhost:5173')
+    expect(storedPin('a')).toBe('5173')
+  })
+
+  it('with no visit, choosing the lit row still unpins', async () => {
+    serves(4000, 5173)
+    localStorage.setItem('operator.preview.port.main-a', '5173')
+    await mount('a')
+    await settle()
+    await choose(5173)
+    expect(storedPin('a')).toBeNull()
+    expect(frameSrc()).toBe('http://localhost:4000')
+  })
+})

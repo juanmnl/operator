@@ -1012,8 +1012,14 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                     // Picking PINS it, so an explicit choice survives the port set shifting.
                     // Picking the row that is already lit UNPINS — the same click-the-lit-option
                     // gesture `Segmented` uses everywhere else in the app.
+                    //
+                    // NOT DURING A VISIT (Review #4833 M1). The lit row is then the visit's port
+                    // and `override` is the lane's pin, which the user did not light: choosing
+                    // the visited server deleted that pin, and could load another server. During
+                    // a visit every row pins the port chosen, the lit one included.
+                    data-preview-port-row={sp.port}
                     onClick={() => {
-                      commitOverride(isCurrent && override ? '' : String(sp.port))
+                      commitOverride(isCurrent && override && !liveVisit ? '' : String(sp.port))
                       setPickerOpen(false)
                     }}
                     style={{
