@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { mkdtemp, writeFile, mkdir, symlink, rm } from 'node:fs/promises'
+import { mkdtemp, writeFile, mkdir, symlink, rm, open } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { imageInfo, imagePreview, imagePathForSystem } from './image-preview'
@@ -56,6 +58,31 @@ describe('imagePreview', () => {
 
   it('reports a directory with an image name as not found', async () => {
     expect(await imagePreview(p('folder.png'))).toEqual({ ok: false, reason: 'not-found', name: 'folder.png' })
+  })
+
+  // Review #4814 M2. Opening a pipe for reading waits for a writer; the read must not.
+  it('refuses a named pipe with an image name at once, without waiting for a writer', async () => {
+    execFileSync('mkfifo', [p('pipe.png')])
+    const late = Symbol('late')
+    try {
+      const r = await Promise.race([
+        imagePreview(p('pipe.png')),
+        new Promise<typeof late>((res) => setTimeout(() => res(late), 1500)),
+      ])
+      expect(r).not.toBe(late)
+      expect(r).toMatchObject({ ok: false, name: 'pipe.png' })
+      const info = await Promise.race([
+        imageInfo(p('pipe.png')),
+        new Promise<typeof late>((res) => setTimeout(() => res(late), 1500)),
+      ])
+      expect(info).toMatchObject({ ok: false })
+    } finally {
+      // Release a reader that is still waiting (the failing case), so no file thread stays held.
+      for (let i = 0; i < 4; i++) {
+        const w = await open(p('pipe.png'), constants.O_WRONLY | constants.O_NONBLOCK).catch(() => null)
+        await w?.close()
+      }
+    }
   })
 
   it('reports a missing file as not found', async () => {

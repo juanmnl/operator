@@ -11,6 +11,7 @@
 // The size and file type are read from the open handle the bytes then come from, so the file
 // cannot be swapped between the check and the read. Nothing here fetches from the network, and a
 // refusal is a value, never a throw: the card shows "File not found" from it.
+import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { basename, isAbsolute } from 'node:path'
 import {
@@ -43,7 +44,11 @@ async function read(path: unknown, withBytes: boolean, maxBytes: number): Promis
   if (!checked.ok) return checked
   const { real, name } = checked
   let fh
-  try { fh = await open(real, 'r') } catch (e) {
+  // O_NONBLOCK: opening a named pipe for reading waits for a writer, on one of libuv's four file
+  // threads. Four hovers over an image-named pipe stopped every other file operation in main
+  // until the app restarted (Review #4814 M2). With the flag the open returns at once, and the
+  // regular-file check below refuses the pipe. It has no effect on a regular file.
+  try { fh = await open(real, constants.O_RDONLY | constants.O_NONBLOCK) } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     return { ok: false, reason: code === 'ENOENT' || code === 'ENOTDIR' ? 'not-found' : 'unreadable', name }
   }
