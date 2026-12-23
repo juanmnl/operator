@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  classifyLink, linkAction, findLinksInText, findLinkAtIndex, findLinkInWrappedRows, findLinksInWrappedRows,
+  classifyLink, linkAction, findLinksInText, IMAGE_PATH_MAX, findLinkAtIndex, findLinkInWrappedRows, findLinksInWrappedRows,
   bufferRangeOf, linkRects, cellAtPoint, pointerKeepsCard, pointerOnLink, placeCard, CARD_MARGIN,
   type TerminalMetrics,
 } from './terminal-links'
@@ -143,6 +143,44 @@ describe('findLinksInText', () => {
     expect(uris('https://h.com/a"/b/c/x.png')).toEqual(['https://h.com/a'])
     // After a space it is a separate thing.
     expect(uris('https://h.com/a [/tmp/b/x.png]')).toEqual(['https://h.com/a', '/tmp/b/x.png'])
+  })
+
+  // Review #4814 L7: every `/` after an opening mark scanned to the end of the line. 24,000
+  // characters of `(/a` took 1.77 s; this line is four times that long, and unbounded it took
+  // far longer than the limit here.
+  it('is bounded on a long line of repeated path openings', () => {
+    // An extension at the end that is not one (`.pngx`), so there is a stretch to search.
+    const line = '(/a'.repeat(32_000) + '.pngx'
+    const t0 = performance.now()
+    expect(findLinksInText(line)).toEqual([])
+    // Only the stretch before the extension is searched. Unbounded, a line half this long took
+    // two minutes.
+    expect(performance.now() - t0).toBeLessThan(1500)
+  })
+
+  it('does not search a line that has no image extension on it', () => {
+    const line = '(/a'.repeat(64_000)
+    const t0 = performance.now()
+    expect(findLinksInText(line)).toEqual([])
+    expect(performance.now() - t0).toBeLessThan(250)
+  })
+
+  it('finds every path on a long line, wherever its stretch starts', () => {
+    const filler = 'word '.repeat(700)
+    const line = `${filler}/tmp/a/one.png ${filler}"/tmp/b/two.jpg" and /tmp/c/three.gif ${filler}(/tmp/d/four.webp)`
+    expect(uris(line)).toEqual(['/tmp/a/one.png', '/tmp/b/two.jpg', '/tmp/c/three.gif', '/tmp/d/four.webp'])
+    for (const l of findLinksInText(line)) expect(line.slice(l.start, l.end)).toBe(l.uri)
+    // The rules that read text before the path still apply at the start of a stretch.
+    expect(uris(`${'x'.repeat(3000)} <img src="/assets/logo.png">`)).toEqual([])
+    expect(uris(`${'x'.repeat(3000)} /tmp/notes.txt, then shot.png`)).toEqual([])
+  })
+
+  it('does not match a path longer than the cap, and matches one at it', () => {
+    const dir = '/tmp/'
+    const at = dir + 'a'.repeat(IMAGE_PATH_MAX) + '.png'
+    expect(uris(at)).toEqual([at])
+    expect(uris(dir + 'a'.repeat(IMAGE_PATH_MAX + 1) + '.png')).toEqual([])
+    expect(uris('/' + 'd'.repeat(256) + '/a.png')).toEqual([])
   })
 
   it('finds http(s) URLs by the terminal rule, and the path inside one is not a second link', () => {

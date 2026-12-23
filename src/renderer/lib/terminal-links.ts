@@ -107,16 +107,57 @@ const FILE_URL_RE = new RegExp(`file://${URL_BODY}`, 'gi')
 //
 // What this still gets wrong: a sentence with no punctuation and no extension before the image
 // name ("/tmp/output folder shot.png" when the file is "/tmp/output") reads as one path.
+//
+// THE LENGTHS ARE CAPPED (Review #4814 L7). Unbounded, every `/` after an opening mark scanned to
+// the end of the line for an extension: 24,000 characters of `(/a` took 1.77 s. A directory name
+// is at most 255 characters and the rest of the path at most IMAGE_PATH_MAX. And the rule is run
+// only where a path could end: on the stretch of text before each image extension on the line
+// (`imagePathMatches`). A line with no image extension is not searched at all, and a long line
+// with one costs what that one stretch costs.
 const PATH_CHAR = '[^\\s"\'`<>|*\\0]'
 const SEGMENT_CHAR = '[^\\s"\'`<>|*\\0/]'
+/** The most characters an image path may have after its first directory. macOS's PATH_MAX. */
+export const IMAGE_PATH_MAX = 1024
 const NOT_A_WEB_PATH = '(?<!=["\'`])(?<!\\]\\()(?<!url\\(["\']?)'
 const SPACE_IN_NAME = '(?<![,;:])(?<!\\.[A-Za-z][A-Za-z0-9]{0,5})[^\\S\\r\\n](?![/\\s])'
 const IMAGE_PATH_RE = new RegExp(
-  `(?<=^|[\\s"'\`(\\[<=])${NOT_A_WEB_PATH}/(?!/)${SEGMENT_CHAR}+/`
-  + `(?:${PATH_CHAR}|${SPACE_IN_NAME})*?`
+  `(?<=^|[\\s"'\`(\\[<=])${NOT_A_WEB_PATH}/(?!/)${SEGMENT_CHAR}{1,255}/`
+  + `(?:${PATH_CHAR}|${SPACE_IN_NAME}){0,${IMAGE_PATH_MAX}}?`
   + '\\.(?:png|jpe?g|gif|webp|svg)(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])',
   'gi',
 )
+
+/** The longest text an image path can cover: `/`, a directory name, `/`, the rest, the extension. */
+const IMAGE_PATH_SPAN = 1 + 255 + 1 + IMAGE_PATH_MAX + 5
+/** The most text any lookbehind of IMAGE_PATH_RE reads before the path. */
+const LOOKBEHIND = 8
+
+/** Every match of IMAGE_PATH_RE in `text`, found by searching only the stretch before each image
+ *  extension. Stretches that touch are searched as one, so no character is searched twice. */
+function imagePathMatches(text: string): { index: number; uri: string }[] {
+  const out: { index: number; uri: string }[] = []
+  // [from, to) ranges a path could lie in, merged where they overlap.
+  const ranges: [number, number][] = []
+  for (const m of text.matchAll(/\.(?:png|jpe?g|gif|webp|svg)/gi)) {
+    const from = Math.max(0, m.index + m[0].length - IMAGE_PATH_SPAN)
+    // Two characters past the extension, for the rule about what may follow it.
+    const to = Math.min(text.length, m.index + m[0].length + 2)
+    const last = ranges[ranges.length - 1]
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to)
+    else ranges.push([from, to])
+  }
+  for (const [from, to] of ranges) {
+    // With the few characters before the stretch that the lookbehinds read. A match that starts
+    // in them is not in this stretch: no path that long ends at this extension.
+    const lead = Math.min(from, LOOKBEHIND)
+    const piece = text.slice(from - lead, to)
+    for (const m of piece.matchAll(IMAGE_PATH_RE)) {
+      if (m.index < lead) continue
+      out.push({ index: from - lead + m.index, uri: m[0] })
+    }
+  }
+  return out
+}
 
 /** A link found in text: the string indices it covers (end exclusive) and what opens. */
 export interface TextLink {
@@ -132,14 +173,14 @@ export interface TextLink {
 export function findLinksInText(text: string): TextLink[] {
   const out: TextLink[] = []
   const free = (start: number, end: number) => out.every((l) => end <= l.start || start >= l.end)
-  const add = (re: RegExp, keep: (t: LinkTarget) => boolean, skip?: (start: number) => boolean) => {
-    for (const m of text.matchAll(re)) {
-      const start = m.index
-      const end = start + m[0].length
-      if (!free(start, end) || skip?.(start)) continue
-      const target = classifyLink(m[0])
-      if (keep(target)) out.push({ start, end, uri: m[0], target })
-    }
+  const take = (start: number, uri: string, keep: (t: LinkTarget) => boolean) => {
+    const end = start + uri.length
+    if (!free(start, end)) return
+    const target = classifyLink(uri)
+    if (keep(target)) out.push({ start, end, uri, target })
+  }
+  const add = (re: RegExp, keep: (t: LinkTarget) => boolean) => {
+    for (const m of text.matchAll(re)) take(m.index, m[0], keep)
   }
   add(new RegExp(LINK_RE.source, 'g'), () => true)
   add(FILE_URL_RE, (t) => t.kind === 'image')
@@ -148,7 +189,9 @@ export function findLinksInText(text: string): TextLink[] {
   // and `/b/x.png` was then offered as a file.
   const urls = [...out]
   const afterUrl = (start: number) => urls.some((l) => l.end <= start && !/\s/.test(text.slice(l.end, start)))
-  add(IMAGE_PATH_RE, (t) => t.kind === 'image', afterUrl)
+  for (const m of imagePathMatches(text)) {
+    if (!afterUrl(m.index)) take(m.index, m.uri, (t) => t.kind === 'image')
+  }
   return out.sort((a, b) => a.start - b.start)
 }
 
