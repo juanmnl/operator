@@ -118,7 +118,13 @@ async function read(path: unknown, withBytes: boolean, maxBytes: number, maxPixe
     if (buf.length > limit) return { ok: false, reason: 'too-large', name, bytes: buf.length, limit }
     // The pixel size, from the header. Above the limit no bytes go to the renderer: decoding is
     // what costs, and a hover is enough to start it.
-    const px = ext === 'svg' ? null : pixelSize(buf)
+    const px = pixelSize(buf)
+    // NO SIZE, NO BYTES, for anything but an SVG (Review #4826 M2). The renderer picks a decoder
+    // from the content, so a file whose size this cannot read may still decode, at a size nobody
+    // checked: a BMP or AVIF with an image name, or a JPEG laid out in a way the reader refuses.
+    // A file that is not an image at all gets the same answer, which is also true of it.
+    if (!px && ext !== 'svg') return { ok: false, reason: 'not-readable', name, bytes: buf.length }
+    // An `.svg` name on raster bytes is held to the same limit.
     if (px && px.width * px.height > maxPixels) {
       return { ok: false, reason: 'too-many-pixels', name, bytes: buf.length, width: px.width, height: px.height }
     }

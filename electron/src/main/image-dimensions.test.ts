@@ -7,6 +7,27 @@ const le16 = (n: number) => [n & 255, (n >> 8) & 255]
 const le24 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255]
 const str = (s: string) => [...s].map((c) => c.charCodeAt(0))
 
+/** A GIF up to and including its first image descriptor: `screen` is the logical screen size,
+ *  `frame` the first frame's left, top, width and height. Optionally a global colour table of
+ *  `colours` entries and some extension blocks before the frame. */
+export function gifFile({ version = 'GIF89a', screen, frame, colours = 0, extensions = 0 }: {
+  version?: 'GIF87a' | 'GIF89a'; screen: [number, number]; frame: [number, number, number, number]; colours?: number; extensions?: number
+}): Uint8Array {
+  const bits = colours ? Math.log2(colours) - 1 : 0
+  const out = [...str(version), ...le16(screen[0]), ...le16(screen[1]), colours ? 0x80 | bits : 0, 0, 0]
+  for (let i = 0; i < colours * 3; i++) out.push(i & 255)
+  // A comment extension: two data sub-blocks, then the zero length that ends it.
+  for (let i = 0; i < extensions; i++) out.push(0x21, 0xfe, 3, 0x2c, 0x2c, 0x2c, 2, 0x21, 0x2c, 0)
+  out.push(0x2c, ...le16(frame[0]), ...le16(frame[1]), ...le16(frame[2]), ...le16(frame[3]), 0)
+  return Uint8Array.from(out)
+}
+
+/** A BMP file header and BITMAPINFOHEADER claiming this size. */
+export function bmpHeader(w: number, h: number): Uint8Array {
+  const le32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255]
+  return Uint8Array.from([...str('BM'), ...le32(54), 0, 0, 0, 0, ...le32(54), ...le32(40), ...le32(w), ...le32(h), 1, 0, 24, 0, ...new Array(24).fill(0)])
+}
+
 /** A PNG signature and IHDR chunk claiming this size. Enough for the header reader. */
 export const pngHeader = (w: number, h: number) =>
   Uint8Array.from([0x89, ...str('PNG\r\n\x1a\n'), ...be32(13), ...str('IHDR'), ...be32(w), ...be32(h), 8, 6, 0, 0, 0, 0, 0, 0, 0])
@@ -18,8 +39,41 @@ describe('pixelSize: width and height from an image header', () => {
   })
 
   it('reads a GIF, both versions', () => {
-    expect(pixelSize(Uint8Array.from([...str('GIF89a'), ...le16(640), ...le16(400), 0, 0, 0]))).toEqual({ width: 640, height: 400 })
-    expect(pixelSize(Uint8Array.from([...str('GIF87a'), ...le16(2), ...le16(3), 0, 0, 0]))).toEqual({ width: 2, height: 3 })
+    expect(pixelSize(gifFile({ screen: [640, 400], frame: [0, 0, 640, 400] }))).toEqual({ width: 640, height: 400 })
+    expect(pixelSize(gifFile({ version: 'GIF87a', screen: [2, 3], frame: [0, 0, 2, 3] }))).toEqual({ width: 2, height: 3 })
+  })
+
+  // Review #4826 M2: a decoder enlarges the image to hold the first frame.
+  it('gives a GIF the larger of its screen and its first frame\'s right and bottom edges', () => {
+    expect(pixelSize(gifFile({ screen: [1, 1], frame: [0, 0, 60000, 60000] }))).toEqual({ width: 60000, height: 60000 })
+    expect(pixelSize(gifFile({ screen: [100, 100], frame: [90, 40, 30, 20] }))).toEqual({ width: 120, height: 100 })
+    expect(pixelSize(gifFile({ screen: [100, 100], frame: [10, 95, 20, 30] }))).toEqual({ width: 100, height: 125 })
+    expect(pixelSize(gifFile({ screen: [0, 0], frame: [0, 0, 8, 9] }))).toEqual({ width: 8, height: 9 })
+  })
+
+  it('finds a GIF\'s first frame after a colour table and extension blocks', () => {
+    const file = gifFile({ screen: [1, 1], frame: [5, 6, 30000, 20000], colours: 256, extensions: 3 })
+    expect(pixelSize(file)).toEqual({ width: 30005, height: 20006 })
+  })
+
+  it('gives no size to a GIF with no first frame to read', () => {
+    // The header alone, a trailer where the frame would be, a cut descriptor, a block that is
+    // neither an extension nor a frame.
+    expect(pixelSize(Uint8Array.from([...str('GIF89a'), ...le16(640), ...le16(400), 0, 0, 0]))).toBeNull()
+    expect(pixelSize(Uint8Array.from([...str('GIF89a'), ...le16(640), ...le16(400), 0, 0, 0, 0x3b]))).toBeNull()
+    expect(pixelSize(gifFile({ screen: [4, 4], frame: [0, 0, 4, 4] }).slice(0, 13 + 6))).toBeNull()
+    expect(pixelSize(Uint8Array.from([...str('GIF89a'), ...le16(640), ...le16(400), 0, 0, 0, 0x99, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0]))).toBeNull()
+  })
+
+  it('gives no size to a JPEG with a stray byte between segments, which a decoder skips', () => {
+    const app0 = [0xff, 0xe0, ...be16(16), ...str('JFIF\0'), 1, 1, 0, 0, 1, 0, 1, 0, 0]
+    const sof0 = [0xff, 0xc0, ...be16(11), 8, ...be16(65500), ...be16(65500), 1, 1, 0x11, 0]
+    expect(pixelSize(Uint8Array.from([0xff, 0xd8, ...app0, ...sof0]))).toEqual({ width: 65500, height: 65500 })
+    expect(pixelSize(Uint8Array.from([0xff, 0xd8, ...app0, 0x00, ...sof0]))).toBeNull()
+  })
+
+  it('gives no size to a format it does not read', () => {
+    expect(pixelSize(bmpHeader(30000, 30000))).toBeNull()
   })
 
   it('reads a JPEG whose frame header comes after other segments and fill bytes', () => {

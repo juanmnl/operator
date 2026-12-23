@@ -3,8 +3,16 @@
 // renderer is handed its bytes: a 30000 x 30000 PNG is about 100 KB on disk and about 3.6 GB once
 // decoded (Review #4814 M5).
 //
-// Pure, over bytes. `null` means the bytes are not a header this file knows: not a PNG, GIF, JPEG
-// or WebP, or cut short. SVG has no pixel size and is not handled here.
+// Pure, over bytes. `null` means the size could not be read: the bytes are not a PNG, GIF, JPEG
+// or WebP, or the header is cut short or not laid out the way this file expects. SVG has no pixel
+// size and is not handled here.
+//
+// THE SIZE READ HERE MUST NOT BE SMALLER THAN THE SIZE A DECODER ALLOCATES (Review #4826 M2). The
+// caller refuses a raster file with no size, because the renderer picks its decoder from the
+// content, whatever the file is called: a BMP or AVIF named `.png` is decoded, and so is a JPEG
+// this reader gave up on. So this reader is strict where a decoder is lenient (a stray byte
+// between JPEG segments is skipped by libjpeg and is `null` here), and for GIF it reads what the
+// decoder uses, which is not only the header (see `gif`).
 
 export interface PixelSize { width: number; height: number }
 
@@ -23,9 +31,38 @@ function png(b: Uint8Array): PixelSize | null {
   return { width: u32be(b, 16), height: u32be(b, 20) }
 }
 
+// A GIF states a "logical screen" size in its header, and each frame states its own position and
+// size. A decoder makes the image large enough to hold the first frame: a file with a 1 x 1
+// screen and a 60000 x 60000 first frame decodes at 60000 x 60000. So the size is the larger of
+// the screen and the first frame's right and bottom edges, and a file with no first frame to
+// read has no size.
 function gif(b: Uint8Array): PixelSize | null {
-  if (b.length < 10 || !(ascii(b, 0, 'GIF87a') || ascii(b, 0, 'GIF89a'))) return null
-  return { width: u16le(b, 6), height: u16le(b, 8) }
+  if (b.length < 13 || !(ascii(b, 0, 'GIF87a') || ascii(b, 0, 'GIF89a'))) return null
+  const screenW = u16le(b, 6)
+  const screenH = u16le(b, 8)
+  // Header (6), logical screen descriptor (7), then the global colour table when its flag is set:
+  // 3 bytes for each of 2^(n+1) colours.
+  let i = 13
+  if (b[10] & 0x80) i += 3 << ((b[10] & 7) + 1)
+  // Blocks, up to the first image descriptor. Every step moves forward.
+  while (i < b.length) {
+    if (b[i] === 0x2c) {
+      // Image descriptor: left (2), top (2), width (2), height (2).
+      if (i + 9 > b.length) return null
+      return {
+        width: Math.max(screenW, u16le(b, i + 1) + u16le(b, i + 5)),
+        height: Math.max(screenH, u16le(b, i + 3) + u16le(b, i + 7)),
+      }
+    }
+    // Anything else before the first frame must be an extension: 0x21, a label, then data
+    // sub-blocks (a length byte and that many bytes) ending with a zero length. The trailer
+    // (0x3b) here means the file has no frame.
+    if (b[i] !== 0x21) return null
+    i += 2
+    while (i < b.length && b[i] !== 0) i += 1 + b[i]
+    i += 1
+  }
+  return null
 }
 
 function jpeg(b: Uint8Array): PixelSize | null {
@@ -69,7 +106,7 @@ function webp(b: Uint8Array): PixelSize | null {
   return null
 }
 
-/** The pixel size in a PNG, GIF, JPEG or WebP header, or null when the bytes are none of those. */
+/** The pixel size a decoder would give a PNG, GIF, JPEG or WebP, or null when it cannot be read. */
 export function pixelSize(bytes: Uint8Array): PixelSize | null {
   const size = png(bytes) ?? gif(bytes) ?? jpeg(bytes) ?? webp(bytes)
   return size && size.width > 0 && size.height > 0 ? size : null

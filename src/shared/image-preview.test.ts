@@ -54,4 +54,9 @@ describe('what the card and the panel say about an image', () => {
     expect(imageMetaText(svg, { w: 480, h: 240 })).toBe('480 × 240 · 259 B')
     expect(imageMetaText(null, null)).toBe('')
   })
+
+  it('a file whose pixel size could not be read is "Not a readable image"', () => {
+    expect(imageRefusalText({ ok: false, reason: 'not-readable', name: 'a.png', bytes: 23 })).toBe('Not a readable image')
+    expect(isTooLarge({ ok: false, reason: 'not-readable', name: 'a.png' })).toBe(false)
+  })
 })

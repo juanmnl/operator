@@ -4,8 +4,9 @@
 //
 // The renderer never reads a file. It sends a path; main answers only for a regular file whose
 // name (and, for a symlink, whose target's name) ends in one of these extensions, and returns the
-// bytes only when the file is within its byte cap (`imageByteCap`) and, for a raster image, within
-// IMAGE_PREVIEW_MAX_PIXELS (electron/src/main/image-preview.ts).
+// bytes only when the file is within its byte cap (`imageByteCap`) and, for a raster image, has a
+// pixel size main can read that is within IMAGE_PREVIEW_MAX_PIXELS
+// (electron/src/main/image-preview.ts).
 
 /** The extensions a terminal link to a local file must end in to get a preview. Lower case. */
 export const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] as const
@@ -56,8 +57,11 @@ export function imageExtensionOf(path: string): ImageExtension | null {
  *  - `no-permission`: the file exists and this user may not read it;
  *  - `unreadable`: the file exists and could not be read for another reason;
  *  - `too-large`: over its byte cap;
- *  - `too-many-pixels`: over IMAGE_PREVIEW_MAX_PIXELS. */
-export type ImageRefusal = 'not-found' | 'not-image' | 'no-permission' | 'unreadable' | 'too-large' | 'too-many-pixels'
+ *  - `too-many-pixels`: over IMAGE_PREVIEW_MAX_PIXELS;
+ *  - `not-readable`: a raster image whose pixel size main could not read from its bytes, so the
+ *    pixel limit cannot be applied: text or another format under an image name, a cut file, or
+ *    a header main does not follow (Review #4826 M2). */
+export type ImageRefusal = 'not-found' | 'not-image' | 'no-permission' | 'unreadable' | 'too-large' | 'too-many-pixels' | 'not-readable'
 
 /** What a refusal carries: the file's size when it was read, the byte cap that applied
  *  (`too-large`), and the pixel size from the header (`too-many-pixels`). */
@@ -97,11 +101,13 @@ export function imageRefusalText(p: ImageRefused): string {
     case 'no-permission': return 'No permission to read this file'
     case 'unreadable': return 'This file could not be read'
     case 'not-found': return 'File not found'
+    case 'not-readable': return IMAGE_UNDECODABLE_TEXT
   }
 }
 
-/** For a file main accepted and the <img> could not decode: a text file named `.png`, a cut
- *  download. Main does not inspect content, so this is found only when the picture fails to load. */
+/** For a file that cannot be drawn. Main says so itself when it cannot read the pixel size
+ *  (`not-readable`); the card and the panel say so when main accepted the file and the <img>
+ *  still failed to load it: a sound header on a damaged body, or an SVG that does not parse. */
 export const IMAGE_UNDECODABLE_TEXT = 'Not a readable image'
 
 /** "1280 × 800 · 151.2 KB". The pixel size is the one main read from the header, else the one

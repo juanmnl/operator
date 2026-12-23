@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { imageInfo, imagePreview, imagePathForSystem, imagePreviewTestHooks } from './image-preview'
 import { IMAGE_PREVIEW_MAX_BYTES, IMAGE_PREVIEW_MAX_PIXELS, SVG_PREVIEW_MAX_BYTES } from '../../../src/shared/image-preview'
-import { pngHeader } from './image-dimensions.test'
+import { pngHeader, gifFile, bmpHeader } from './image-dimensions.test'
 
 // What main will and will not read when the renderer sends it a path from a terminal link.
 
@@ -84,11 +84,47 @@ describe('imagePreview', () => {
     }
   })
 
-  it('returns a file with an image name and other content: the renderer finds it cannot be drawn', async () => {
+  // Review #4826 M2. With no size read, the pixel limit was skipped and the bytes were returned.
+  it('refuses a raster file whose pixel size it cannot read, and returns none of it', async () => {
     await writeFile(p('text.png'), 'this is text, not a PNG')
-    const r = await imagePreview(p('text.png'))
-    expect(r).toMatchObject({ ok: true, name: 'text.png' })
-    expect(r).not.toHaveProperty('width')
+    expect(await imagePreview(p('text.png'))).toEqual({ ok: false, reason: 'not-readable', name: 'text.png', bytes: 23 })
+    await writeFile(p('cut.png'), PNG.subarray(0, 20))
+    expect(await imagePreview(p('cut.png'))).toMatchObject({ ok: false, reason: 'not-readable' })
+    await writeFile(p('empty.jpg'), '')
+    expect(await imagePreview(p('empty.jpg'))).toMatchObject({ ok: false, reason: 'not-readable' })
+  })
+
+  // The three files measured in the review. Each was returned `ok`.
+  it('refuses a GIF with a 1 x 1 screen and a 60000 x 60000 first frame as too many pixels', async () => {
+    await writeFile(p('frame.gif'), gifFile({ screen: [1, 1], frame: [0, 0, 60000, 60000] }))
+    const r = await imagePreview(p('frame.gif'))
+    expect(r).toMatchObject({ ok: false, reason: 'too-many-pixels', width: 60000, height: 60000 })
+    expect(r).not.toHaveProperty('dataUrl')
+  })
+
+  it('refuses a 65500 x 65500 JPEG with a stray byte between segments', async () => {
+    const be16 = (n: number) => [(n >> 8) & 255, n & 255]
+    const app0 = [0xff, 0xe0, ...be16(16), 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]
+    const sof0 = [0xff, 0xc0, ...be16(11), 8, ...be16(65500), ...be16(65500), 1, 1, 0x11, 0]
+    await writeFile(p('stray.jpg'), Uint8Array.from([0xff, 0xd8, ...app0, 0x00, ...sof0]))
+    const r = await imagePreview(p('stray.jpg'))
+    expect(r).toMatchObject({ ok: false, reason: 'not-readable', name: 'stray.jpg' })
+    expect(r).not.toHaveProperty('dataUrl')
+    // Without the stray byte the size is read, and it is over the limit.
+    await writeFile(p('huge.jpg'), Uint8Array.from([0xff, 0xd8, ...app0, ...sof0]))
+    expect(await imagePreview(p('huge.jpg'))).toMatchObject({ ok: false, reason: 'too-many-pixels', width: 65500, height: 65500 })
+  })
+
+  it('refuses a 30000 x 30000 BMP named .png', async () => {
+    await writeFile(p('bitmap.png'), bmpHeader(30000, 30000))
+    const r = await imagePreview(p('bitmap.png'))
+    expect(r).toMatchObject({ ok: false, reason: 'not-readable', name: 'bitmap.png' })
+    expect(r).not.toHaveProperty('dataUrl')
+  })
+
+  it('holds raster bytes under an .svg name to the pixel limit', async () => {
+    await writeFile(p('raster.svg'), pngHeader(30000, 30000))
+    expect(await imagePreview(p('raster.svg'))).toMatchObject({ ok: false, reason: 'too-many-pixels' })
   })
 
   // Review #4814 M2. Opening a pipe for reading waits for a writer; the read must not.
