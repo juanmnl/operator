@@ -179,6 +179,11 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // ELECTRON APP SOURCE (PreviewElectron.tsx): which source the stage shows, and the attach state.
   const [source, setSource] = useState<'web' | 'electron'>('web')
   const electron = usePreviewElectron(terminalId ?? undefined, source === 'electron')
+  // A localhost link clicked in the terminal is a web address. With the source on the Electron
+  // app the click changed the target and nothing on screen (Review #4814 L2), so each new visit
+  // switches the stage to the web source. The source control switches it back.
+  const visitSeq = visit?.seq
+  useEffect(() => { if (visitSeq != null) setSource('web') }, [visitSeq, storageKey])
   /** The component's own root, measured for the bar's layout (see lib/preview-toolbar). */
   const rootRef = useRef<HTMLDivElement>(null)
   const [tier, setTier] = useState<ToolbarTier>('one')
@@ -1112,7 +1117,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           port, so it does not re-nag; pinning a different foreign port raises it again. */}
       {/* A VISIT: the address came from a link in the terminal and is not the lane's pin. The
           strip stays for as long as the visit does, and holds the two ways out of it. */}
-      {liveVisit && (
+      {liveVisit && source === 'web' && (
         <div data-no-drag data-preview-visit style={{
           flexShrink: 0, display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap',
           padding: '6px 12px', borderBottom: '1px solid var(--border)', background: 'transparent',

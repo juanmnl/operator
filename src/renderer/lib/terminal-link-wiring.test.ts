@@ -70,3 +70,11 @@ describe('L3: a localhost link is a visit, not a new pin', () => {
     expect(src).toMatch(/if \(visitingRef\.current\) return/)
   })
 })
+
+describe('L2: a localhost link shows while the Preview source is the Electron app', () => {
+  it('each new visit switches the stage to the web source', () => {
+    const src = source('AppPreviewPanel.tsx')
+    expect(src).toMatch(/const visitSeq = visit\?\.seq/)
+    expect(src).toMatch(/useEffect\(\(\) => \{ if \(visitSeq != null\) setSource\('web'\) \}, \[visitSeq, storageKey\]\)/)
+  })
+})
