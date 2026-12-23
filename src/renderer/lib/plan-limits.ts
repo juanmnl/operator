@@ -15,7 +15,10 @@ export interface PlanLimits {
   modelPct?: number | null
   modelResets?: string | null
   plan?: string | null
+  /** When the figures were read. A failed refresh does not move it. */
   fetchedAt: string
+  /** Set when the latest refresh failed: the figures, if any, are from an earlier fetch. */
+  refreshFailedAt?: string | null
   note?: string | null
 }
 
@@ -81,6 +84,10 @@ export function hasData(l: PlanLimits | null | undefined): boolean {
  *  slower leaves the meter behind the data it already has. */
 export const FRESH_MS = 5 * 60_000
 
+/** How long to wait after a FAILED refresh before asking again. Equal to the backend's own
+ *  `RETRY_MS` (electron/src/main/plan-limits.ts), for the same reason as above. */
+export const RETRY_MS = 2 * 60_000
+
 /** …and how long before the meter stops ASSERTING a percentage. Much longer than FRESH_MS,
  *  because these are different failures: a six-minute-old reading is worth re-checking and still
  *  worth showing, while an hour with no successful read means we genuinely do not know — the app
@@ -106,10 +113,13 @@ export function isStale(l: PlanLimits | null | undefined, now: number): boolean 
 }
 
 /** Should we go and ask again? True when there is no reading yet, when its timestamp is
- *  unusable, or when it has aged out of FRESH_MS. Callers gate this on the window being VISIBLE:
- *  a meter nobody can see must not spawn a subprocess, which is why this is a predicate rather
- *  than a timer of its own. */
+ *  unusable, or when it has aged out of FRESH_MS. After a failed refresh the age that counts is
+ *  the failure's, against RETRY_MS: `fetchedAt` still names the earlier fetch. Callers gate this on
+ *  the window being VISIBLE: a meter nobody can see must not spawn a subprocess, which is why this
+ *  is a predicate rather than a timer of its own. */
 export function needsRevalidate(l: PlanLimits | null | undefined, now: number): boolean {
+  const failedAge = ageOf(l?.refreshFailedAt ?? undefined, now)
+  if (failedAge !== null) return failedAge >= RETRY_MS
   const age = ageOf(l?.fetchedAt, now)
   return age === null || age >= FRESH_MS
 }
@@ -221,6 +231,19 @@ export function windowEnded(l: PlanLimits | null | undefined, now: number): bool
   return at !== null && now >= at
 }
 
+/** What a focus, a panel opening or a tick should do about this reading: nothing, an ordinary read,
+ *  or a forced one that skips the backend's TTL.
+ *
+ *  A window whose own reset time has passed is not merely due a re-check: the cached value is
+ *  provably describing a window that no longer exists, and the backend would happily serve it
+ *  again for the rest of its 5-minute TTL. That is the one case worth forcing. After a failed
+ *  refresh it is not forced: the kept figures would still name the ended window, so every 30-second
+ *  tick would start another `claude`. The ordinary read then waits RETRY_MS. */
+export function nextRead(l: PlanLimits | null | undefined, now: number): 'none' | 'read' | 'force' {
+  if (windowEnded(l, now) && !l?.refreshFailedAt) return 'force'
+  return needsRevalidate(l, now) ? 'read' : 'none'
+}
+
 /** How much the meter can stand behind, in one word. The three states are genuinely different
  *  decisions, and collapsing them is what let a known-false number look authoritative:
  *
@@ -304,6 +327,13 @@ export function updatedAgo(fetchedAt: string | undefined, now: number): string |
   return hours === 1 ? '1h ago' : `${hours}h ago`
 }
 
+/** "refresh failed Dec 23, 1:00 PM", or `null` when the latest refresh did not fail. */
+export function refreshFailedText(l: PlanLimits | null | undefined): string | null {
+  const t = l?.refreshFailedAt ? Date.parse(l.refreshFailedAt) : NaN
+  if (Number.isNaN(t)) return null
+  return `refresh failed ${new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+}
+
 /** SVG arc geometry for the ring: the dash pair for a circle of radius `r` swept to `pct`.
  *  Returned rather than drawn so the sweep can be asserted numerically. */
 export function ringDash(pct: number | null, r: number): { dash: number; gap: number; circumference: number } {
@@ -376,11 +406,8 @@ export function usePlanLimits(): {
   const revalidate = useCallback(() => {
     const at = Date.now()
     setNow(at)
-    // A window whose own reset time has passed is not merely due a re-check: the cached value is
-    // provably describing a window that no longer exists, and the backend would happily serve it
-    // again for the rest of its 5-minute TTL. That is the one case worth forcing.
-    if (windowEnded(limitsRef.current, at)) read(true)
-    else if (needsRevalidate(limitsRef.current, at)) read(false)
+    const next = nextRead(limitsRef.current, at)
+    if (next !== 'none') read(next === 'force')
   }, [read])
 
   // Deferred past first paint: app start must never wait on a subprocess. The meter renders
@@ -401,8 +428,8 @@ export function usePlanLimits(): {
       timer = setInterval(() => {
         const at = Date.now()
         setNow(at)
-        if (windowEnded(limitsRef.current, at)) read(true)
-        else if (needsRevalidate(limitsRef.current, at)) read(false)
+        const next = nextRead(limitsRef.current, at)
+        if (next !== 'none') read(next === 'force')
       }, TICK_MS)
     }
     const onVisible = () => {

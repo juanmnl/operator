@@ -41,6 +41,29 @@ describe('parseUsage', () => {
     expect(r.note).toBeUndefined()
   })
 
+  // The lines Claude Code 2.1.357 printed on 2026-12-23, with the percentages changed. There was no
+  // "Current session" line; why is not known.
+  it('reads an answer with no session line, and leaves the session absent', () => {
+    const r = parseUsage([
+      'You are currently using your subscription to power your Claude Code usage',
+      '',
+      'Current week (all models): 31% used · day 2 of 7 · resets Dec 29 at 1am (America/Guayaquil)',
+      'Current week (Fable): 12% used · resets Dec 29 at 1am (America/Guayaquil)',
+      '',
+      "What's contributing to your usage?",
+      '  90% of your usage came from the current session',
+    ].join('\n'))
+    expect(r.plan).toBe('You are currently using your subscription to power your Claude Code usage')
+    expect(r.weekPct).toBe(31)
+    expect(r.weekResets).toBe('Dec 29 at 1am (America/Guayaquil)')
+    expect(r.modelLabel).toBe('Fable')
+    expect(r.modelPct).toBe(12)
+    expect(r.modelResets).toBe('Dec 29 at 1am (America/Guayaquil)')
+    expect(r.sessionPct).toBeUndefined()
+    expect(r.sessionResets).toBeUndefined()
+    expect(r.note).toBeUndefined()
+  })
+
   it('treats an UNLABELLED weekly line as the overall one', () => {
     const r = parseUsage('Current week: 12% · resets Thursday')
     expect(r.weekPct).toBe(12)
@@ -101,8 +124,9 @@ describe('fetchPlanLimits runs through the USER\'S login shell', () => {
 
   it('is invoked as an INTERACTIVE login shell — `-ilc`, as planlimits.rs does', async () => {
     // The shell echoes its own argv back, dressed as the plan line so the parser carries it out
-    // (`plan` is the line mentioning a subscription without a percentage).
-    process.env.SHELL = fakeShell('echo "subscription invoked as: $1 :: $2"')
+    // (`plan` is the line mentioning a subscription without a percentage). The session line makes
+    // it an answer with figures: without any, the previous test's answer would be returned.
+    process.env.SHELL = fakeShell('echo "subscription invoked as: $1 :: $2"; echo "Current session: 1%"')
     const r = await fetchPlanLimits(true)
     expect(r.plan).toBe("subscription invoked as: -ilc :: claude -p '/usage'")
   })

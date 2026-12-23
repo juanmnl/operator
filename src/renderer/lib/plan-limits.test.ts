@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   readable, hasData, toneFor, TONE_FILL, limitRows, glanceLine, updatedAgo, ringDash,
   resetAtOf, windowEnded, freshnessOf, hasCurrentData, FRESH_MS, STALE_MS,
-  bindingLimit, WARN_AT, DANGER_AT, type PlanLimits,
+  bindingLimit, needsRevalidate, nextRead, RETRY_MS, WARN_AT, DANGER_AT, type PlanLimits,
 } from './plan-limits'
 
 const full: PlanLimits = {
@@ -266,5 +266,40 @@ describe('windowEnded / freshnessOf', () => {
   it('treats a reading with no reset clause the same way', () => {
     const l = reading({ sessionResets: undefined })
     expect(windowEnded(l, at('2026-07-31T18:00:00.000Z'))).toBe(false)
+  })
+})
+
+describe('nextRead — when to ask again, and when to skip the backend’s TTL', () => {
+  const t = Date.parse('2026-12-23T18:00:00.000Z')
+  const iso = (ms: number) => new Date(ms).toISOString()
+
+  it('waits out FRESH_MS on a good reading', () => {
+    const l: PlanLimits = { fetchedAt: iso(t), weekPct: 31 }
+    expect(nextRead(l, t + FRESH_MS - 1)).toBe('none')
+    expect(nextRead(l, t + FRESH_MS)).toBe('read')
+    expect(nextRead(null, t)).toBe('read')
+  })
+
+  it('forces a read once the session window of a good reading has ended', () => {
+    expect(nextRead({ fetchedAt: iso(t), sessionPct: 12, sessionResets: 'in 1 min' }, t + 60_000)).toBe('force')
+  })
+
+  it('retries a failed refresh after RETRY_MS, sooner than FRESH_MS, with or without kept figures', () => {
+    expect(RETRY_MS).toBeLessThan(FRESH_MS)
+    const empty: PlanLimits = { fetchedAt: iso(t), refreshFailedAt: iso(t), note: 'x' }
+    const kept: PlanLimits = { fetchedAt: iso(t - 20 * 60_000), refreshFailedAt: iso(t), weekPct: 31, note: 'x' }
+    for (const l of [empty, kept]) {
+      expect(needsRevalidate(l, t + RETRY_MS - 1)).toBe(false)
+      expect(nextRead(l, t + RETRY_MS)).toBe('read')
+    }
+  })
+
+  it('does not force while the kept figures of a failed refresh name an ended window', () => {
+    const kept: PlanLimits = {
+      fetchedAt: iso(t - 10 * 60_000), sessionPct: 12, sessionResets: 'in 5 min', refreshFailedAt: iso(t),
+    }
+    expect(windowEnded(kept, t)).toBe(true)
+    expect(nextRead(kept, t + 30_000)).toBe('none')
+    expect(nextRead(kept, t + RETRY_MS)).toBe('read')
   })
 })

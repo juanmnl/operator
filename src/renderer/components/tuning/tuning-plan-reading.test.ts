@@ -1,0 +1,81 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { act, createElement as h } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { TuningView } from './TuningView'
+import type { PlanLimits } from '../../lib/plan-limits'
+import type { TuningData } from '../../../shared/types'
+
+// The Tuning page printed the figures kept after a failed refresh as the present reading, with no
+// age and no failure (Review #4934 M1). The real page is rendered here.
+
+let host: HTMLDivElement
+let root: Root
+const saved: Record<string, unknown> = {}
+const g = globalThis as Record<string, unknown>
+const w = window as unknown as Record<string, unknown>
+const NOW = Date.parse('2026-12-23T18:00:00.000Z')
+const iso = (ms: number) => new Date(ms).toISOString()
+const NOTE = 'Refresh failed Dec 23, 1:00 PM: no answer'
+
+const kept = (minutes: number, over: Partial<PlanLimits> = {}): PlanLimits => ({
+  fetchedAt: iso(NOW - minutes * 60_000), refreshFailedAt: iso(NOW), note: NOTE,
+  weekPct: 31, weekResets: 'Dec 29 at 1am (America/Guayaquil)', ...over,
+})
+const data = {
+  days: 7, totalTokens: 1000, totalCost: 1, byEffort: [], byModel: [], toolOutput: [], generatedAt: iso(NOW),
+  bySession: [{ sessionId: 's1', slug: 'a', name: 'a', tokens: 1000, cost: 1, turns: 3 }],
+  byProject: [{ slug: 'a', name: 'a', tokens: 1000, cost: 1 }],
+} as unknown as TuningData
+
+beforeEach(() => {
+  saved.act = g.IS_REACT_ACT_ENVIRONMENT
+  saved.operator = w.operator
+  g.IS_REACT_ACT_ENVIRONMENT = true
+  vi.useFakeTimers({ now: NOW })
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => { root.unmount() })
+  host.remove()
+  vi.useRealTimers()
+  g.IS_REACT_ACT_ENVIRONMENT = saved.act
+  w.operator = saved.operator
+})
+
+/** The text of the page's "Project share" section once the plan reading has arrived. */
+async function share(limits: PlanLimits): Promise<string> {
+  w.operator = { planLimits: async () => limits, getTuning: async () => data }
+  await act(async () => { root.render(h(TuningView, { projects: [], saved: [] })) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500) }) // the hook reads after 1.2 s
+  const section = [...host.querySelectorAll('section')].find((s) => s.textContent?.includes('Project share of the window'))
+  return section?.textContent ?? ''
+}
+
+describe('the plan reading on the Tuning page', () => {
+  it('shows 12-minute-old kept figures with their age and the failure', async () => {
+    const text = await share(kept(12))
+    expect(text).toContain('31% used')
+    expect(text).toContain(`Last read 12m ago · ${NOTE}`)
+  })
+
+  it('shows no percentage from 9-hour-old kept figures, and still their age and the failure', async () => {
+    const text = await share(kept(9 * 60))
+    expect(text).not.toContain('31%')
+    expect(text).toContain('no reading')
+    expect(text).toContain(`Last read 9h ago · ${NOTE}`)
+  })
+
+  it('gives no age when the failed refresh has no figures behind it', async () => {
+    const text = await share(kept(0, { weekPct: null, weekResets: null }))
+    expect(text).toContain(NOTE)
+    expect(text).not.toContain('Last read')
+  })
+
+  it('adds nothing after a refresh that worked', async () => {
+    const text = await share(kept(1, { refreshFailedAt: undefined, note: undefined }))
+    expect(text).toContain('31% used')
+    expect(text).not.toContain('Last read')
+  })
+})

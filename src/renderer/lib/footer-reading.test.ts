@@ -413,3 +413,42 @@ describe('planBasis — the plan line never gets clipped', () => {
     expect(planBasis('   ')).toEqual({ short: null, full: null })
   })
 })
+
+describe('planCellTitle after a failed refresh', () => {
+  const failedAt = at(1000)
+  const when = new Date(failedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+
+  it('says the refresh failed and when, beside figures under 5 minutes old', () => {
+    const s = planSummary(limits({ refreshFailedAt: failedAt }), NOW)
+    expect(s.state).toBe('current')
+    expect(planCellTitle(s, '1m ago')).toContain(`66% · refresh failed ${when}`)
+  })
+
+  it('says it when there is no percentage either', () => {
+    const none = planSummary({ fetchedAt: failedAt, refreshFailedAt: failedAt }, NOW)
+    expect(planCellTitle(none, null)).toBe(`No plan reading right now · refresh failed ${when} — click for details`)
+  })
+
+  it('says nothing of the kind after a refresh that worked', () => {
+    expect(planCellTitle(planSummary(limits(), NOW), null)).not.toContain('refresh failed')
+  })
+})
+
+describe('an answer with no session figure', () => {
+  // Claude Code 2.1.357 answered with the two weekly lines only on 2026-12-23.
+  const noSession = () => limits({ sessionPct: undefined, sessionResets: undefined })
+
+  it('says the session is missing, and adds no row and no 0% for it', () => {
+    const r = planReading(noSession(), NOW)
+    expect(r.sessionMissing).toBe(true)
+    expect(r.rows.map((x) => x.key)).toEqual(['week', 'model'])
+    expect(planCellTitle(planSummary(noSession(), NOW), null)).toContain('Claude Code did not report a session figure')
+  })
+
+  it('does not say it when the session was reported, 0% included, or when nothing is known', () => {
+    expect(planReading(limits({ sessionPct: 0 }), NOW).sessionMissing).toBe(false)
+    expect(planCellTitle(planSummary(limits(), NOW), null)).not.toContain('did not report')
+    expect(planReading(null, NOW).sessionMissing).toBe(false)
+    expect(planReading(null, NOW, true).sessionMissing).toBe(false)
+  })
+})

@@ -7,7 +7,7 @@
 import type { AgentSession } from '../../shared/types'
 import { inferContextWindow } from './model-config'
 import {
-  bindingLimit, limitRows, freshnessOf, hasCurrentData, windowEnded, toneFor, type LimitTone, type PlanLimits,
+  bindingLimit, limitRows, freshnessOf, hasCurrentData, readable, refreshFailedText, windowEnded, toneFor, type LimitTone, type PlanLimits,
 } from './plan-limits'
 
 /** What the context cell shows. */
@@ -66,7 +66,13 @@ export type PlanCellState = 'loading' | 'no-reading' | 'window-closed' | 'aging'
 export interface PlanReading {
   state: PlanCellState
   rows: PlanRowReading[]
+  /** There are rows, but none for the session: Claude Code's answer had no session figure. Never
+   *  set without rows, where nothing at all is known and `state` says so. */
+  sessionMissing: boolean
 }
+
+/** What stands in for the session's figure when `sessionMissing`. */
+export const SESSION_MISSING = 'Claude Code did not report a session figure'
 
 /** The plan cell's state and its rows.
  *
@@ -82,13 +88,14 @@ export function planReading(limits: PlanLimits | null | undefined, now: number, 
     // `windowEnded` is checked ahead of `loading` deliberately: a reading whose own reset time has
     // passed is provably describing a window that no longer exists, and saying so outranks saying
     // we are busy re-reading it.
-    if (windowEnded(limits, now)) return { state: 'window-closed', rows: [] }
-    return { state: loading ? 'loading' : 'no-reading', rows: [] }
+    if (windowEnded(limits, now)) return { state: 'window-closed', rows: [], sessionMissing: false }
+    return { state: loading ? 'loading' : 'no-reading', rows: [], sessionMissing: false }
   }
   const binding = bindingLimit(limits)
   return {
     state: freshnessOf(limits, now) === 'aging' ? 'aging' : 'current',
     rows: limitRows(limits).map((r) => ({ ...r, binding: binding?.key === r.key })),
+    sessionMissing: readable(limits?.sessionPct) === null,
   }
 }
 
@@ -153,6 +160,10 @@ export interface PlanSummary {
   alsoHigh: PlanRowReading[]
   /** The worst tone among `alsoHigh`, for the ink of the `+N` marker. */
   alsoHighTone: LimitTone
+  /** See `PlanReading.sessionMissing`. */
+  sessionMissing: boolean
+  /** The latest refresh failed, and when. Null when it did not. */
+  refreshFailed: string | null
 }
 
 /** The collapsed cell's reading.
@@ -170,9 +181,10 @@ export interface PlanSummary {
  *
  *  No rows, no label: the "absent is not zero" rule `planReading` already keeps. */
 export function planSummary(limits: PlanLimits | null | undefined, now: number, loading = false): PlanSummary {
-  const { state, rows } = planReading(limits, now, loading)
+  const { state, rows, sessionMissing } = planReading(limits, now, loading)
+  const refreshFailed = refreshFailedText(limits)
   const binding = rows.find((r) => r.binding)
-  if (!binding) return { state, tone: 'normal', alsoHigh: [], alsoHighTone: 'normal' }
+  if (!binding) return { state, tone: 'normal', alsoHigh: [], alsoHighTone: 'normal', sessionMissing, refreshFailed }
   const pct = Math.round(binding.pct)
   const alsoHigh = rows.filter((r) => !r.binding && toneFor(Math.round(r.pct)) !== 'normal')
   return {
@@ -182,6 +194,8 @@ export function planSummary(limits: PlanLimits | null | undefined, now: number, 
     tone: toneFor(pct),
     alsoHigh,
     alsoHighTone: toneFor(Math.max(0, ...alsoHigh.map((r) => Math.round(r.pct)))),
+    sessionMissing,
+    refreshFailed,
   }
 }
 
@@ -189,13 +203,15 @@ export function planSummary(limits: PlanLimits | null | undefined, now: number, 
  *  after a full stop. */
 export function planCellTitle(s: PlanSummary, age: string | null): string {
   if (s.label == null) {
-    if (s.state === 'window-closed') return 'The plan window this reading described has closed — click for details'
     if (s.state === 'loading') return 'Reading plan limits…'
-    return 'No plan reading right now — click for details'
+    const why = s.state === 'window-closed' ? 'The plan window this reading described has closed' : 'No plan reading right now'
+    return `${[why, ...(s.refreshFailed ? [s.refreshFailed] : [])].join(' · ')} — click for details`
   }
   const parts = [`Highest limit: ${s.label} ${s.pct}%`]
   for (const r of s.alsoHigh) parts.push(`${shortLimitLabel(r.label)} ${Math.round(r.pct)}% is also high`)
+  if (s.sessionMissing) parts.push(SESSION_MISSING)
   if (s.state === 'aging' && age) parts.push(`updated ${age}`)
+  if (s.refreshFailed) parts.push(s.refreshFailed)
   return `${parts.join(' · ')} — click for every limit`
 }
 

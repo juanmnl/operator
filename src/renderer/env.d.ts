@@ -16,6 +16,8 @@ interface PlanLimits {
   modelResets?: string | null
   plan?: string | null
   fetchedAt: string
+  /** The latest refresh failed: the figures, if any, are from an earlier fetch. */
+  refreshFailedAt?: string | null
   /** The CLI ran but said something unexpected. Shown, never swallowed. */
   note?: string | null
 }
