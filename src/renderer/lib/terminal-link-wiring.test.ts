@@ -51,3 +51,22 @@ describe('M5: the card and the panel show main\'s refusal for size, and draw not
     })
   }
 })
+
+describe('L3: a localhost link is a visit, not a new pin', () => {
+  it('DashboardView starts a visit and writes nothing to the stored pin or path', () => {
+    const src = source('DashboardView.tsx')
+    expect(src).toMatch(/setPreviewVisits\(\(prev\) => startedVisit\(prev, sid, r\.url\)\)/)
+    expect(src).not.toMatch(/localStorage\.setItem\(`operator\.preview\.(port|path)\./)
+    expect(src).toMatch(/visit=\{previewVisits\[session\.id\] \?\? null\}/)
+    expect(src).toMatch(/onVisitEnd=\{endPreviewVisit\}/)
+  })
+
+  it('AppPreviewPanel shows the visit over the stored target and offers the way back', () => {
+    const src = source('AppPreviewPanel.tsx')
+    expect(src).toMatch(/const target = useMemo\(\(\) => shownTarget\(storedTarget, liveVisit\)/)
+    expect(src).toMatch(/data-preview-visit-back onClick=\{\(\) => onVisitEnd\?\.\(\)\}/)
+    // The path field is not the lane's during a visit, and nothing typed there is stored.
+    expect(src).toMatch(/readOnly=\{!!liveVisit\}/)
+    expect(src).toMatch(/if \(visitingRef\.current\) return/)
+  })
+})

@@ -65,7 +65,7 @@ import { CanvasPanel } from '../components/session/CanvasPanel'
 import { ImagePanel } from '../components/session/ImagePanel'
 import { TerminalLinkCard } from '../components/terminal/TerminalLinkCard'
 import { onPanelRequest } from '../lib/terminal-link-card'
-import { pinForUrl } from '../lib/preview-port'
+import { startedVisit, endedVisit, type PreviewVisit } from '../lib/preview-port'
 import { openPanelImage, closedPanelImage, type PanelImage } from '../lib/panel-image'
 import { SidePanelSlot } from '../components/session/SidePanelSlot'
 import { terminalCellWidth } from '../lib/terminal-options'
@@ -400,8 +400,13 @@ export function DashboardView() {
   // read again (lib/panel-image). In memory only; main reads the file when the tab shows it.
   const [panelImages, setPanelImages] = useState<Record<string, PanelImage>>({})
   const panelImage = activeSessionId ? panelImages[activeSessionId] : undefined
-  // Bumped when a terminal link rewrote a session's Preview pin, so the Preview reads it again.
-  const [previewPinSeq, setPreviewPinSeq] = useState(0)
+  // A localhost URL clicked in a session's terminal, by session id: the Preview shows it without
+  // changing the session's stored pin (lib/preview-port, "A VISIT"). In memory only.
+  const [previewVisits, setPreviewVisits] = useState<Record<string, PreviewVisit>>({})
+  const endPreviewVisit = useCallback(() => {
+    const sid = activeSessionIdRef.current
+    if (sid) setPreviewVisits((prev) => endedVisit(prev, sid))
+  }, [])
   const panelTabs = panelTabsFor(designView, !!panelImage)
   const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'preview'
   const previewInPanel = panelOpen && effPanelTab === 'preview'
@@ -549,8 +554,8 @@ export function DashboardView() {
   }, [setPanelOpen])
   // TERMINAL LINKS THAT OPEN IN THE SIDE PANEL (lib/terminal-links): a local image goes to the
   // Image tab, a localhost URL to the Preview tab. The click came from the Console, so the main
-  // view is the Console and opening the panel moves no surface out of it. The Preview is driven
-  // through its own stored pin (origin and path, per session) and told to read it again.
+  // view is the Console and opening the panel moves no surface out of it. The Preview gets the
+  // URL as a visit: it shows it and leaves the session's stored pin and path alone.
   useEffect(() => onPanelRequest((r) => {
     const sid = activeSessionIdRef.current
     if (!sid) return
@@ -559,13 +564,7 @@ export function DashboardView() {
       setPanelOpen(true, { panelTab: 'image' })
       return
     }
-    const pin = pinForUrl(r.url)
-    try {
-      localStorage.setItem(`operator.preview.port.main-${sid}`, pin.origin)
-      if (pin.path) localStorage.setItem(`operator.preview.path.main-${sid}`, pin.path)
-      else localStorage.removeItem(`operator.preview.path.main-${sid}`)
-    } catch { /* quota: the Preview opens on what it had */ }
-    setPreviewPinSeq((n) => n + 1)
+    setPreviewVisits((prev) => startedVisit(prev, sid, r.url))
     setPanelOpen(true, { panelTab: 'preview' })
   }), [setPanelOpen])
   const closePanelImage = useCallback(() => {
@@ -7408,7 +7407,8 @@ export function DashboardView() {
         // `main-` in BOTH slots. A `panel-` key would reset the pin, the path and the
         // annotations on every move.
         storageKey={`main-${session.id}`}
-        pinSeq={previewPinSeq}
+        visit={previewVisits[session.id] ?? null}
+        onVisitEnd={endPreviewVisit}
         projectId={projId}
         projectName={projects.find((p) => p.id === projId)?.name ?? session.projectName}
         onToast={pushToast}

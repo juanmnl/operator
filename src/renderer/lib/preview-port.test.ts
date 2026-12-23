@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { SessionPort } from '../../shared/types'
 import {
-  portOf, parseTarget, formatTarget, pinForUrl, pickPreviewPort, pickPreviewUrl, EMPTY_TARGET,
+  portOf, parseTarget, formatTarget, visitTarget, shownTarget, visitIsRedundant, startedVisit, endedVisit, pickPreviewPort, pickPreviewUrl, EMPTY_TARGET,
   isAutoSelectable, evidenceLabel,
 } from './preview-port'
 
@@ -245,27 +245,56 @@ describe('evidenceLabel — words, not jargon', () => {
   })
 })
 
-describe('pinForUrl: a URL clicked in the terminal, as the Preview stores it', () => {
-  it('a localhost URL with a port pins the port and carries its path', () => {
-    expect(pinForUrl('http://localhost:5173/admin?tab=2#top')).toEqual({ origin: '5173', path: '/admin?tab=2#top' })
-    expect(pinForUrl('http://127.0.0.1:8080/')).toEqual({ origin: '8080', path: '' })
+describe('a visit: a URL clicked in the terminal, shown without becoming the pin', () => {
+  it('an http localhost URL with a port is a port and a path', () => {
+    expect(visitTarget('http://localhost:5173/admin?tab=2#top')).toEqual({ port: 5173, path: '/admin?tab=2#top' })
+    expect(visitTarget('http://127.0.0.1:8080/')).toEqual({ port: 8080, path: '' })
   })
 
-  it('a localhost URL without a port is pinned whole', () => {
-    expect(pinForUrl('http://localhost/status')).toEqual({ origin: 'http://localhost/status', path: '' })
+  it('a localhost URL without a port is taken whole', () => {
+    expect(visitTarget('http://localhost/status')).toEqual({ path: '', url: 'http://localhost/status' })
   })
 
   // Review #4814 M1: the scheme was dropped and the Preview asked a TLS port for plain HTTP.
-  it('an https localhost URL keeps its scheme, as a pin and when the Preview loads it', () => {
+  it('an https localhost URL keeps its scheme when the Preview loads it', () => {
     const url = 'https://localhost:8443/x?y=1'
-    expect(pinForUrl(url)).toEqual({ origin: url, path: '' })
-    const pin = pinForUrl(url)
-    expect(pickPreviewUrl([], null, parseTarget(pin.origin)).url).toBe(url)
+    expect(visitTarget(url)).toEqual({ path: '', url })
+    expect(pickPreviewUrl([], null, visitTarget(url)).url).toBe(url)
     expect(pickPreviewUrl([], null, parseTarget('https://127.0.0.1:8443/')).url).toBe('https://127.0.0.1:8443/')
   })
 
-  it('what it returns reads back as the same target', () => {
-    const pin = pinForUrl('http://localhost:3000/a/b')
-    expect(parseTarget(pin.origin + pin.path)).toEqual(parseTarget('http://localhost:3000/a/b'))
+  // Review #4814 L3: the click used to overwrite the stored pin and path.
+  it('the visit is what shows, and the stored target comes back unchanged when it ends', () => {
+    const stored = parseTarget('5173')
+    const visits = startedVisit({}, 's1', 'http://localhost:3000/docs')
+    expect(shownTarget(stored, visits.s1)).toEqual({ port: 3000, path: '/docs' })
+    expect(shownTarget(stored, endedVisit(visits, 's1').s1)).toBe(stored)
+    expect(stored).toEqual({ port: 5173, path: '' })
+  })
+
+  it('an unpinned Preview goes back to following the lane\'s server', () => {
+    const visit = { url: 'http://localhost:3000/', seq: 1 }
+    expect(pickPreviewUrl([sniffed(5173)], null, shownTarget(EMPTY_TARGET, visit)).url).toBe('http://localhost:3000')
+    // The server moved while the visit was on; with the visit over the Preview follows it.
+    expect(pickPreviewUrl([sniffed(5174)], null, shownTarget(EMPTY_TARGET, null))).toMatchObject({ url: 'http://localhost:5174', source: 'sniffed' })
+  })
+
+  it('each click is a new visit with a higher sequence, per session', () => {
+    const a = startedVisit({}, 's1', 'http://localhost:3000/')
+    const b = startedVisit(a, 's1', 'http://localhost:3000/')
+    expect(b.s1).toEqual({ url: 'http://localhost:3000/', seq: 2 })
+    expect(startedVisit(b, 's2', 'http://localhost:1/').s2.seq).toBe(1)
+    expect(endedVisit(b, 's9')).toBe(b)
+  })
+
+  it('a visit to the address the Preview already shows is redundant', () => {
+    const visit = (url: string) => ({ url, seq: 1 })
+    expect(visitIsRedundant([sniffed(5173)], null, EMPTY_TARGET, visit('http://localhost:5173/'))).toBe(true)
+    expect(visitIsRedundant([sniffed(5173)], null, EMPTY_TARGET, visit('http://127.0.0.1:5173'))).toBe(true)
+    expect(visitIsRedundant([sniffed(5173)], null, EMPTY_TARGET, visit('http://localhost:5173/admin'))).toBe(false)
+    expect(visitIsRedundant([sniffed(5173)], null, EMPTY_TARGET, visit('http://localhost:3000/'))).toBe(false)
+    expect(visitIsRedundant([sniffed(5173)], null, parseTarget('3000'), visit('http://localhost:3000/'))).toBe(true)
+    // Nothing would show by itself: the visit is the only thing on screen.
+    expect(visitIsRedundant([], null, EMPTY_TARGET, visit('http://localhost:3000/'))).toBe(false)
   })
 })

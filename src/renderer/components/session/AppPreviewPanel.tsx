@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type Annotation, loadAnnotations, saveAnnotations, composeMessage, shotPaths, ANNOTATION_GEOM_VERSION } from '../../lib/annotations'
 import { annotationTargets, pickShotRequest, pickTargets, withScreenshot, shotProject, parseRgb, pageToStage } from '../../lib/preview-shot'
-import { pickPreviewUrl, pickPreviewPort, portOf, parseTarget, formatTarget, evidenceLabel, isWarnEvidence, EMPTY_TARGET } from '../../lib/preview-port'
+import { pickPreviewUrl, pickPreviewPort, portOf, parseTarget, formatTarget, evidenceLabel, isWarnEvidence, EMPTY_TARGET, shownTarget, visitIsRedundant, type PreviewVisit } from '../../lib/preview-port'
 import {
   emptyHistory, pushEntry, goBack, goForward, canGoBack, canGoForward, currentEntry,
   type PreviewHistory,
@@ -65,14 +65,16 @@ async function ping(url: string, signal: AbortSignal): Promise<boolean> {
   }
 }
 
-export function AppPreviewPanel({ url, terminalId, storageKey, pinSeq = 0, projectId, projectName, onToast, onDispatch, annotate = false, onAnnotateChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
+export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onVisitEnd, projectId, projectName, onToast, onDispatch, annotate = false, onAnnotateChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
   url: string | null
   /** The session's terminal, so we can ask the backend which ports IT is serving on. */
   terminalId?: string | null
   storageKey?: string
-  /** Bumped when something outside this panel rewrote the stored pin and path for `storageKey`
-   *  (a localhost link clicked in the terminal): both are read again. */
-  pinSeq?: number
+  /** A localhost URL clicked in this session's terminal (lib/preview-port, "A VISIT"). It is shown
+   *  in place of the stored pin and path, which are left as they are. */
+  visit?: PreviewVisit | null
+  /** The visit is over: the user went back, kept the address, or chose another one here. */
+  onVisitEnd?: () => void
   /** The lane's project, for where note screenshots are stored (`~/.operator/preview-shots/<project>`). */
   projectId?: string | null
   /** The lane's project name, for the screenshot's file name (`<project>-<W>x<H>-<time>.png`). */
@@ -121,7 +123,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, pinSeq = 0, proje
   // isn't clobbered.
   useEffect(() => {
     try { setOverride(overrideKey ? localStorage.getItem(overrideKey) || null : null) } catch { setOverride(null) }
-  }, [overrideKey, pinSeq])
+  }, [overrideKey])
   /** THE PATH, stored apart from the port — which is what makes "preserved across a server
    *  change" structural rather than a promise. The target URL is composed as origin + path at
    *  render time from two independently-persisted pieces, so switching :5173 → :1423 recomposes
@@ -133,8 +135,12 @@ export function AppPreviewPanel({ url, terminalId, storageKey, pinSeq = 0, proje
     // Re-read on session switch. The panel is NOT remounted per session — the same trap
     // `overrideKey` already documents above.
     try { setPathInput(pathKey ? localStorage.getItem(pathKey) || '' : '') } catch { setPathInput('') }
-  }, [pathKey, pinSeq])
+  }, [pathKey])
+  /** A visit is on screen (set below, where the target is worked out). */
+  const visitingRef = useRef(false)
   const commitPath = useCallback((raw: string) => {
+    // During a visit the field shows the visit's path and is read-only: it is not the lane's.
+    if (visitingRef.current) return
     const next = raw.trim() && !raw.trim().startsWith('/') ? `/${raw.trim()}` : raw.trim()
     setPathInput(next)
     try { if (pathKey) { if (next) localStorage.setItem(pathKey, next); else localStorage.removeItem(pathKey) } } catch { /* quota */ }
@@ -257,10 +263,17 @@ export function AppPreviewPanel({ url, terminalId, storageKey, pinSeq = 0, proje
    *  `/admin` with no port follows whichever server the lane is actually on. */
   // The pin supplies the ORIGIN (and an external URL); the path field supplies the path. A pin
   // that carried its own path still wins for the origin, but the field is what the user edits.
-  const target = useMemo(() => {
+  const storedTarget = useMemo(() => {
     const pinned = override ? parseTarget(override) : EMPTY_TARGET
     return { ...pinned, path: pinned.url ? pinned.path : pathInput }
   }, [override, pathInput])
+  // A VISIT (a localhost link clicked in the terminal) is shown in place of the stored target and
+  // changes nothing stored. One that points at what the Preview shows anyway is ended at once.
+  const visitRedundant = !!visit && visitIsRedundant(servers, url, storedTarget, visit)
+  const liveVisit = visit && !visitRedundant ? visit : null
+  visitingRef.current = !!liveVisit
+  useEffect(() => { if (visitRedundant) onVisitEnd?.() }, [visitRedundant, onVisitEnd])
+  const target = useMemo(() => shownTarget(storedTarget, liveVisit), [storedTarget, liveVisit])
 
   // Which server to show, and whether something unattributable is answering. `pick.url` is null
   // when the only thing listening is FOREIGN — a stale orphan or a sibling lane on our reserved
@@ -334,6 +347,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, pinSeq = 0, proje
 
   const commitOverride = (raw: string) => {
     setEditing(false)
+    // The user chose an address here: that ends a visit.
+    onVisitEnd?.()
     // Normalised through the parser so what gets stored is what the box will show back, and so
     // `5173/admin`, `/admin` and `localhost:5173` all land in the same shape.
     const parsed = parseTarget(raw)
@@ -358,11 +373,12 @@ export function AppPreviewPanel({ url, terminalId, storageKey, pinSeq = 0, proje
   const applyEntry = useCallback((h: PreviewHistory) => {
     const e = currentEntry(h)
     if (!e) return
+    onVisitEnd?.()
     setPathInput(e.path)
     try { if (pathKey) { if (e.path) localStorage.setItem(pathKey, e.path); else localStorage.removeItem(pathKey) } } catch { /* quota */ }
     if (e.url) setOverride(e.url)
     else if (e.port != null) setOverride(String(e.port))
-  }, [pathKey])
+  }, [pathKey, onVisitEnd])
 
   // RECORD WHAT WAS ACTUALLY LOADED, not what was asked for — a pick that resolved to nothing is
   // not an address anyone can go back to. `pushEntry` drops a repeat of the current entry, so the
@@ -854,8 +870,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, pinSeq = 0, proje
         {/* THE PATH — the editable half. A plain field, no focus ring (house rule); focus is an
             edge change on a 4px radius, the one place this repo already accepts it. */}
         <input
-          value={pathInput}
-          onChange={(e) => setPathInput(e.target.value)}
+          value={liveVisit ? target.path : pathInput}
+          readOnly={!!liveVisit}
+          title={liveVisit ? 'The path of the link opened from the terminal' : undefined}
+          onChange={(e) => { if (!liveVisit) setPathInput(e.target.value) }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') { commitPath(e.currentTarget.value); setNonce((n) => n + 1) }
             // Esc reverts to the loaded path rather than clearing — a field that empties on Esc
@@ -875,7 +893,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, pinSeq = 0, proje
         />
         {/* Back to the site root, without clearing the field by hand. Only when there is
             somewhere to go back to. */}
-        {pathInput && (
+        {pathInput && !liveVisit && (
           <button onClick={() => { commitPath(''); setNonce((n) => n + 1) }} title="Back to /" aria-label="Back to /" style={navBtn}><ToolbarIcon name="root" /></button>
         )}
         {/* THE SCREENSHOT. Disabled by ink, like back and forward, while there is no page. */}
@@ -1092,6 +1110,39 @@ export function AppPreviewPanel({ url, terminalId, storageKey, pinSeq = 0, proje
           the condition PERSISTS — a toast is gone by the time you wonder why the app looks
           wrong. Hairline warn border, transparent ground, no fill. `Dismiss` is per session +
           port, so it does not re-nag; pinning a different foreign port raises it again. */}
+      {/* A VISIT: the address came from a link in the terminal and is not the lane's pin. The
+          strip stays for as long as the visit does, and holds the two ways out of it. */}
+      {liveVisit && (
+        <div data-no-drag data-preview-visit style={{
+          flexShrink: 0, display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap',
+          padding: '6px 12px', borderBottom: '1px solid var(--border)', background: 'transparent',
+          fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5,
+        }}>
+          <span style={{ flex: 1, minWidth: 220 }}>
+            Showing a link opened from the terminal. The{'\u00a0'}lane’s own address is{'\u00a0'}kept.
+          </span>
+          <button data-preview-visit-back onClick={() => onVisitEnd?.()} style={{ ...linkBtn, color: 'var(--accent)' }}>
+            Back to the lane’s address
+          </button>
+          <button
+            data-preview-visit-keep
+            title="Make this the address the Preview stays on"
+            onClick={() => {
+              // An explicit choice, so it is stored like any other pin. `commitOverride` ends the visit.
+              const t = target
+              commitOverride(t.url ?? (t.port != null ? String(t.port) : ''))
+              if (!t.url) {
+                setPathInput(t.path)
+                try { if (pathKey) { if (t.path) localStorage.setItem(pathKey, t.path); else localStorage.removeItem(pathKey) } } catch { /* quota */ }
+              }
+            }}
+            style={{ ...linkBtn, color: 'color-mix(in srgb, var(--fg) 72%, transparent)' }}
+          >
+            Keep this address
+          </button>
+        </div>
+      )}
+
       {pick.foreign && pick.url && pick.foreignServer && dismissedWarn !== pick.foreignServer.port && (
         <div data-no-drag style={{
           flexShrink: 0, display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap',
