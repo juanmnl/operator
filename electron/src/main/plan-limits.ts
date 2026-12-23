@@ -139,7 +139,10 @@ function askClaude(limitMs: number): Promise<{ value: PlanLimits; error?: string
     //
     // No stdin, as `planlimits.rs:281` does with `Stdio::null()`. An interactive shell holding
     // an open pipe it can read from is a shell that can sit there until the timeout.
-    const child = spawn(loginShell(), ['-ilc', "claude -p '/usage'"], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    //
+    // Typed as `ChildProcess`, whose streams may be absent: when the process has no file descriptors
+    // left (EMFILE), `spawn` returns a child without them and emits `error` afterwards.
+    const child: ChildProcess = spawn(loginShell(), ['-ilc', "claude -p '/usage'"], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     const finish = (error?: string) => {
@@ -149,8 +152,8 @@ function askClaude(limitMs: number): Promise<{ value: PlanLimits; error?: string
     }
     const stop = () => {
       killGroup(child)
-      child.stdout.destroy()
-      child.stderr.destroy()
+      child.stdout?.destroy()
+      child.stderr?.destroy()
     }
     // On a timeout, stdout can hold text the shell's startup files printed. That text is not the
     // CLI's answer, so the timeout is what gets reported.
@@ -158,14 +161,14 @@ function askClaude(limitMs: number): Promise<{ value: PlanLimits; error?: string
       stop()
       finish(`\`claude -p "/usage"\` didn't answer within ${limitMs / 1000}s.`)
     }, limitMs)
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    child.on('error', (err) => finish(`\`claude -p "/usage"\` failed: ${err.message}`))
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
       stdout += chunk
       if (stdout.length > MAX_OUTPUT) { stop(); finish('`claude -p "/usage"` printed too much to read.') }
     })
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
       if (stderr.length < 4000) stderr += chunk
     })
-    child.on('error', (err) => finish(`\`claude -p "/usage"\` failed: ${err.message}`))
     child.on('close', (code, signal) => {
       // With output, what it printed says more than the exit code does (`parseUsage` quotes it).
       if ((code === 0 && !signal) || stdout) finish()
