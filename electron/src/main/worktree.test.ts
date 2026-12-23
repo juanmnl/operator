@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, renameSync, realpathSync, symlinkSync, lstatSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
@@ -899,15 +899,29 @@ describe('node_modules cloned into a new worktree', () => {
     const repo = depsRepo()
     const dest = mkdtempSync(join(SANDBOX, 'wt-'))
     mkdirSync(join(dest, 'electron'))
-    const r = await wt.cloneDependencies(repo, dest, {
-      capMs: 50,
-      blockedReason: async () => null,
-      cloner: async () => {
-        await new Promise((res) => setTimeout(res, 80))
-        throw Object.assign(new Error('killed'), { killed: true })
-      },
-    })
+    // The clock is the test's own: only the clone takes time. The cap also covers the `git` call that
+    // lists the directories, and under memory pressure that call alone took more than 50 ms, so the
+    // first directory was skipped by the cap instead of timing out.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const given: number[] = []
+    let r: Awaited<ReturnType<typeof wt.cloneDependencies>>
+    try {
+      r = await wt.cloneDependencies(repo, dest, {
+        capMs: 50,
+        blockedReason: async () => null,
+        cloner: async (_src, _dst, timeoutMs) => {
+          given.push(timeoutMs)
+          vi.setSystemTime(Date.now() + 80)
+          throw Object.assign(new Error('killed'), { killed: true })
+        },
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    // One attempt, with the whole cap; the second directory was never tried.
+    expect(given).toEqual([50])
     expect(r.cloned).toEqual([])
+    expect(r.skipped).toHaveLength(2)
     expect(r.skipped[0].reason).toMatch(/timed out/)
     expect(r.skipped[1].reason).toMatch(/launch cap was reached/)
   })
