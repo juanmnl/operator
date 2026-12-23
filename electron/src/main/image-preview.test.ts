@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { imageInfo, imagePreview, imagePathForSystem, imagePreviewTestHooks } from './image-preview'
 import { IMAGE_PREVIEW_MAX_BYTES, IMAGE_PREVIEW_MAX_PIXELS, SVG_PREVIEW_MAX_BYTES } from '../../../src/shared/image-preview'
-import { pngHeader, gifFile, bmpHeader } from './image-dimensions.test'
+import { pngHeader, gifFile, bmpHeader } from './image-test-files'
 
 // What main will and will not read when the renderer sends it a path from a terminal link.
 
