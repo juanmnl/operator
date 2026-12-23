@@ -91,6 +91,16 @@ function normalizePath(p: string): string {
   return p.startsWith('/') ? p : `/${p}`
 }
 
+/** The Preview pin for a URL opened from a terminal link, as the two strings AppPreviewPanel
+ *  stores apart: the origin (`operator.preview.port.<key>`) and the path
+ *  (`operator.preview.path.<key>`). A localhost URL with a port pins the port and carries its
+ *  path; anything else is pinned whole, with no separate path. */
+export function pinForUrl(url: string): { origin: string; path: string } {
+  const t = parseTarget(url)
+  if (t.url || t.port == null) return { origin: url.trim(), path: '' }
+  return { origin: String(t.port), path: t.path }
+}
+
 /** What to show in the address box for a target. The inverse of `parseTarget` for everything the
  *  box can round-trip. */
 export function formatTarget(t: PreviewTarget): string {

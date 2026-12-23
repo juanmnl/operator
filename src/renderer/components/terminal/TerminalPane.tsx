@@ -6,7 +6,9 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes'
 import '@xterm/xterm/css/xterm.css'
 import type { ITheme } from '@xterm/xterm'
-import { isLightBackground, detectDevServerPort, findUrlInWrappedRows, stripOrnaments, LINK_RE, type RowCell } from '../../lib/terminal'
+import { isLightBackground, detectDevServerPort, stripOrnaments, LINK_RE } from '../../lib/terminal'
+import { bufferRangeOf, classifyLink, findLinksInWrappedRows, readWrappedRows, type BufferRange, type TerminalMetrics } from '../../lib/terminal-links'
+import { attachLinkCard, closeLinkCard, openLink, type LinkCardAttachment } from '../../lib/terminal-link-card'
 import { applyPaneActivation, buildTerminalOptions, getMacOptionIsMeta, planDeferredFit, shouldFitOnResize } from '../../lib/terminal-options'
 import { registerTerminal, unregisterTerminal } from '../../lib/terminal-registry'
 import { ghostProbeEnabled, installGhostProbe } from '../../lib/ghost-probe'
@@ -142,6 +144,9 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
   }, [])
   // Read by the terminal's key handler, which is attached once.
   const findKeyRef = useRef<(a: 'open' | 'next' | 'prev') => void>(() => {})
+  // This pane's connection to the link hover card (lib/terminal-link-card). Null until the
+  // terminal exists and after it is disposed.
+  const linkCardRef = useRef<LinkCardAttachment | null>(null)
   findKeyRef.current = (a) => { if (a === 'open') openFind(); else stepFind(a) }
 
   // Renderer: xterm's built-in DOM renderer — TerminalSurface does NOT pass `webgl`.
@@ -199,6 +204,20 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
   useEffect(() => {
     if (!containerRef.current) return
 
+    // A LINK WAS CLICKED (lib/terminal-links): a local image opens in the side panel, a localhost
+    // URL in the side panel's Preview, anything else in the browser; ⌘-click always uses the
+    // system default. One function for all three ways a link reaches us: an OSC 8 hyperlink, a
+    // URL or image path xterm underlined, and the click resolved by hand below while the CLI has
+    // mouse tracking on. Nothing here writes to the pty.
+    const activateLink = (event: MouseEvent, uri: string, range?: BufferRange) => {
+      const at = { clientX: event.clientX, clientY: event.clientY }
+      void openLink(classifyLink(uri), event.metaKey).then((r) => {
+        // The link names no readable image file: its card says so, on the link. Nothing opened.
+        if (r === 'not-found') linkCardRef.current?.hover(at, uri, range, true)
+        else closeLinkCard(terminalId)
+      })
+    }
+
     const term = new Terminal({
       // Shared font/behavior config (font stack, weights, unicode, scrollback, and
       // macOptionIsMeta — now defaulting to false so ⌥ composes characters; see
@@ -208,12 +227,10 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
       // OSC-8 hyperlinks (Claude Code emits them for URLs). Without our own
       // handler xterm falls back to a default that calls confirm() — which Tauri
       // blocks ("dialog.confirm not allowed") so the link never opens. Route them
-      // through the system opener instead. App-specific, so it stays here.
+      // through `activateLink` instead. App-specific, so it stays here.
       linkHandler: {
-        activate: (_event, uri) => {
-          if (window.operator?.openExternal) window.operator.openExternal(uri)
-          else window.open(uri, '_blank')
-        },
+        activate: (event, uri, range) => activateLink(event, uri, range),
+        hover: (event, uri, range) => linkCardRef.current?.hover(event, uri, range),
         allowNonHttpProtocols: true,
       },
     })
@@ -231,14 +248,30 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
     // The addon registers '15' and '15-graphemes' and activates the latter; pin it
     // explicitly (plain '15' would select the non-grapheme provider).
     term.unicode.activeVersion = '15-graphemes'
-    // Clicking a link opens it in the system browser (via Tauri's opener);
-    // falls back to window.open elsewhere.
     // `urlRegex`: the same rule the click resolver below uses (lib/terminal `LINK_RE`), so what is
-    // underlined is what opens.
-    term.loadAddon(new WebLinksAddon((_event, uri) => {
-      if (window.operator?.openExternal) window.operator.openExternal(uri)
-      else window.open(uri, '_blank')
-    }, { urlRegex: LINK_RE }))
+    // underlined is what opens. The addon hands `hover` the link's buffer range.
+    term.loadAddon(new WebLinksAddon((event, uri) => activateLink(event, uri), {
+      urlRegex: LINK_RE,
+      hover: (event, uri, range) => linkCardRef.current?.hover(event, uri, range),
+    }))
+    // Local images: absolute paths and `file:` URLs that end in an image extension, which the
+    // addon above does not underline (`[image] /path/shot.png (151.2KB)`). A link provider is
+    // xterm's core API, not a renderer addon. The whole wrapped line is read, like the click path.
+    const imageLinks = term.registerLinkProvider({
+      provideLinks: (y, callback) => {
+        const line = readWrappedRows(term.buffer.active, y - 1)
+        const links = line ? findLinksInWrappedRows(line.rows).filter((l) => l.target.kind === 'image') : []
+        callback(links.length ? links.map((l) => {
+          const range = bufferRangeOf(l, line!.top)
+          return {
+            range,
+            text: l.uri,
+            activate: (event: MouseEvent, text: string) => activateLink(event, text, range),
+            hover: (event: MouseEvent, text: string) => linkCardRef.current?.hover(event, text, range),
+          }
+        }) : undefined)
+      },
+    })
 
     // WebGL renderer (loaded after open()). Falls back to xterm's DOM renderer if the addon
     // can't init OR the GPU context is later lost (driver reset, sleep/wake) — disposing the
@@ -256,6 +289,34 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
 
     termRef.current = term
     fitRef.current = fitAddon
+    // Cells to pixels, for the link card: xterm's measured cell box and the screen element's
+    // origin (private but stable, as the click path has always read them).
+    const linkMetrics = (): TerminalMetrics | null => {
+      const core = (term as unknown as { _core?: { _renderService?: { dimensions?: { css?: { cell?: { width: number; height: number } } } }; screenElement?: HTMLElement } })._core
+      const cell = core?._renderService?.dimensions?.css?.cell
+      const screen = core?.screenElement
+      if (!cell || !screen || !cell.width || !cell.height) return null
+      const rect = screen.getBoundingClientRect()
+      return {
+        cell: { width: cell.width, height: cell.height },
+        origin: { left: rect.left, top: rect.top },
+        cols: term.cols, rows: term.rows,
+        viewportY: term.buffer.active.viewportY,
+      }
+    }
+    const linkCard = attachLinkCard(term, terminalId, linkMetrics)
+    linkCardRef.current = linkCard
+    // xterm caches a row's links while the pointer stays on that row, and drops the cache only when
+    // the pointer reaches another row or the hovered link's own row repaints. A row rewritten
+    // under a resting pointer (a TUI repaints in place) kept its old links: a link in the new text
+    // got no hover and no click until the pointer visited another row (seen in the running app,
+    // 2026-12-22). Forget the cached row after each write, so the next pointer move asks again.
+    const linkCacheReset = term.onWriteParsed(() => {
+      const linkifier = (term as unknown as { _core?: { linkifier?: { _activeLine?: number; _lastBufferCell?: unknown } } })._core?.linkifier
+      if (!linkifier || typeof linkifier._activeLine !== 'number') return
+      linkifier._activeLine = -1
+      linkifier._lastBufferCell = undefined
+    })
     // Expose this live instance so app-level code (e.g. the ⌘K buffer-dump
     // diagnostic) can read its buffer. Unregistered on dispose below.
     registerTerminal(terminalId, term)
@@ -618,61 +679,27 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
     // the wheel workaround above), xterm forwards the click to the pty as a mouse
     // report, so WebLinksAddon's own click never fires. The link still *hovers*
     // (decoration), but clicking does nothing. So when tracking is active we
-    // resolve the URL under the pointer ourselves and open it, swallowing the
+    // resolve the link under the pointer ourselves and activate it, swallowing the
     // event before it becomes a mouse report. With tracking off we do nothing and
     // let WebLinksAddon handle it normally (avoids opening twice).
-    const urlAtClick = (e: MouseEvent): string | null => {
-      const t = termRef.current
-      if (!t) return null
-      // xterm's measured cell box + the screen element origin (private but stable).
-      const core = (t as unknown as { _core?: { _renderService?: { dimensions?: { css?: { cell?: { width: number; height: number } } } }; screenElement?: HTMLElement } })._core
-      const cell = core?._renderService?.dimensions?.css?.cell
-      const screen = core?.screenElement
-      if (!cell || !screen || !cell.width || !cell.height) return null
-      const rect = screen.getBoundingClientRect()
-      const col = Math.floor((e.clientX - rect.left) / cell.width)
-      const row = Math.floor((e.clientY - rect.top) / cell.height)
-      if (col < 0 || row < 0) return null
-      // The whole wrapped line, not just the clicked row: a URL wider than the terminal continues
-      // on the rows below, each marked `isWrapped`. Capped like the addon's 2048-char window.
-      const buf = t.buffer.active
-      const y = buf.viewportY + row
-      if (!buf.getLine(y)) return null
-      let top = y
-      while (top > 0 && y - top < 64 && buf.getLine(top)?.isWrapped) top--
-      // Read cell by cell, not with translateToString: the clicked column is a cell, and wide
-      // characters make cells and string indices differ (lib/terminal `wrappedLineText`).
-      const rows: RowCell[][] = []
-      const cell0 = buf.getNullCell()
-      for (let i = top; rows.length < 128; i++) {
-        const line = buf.getLine(i)
-        if (!line || (i > top && !line.isWrapped)) break
-        const cells: RowCell[] = []
-        for (let x = 0; x < line.length; x++) {
-          const c = line.getCell(x, cell0)
-          cells.push({ chars: c?.getChars() ?? '', width: c?.getWidth() ?? 1 })
-        }
-        rows.push(cells)
-      }
-      return findUrlInWrappedRows(rows, y - top, col)
-    }
     const onClickCapture = (e: MouseEvent) => {
       const t = termRef.current
       if (!t || t.modes.mouseTrackingMode === 'none') return // WebLinksAddon handles it
       if (e.button !== 0) return
-      const url = urlAtClick(e)
-      if (!url) return
+      // The whole wrapped line, read cell by cell (lib/terminal-links `readWrappedRows`): a URL
+      // wider than the terminal continues on the rows below, and a column is not a string index.
+      const link = linkCard.linkAt(e)
+      if (!link) return
       e.preventDefault()
       e.stopPropagation()
-      if (window.operator?.openExternal) window.operator.openExternal(url)
-      else window.open(url, '_blank')
+      activateLink(e, link.uri, link.range)
     }
     // mousedown is where xterm builds the mouse report; intercept there too so the
     // click never reaches the pty, plus click for the actual activation.
     const swallowIfLink = (e: MouseEvent) => {
       const t = termRef.current
       if (!t || t.modes.mouseTrackingMode === 'none' || e.button !== 0) return
-      if (urlAtClick(e)) { e.preventDefault(); e.stopPropagation() }
+      if (linkCard.linkAt(e)) { e.preventDefault(); e.stopPropagation() }
     }
     container.addEventListener('mousedown', swallowIfLink, { capture: true })
     container.addEventListener('mouseup', swallowIfLink, { capture: true })
@@ -695,6 +722,11 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
       textarea?.removeEventListener('compositionend', onCompositionEnd)
       textarea?.removeEventListener('paste', onPaste, { capture: true } as EventListenerOptions)
       disposeProbe?.()
+      // The link card closes with the pane: an unmounted lane cannot leave one on screen.
+      imageLinks.dispose()
+      linkCacheReset.dispose()
+      linkCard.dispose()
+      linkCardRef.current = null
       unregisterTerminal(terminalId)
       // The search addon and its decorations go before the terminal does.
       findSessionRef.current?.close()
@@ -730,6 +762,9 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
   useEffect(() => {
     if (!active && findOpenRef.current) closeFind(false)
   }, [active, closeFind])
+
+  // A lane switch (or an overlay covering the Console) hides this pane: its link card closes.
+  useEffect(() => { linkCardRef.current?.setActive(active) }, [active])
 
   // The ⌘K palette's "Find in this lane".
   useEffect(() => onFindRequest(terminalId, openFind), [terminalId, openFind])

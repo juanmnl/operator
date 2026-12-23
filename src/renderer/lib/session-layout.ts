@@ -7,7 +7,10 @@ export type MainView = 'terminal' | 'design' | 'preview'
 /** The right side panel's tabs: the two that show the project's app (Preview, and the Design
  *  board's frames of it). Each exists once per session: in the main view or in the side panel.
  *  The panel's reading tabs, Plan and Diff, were removed on 2026-12-07. */
-export type PanelTab = 'preview' | 'design'
+/** `image` is a third tab that exists only while the session has an image open from a terminal
+ *  link (lib/terminal-links). It is not an app surface: the rules below about one surface per
+ *  session do not apply to it, and it is not restored after a restart (`coerceLayouts`). */
+export type PanelTab = 'preview' | 'design' | 'image'
 const APP_SURFACES: PanelTab[] = ['preview', 'design']
 const isAppSurface = (t: string): t is PanelTab => (APP_SURFACES as string[]).includes(t)
 
@@ -86,9 +89,22 @@ export function shownLayout(stored: SessionLayout | undefined, design: boolean):
   return design ? l : withoutDesign(l)
 }
 
-/** The side panel's tabs: Preview, and Design while that view is on. */
-export function panelTabsFor(design: boolean): PanelTab[] {
-  return design ? ['design', 'preview'] : ['preview']
+/** The side panel's tabs: Preview, Design while that view is on, and Image while the session
+ *  has an image open. */
+export function panelTabsFor(design: boolean, image = false): PanelTab[] {
+  const tabs: PanelTab[] = design ? ['design', 'preview'] : ['preview']
+  return image ? [...tabs, 'image'] : tabs
+}
+
+/** The layout change that goes with closing the session's image. On another tab nothing changes.
+ *  On the Image tab the panel moves to a tab that is free to show (Preview first), and when the
+ *  main view already holds every other surface the panel closes: selecting that surface's tab
+ *  would pull it out of the main view (`applyLayout`). `l` is the layout on screen. */
+export function afterImageClosed(l: SessionLayout, design: boolean): LayoutPatch {
+  if (l.panelTab !== 'image') return {}
+  const free = panelTabsFor(design).filter((t) => t !== l.mainView)
+  if (!free.length) return { panelOpen: false }
+  return { panelTab: free.includes('preview') ? 'preview' : free[0] }
 }
 
 /** The panel toggle has nothing to open: every tab the panel offers is the surface the main view

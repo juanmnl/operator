@@ -1,0 +1,298 @@
+// Links in the lane terminal: what a link is, what a click on it does, and the geometry the hover
+// card needs. Pure, so the rules are tested without xterm (terminal-links.test.ts). TerminalPane
+// wires them to xterm; lib/terminal-link-card holds the card's state.
+//
+// THREE KINDS OF LINK GET DIFFERENT TREATMENT:
+//   - a local image file (absolute path or `file:` URL ending in an image extension): hover shows
+//     a thumbnail, a click opens it in the side panel;
+//   - an http(s) URL on localhost or 127.0.0.1: a click opens it in the side panel's Preview tab;
+//   - any other http(s) URL: a click opens it in the browser, as before.
+// ⌘-click always uses the system default: the browser for a URL, the system viewer for an image.
+import type { IBuffer } from '@xterm/xterm'
+import { imageExtensionOf } from '../../shared/image-preview'
+import { LINK_RE, NOT_URL, NOT_LAST, wrappedLineText, type RowCell } from './terminal'
+
+export type LinkTarget =
+  /** A local image file, by absolute path. */
+  | { kind: 'image'; path: string }
+  /** An http(s) URL served from this machine. */
+  | { kind: 'local-url'; url: string }
+  /** Any other http(s) URL. */
+  | { kind: 'url'; url: string }
+  /** Anything else an OSC 8 link can carry (mailto:, a `file:` URL that is not an image, …). */
+  | { kind: 'other'; uri: string }
+
+/** An absolute path that ends in an image extension. */
+export function isImagePath(path: string): boolean {
+  return path.startsWith('/') && !path.includes('\0') && imageExtensionOf(path) !== null
+}
+
+/** The local path a `file:` URL names, or null: another host, or an encoding that does not decode. */
+function fileUrlPath(uri: string): string | null {
+  try {
+    const u = new URL(uri)
+    if (u.protocol !== 'file:' || (u.hostname !== '' && u.hostname !== 'localhost')) return null
+    return decodeURIComponent(u.pathname)
+  } catch {
+    return null
+  }
+}
+
+/** What a link's text points at. */
+export function classifyLink(uri: string): LinkTarget {
+  const s = uri.trim()
+  if (s.startsWith('/')) return isImagePath(s) ? { kind: 'image', path: s } : { kind: 'other', uri: s }
+  if (/^file:/i.test(s)) {
+    const path = fileUrlPath(s)
+    return path && isImagePath(path) ? { kind: 'image', path } : { kind: 'other', uri: s }
+  }
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const host = new URL(s).hostname
+      if (host === 'localhost' || host === '127.0.0.1') return { kind: 'local-url', url: s }
+    } catch { /* not parseable: the browser decides, as before */ }
+    return { kind: 'url', url: s }
+  }
+  return { kind: 'other', uri: s }
+}
+
+/** What activating a link does. `system` is ⌘-click, or the card's system action. */
+export type LinkAction =
+  /** Show the image in the side panel's Image tab. */
+  | 'panel-image'
+  /** Open the image in the system's default viewer. */
+  | 'system-image'
+  /** Load the URL in the side panel's Preview tab. */
+  | 'preview'
+  /** Hand the URL to the system (the default browser for http and https). */
+  | 'external'
+
+export function linkAction(target: LinkTarget, system: boolean): LinkAction {
+  if (target.kind === 'image') return system ? 'system-image' : 'panel-image'
+  if (target.kind === 'local-url') return system ? 'external' : 'preview'
+  return 'external'
+}
+
+// --- Finding links in a line of text --------------------------------------------------------------
+
+const URL_BODY = `(?:[^${NOT_URL}]|\\([^${NOT_URL}]*\\))*(?:[^${NOT_URL}${NOT_LAST}]|\\([^${NOT_URL}]*\\))`
+/** A `file:` URL, ended by the rule http(s) URLs use (lib/terminal `LINK_RE`). */
+const FILE_URL_RE = new RegExp(`file://${URL_BODY}`, 'gi')
+
+// AN ABSOLUTE PATH TO AN IMAGE, in running text. Claude Code prints these bare, as in
+// `[image] /Users/me/Screen Shot (2).png (151.2KB)`, so the rule has to allow what a file name
+// allows and still stop at the right place:
+//
+//   - it starts at a `/` that begins the text or follows whitespace or an opening mark
+//     (quote, bracket, parenthesis, `=`), and is not `//`, so the path part of an http URL and
+//     a `//host` reference are not paths;
+//   - it may contain spaces and parentheses, but a space followed by `/` ends it: that is the
+//     next path, so "/tmp/a.txt and /tmp/b.png" yields only the second;
+//   - it ends at the FIRST image extension that is not followed by more name (a letter, digit,
+//     `_`, `-`, `/`, or `.` and a letter), so `shot.png (151.2KB)` and `shot.png.` end at `png`
+//     and `shot.png.bak` is not an image path.
+//
+// A sentence that names a non-image path and later an image file name with spaces between them
+// ("/tmp/a.txt, then shot.png") reads as one path. It is offered as a link, and hovering or
+// clicking it shows "File not found"; nothing is opened.
+const PATH_CHAR = '[^\\s"\'`<>|*\\0]'
+const IMAGE_PATH_RE = new RegExp(
+  `(?<=^|[\\s"'\`(\\[<=])/(?!/)(?:${PATH_CHAR}|[^\\S\\r\\n](?![/\\s]))*?\\.(?:png|jpe?g|gif|webp|svg)(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])`,
+  'gi',
+)
+
+/** A link found in text: the string indices it covers (end exclusive) and what opens. */
+export interface TextLink {
+  start: number
+  end: number
+  /** The link's text as written: the URL, or the path. */
+  uri: string
+  target: LinkTarget
+}
+
+/** Every link in a line of text, in order: http(s) URLs, `file:` URLs to images and absolute
+ *  image paths. Spans never overlap; a URL wins over a path found inside it. */
+export function findLinksInText(text: string): TextLink[] {
+  const out: TextLink[] = []
+  const free = (start: number, end: number) => out.every((l) => end <= l.start || start >= l.end)
+  const add = (re: RegExp, keep: (t: LinkTarget) => boolean) => {
+    for (const m of text.matchAll(re)) {
+      const start = m.index
+      const end = start + m[0].length
+      if (!free(start, end)) continue
+      const target = classifyLink(m[0])
+      if (keep(target)) out.push({ start, end, uri: m[0], target })
+    }
+  }
+  add(new RegExp(LINK_RE.source, 'g'), () => true)
+  add(FILE_URL_RE, (t) => t.kind === 'image')
+  add(IMAGE_PATH_RE, (t) => t.kind === 'image')
+  return out.sort((a, b) => a.start - b.start)
+}
+
+/** The link whose text covers string index `i`, or null. */
+export function findLinkAtIndex(text: string, i: number): TextLink | null {
+  return findLinksInText(text).find((l) => i >= l.start && i < l.end) ?? null
+}
+
+/** A cell in a wrapped line's rows: 0-based row within the line and 0-based column. */
+export interface CellPos { row: number; col: number }
+export interface CellLink extends TextLink {
+  /** First and last cell of the link, both inclusive. */
+  from: CellPos
+  to: CellPos
+}
+
+/** The links of ONE wrapped line with the cells each covers. `rows` are the line's rows of cells,
+ *  top first (see lib/terminal `wrappedLineText` for why a column is not a string index). */
+export function findLinksInWrappedRows(rows: readonly (readonly RowCell[])[]): CellLink[] {
+  const { text, at } = wrappedLineText(rows)
+  const links = findLinksInText(text)
+  if (!links.length) return []
+  return links.flatMap((l) => {
+    let from: CellPos | null = null
+    let to: CellPos | null = null
+    rows.forEach((cells, row) => {
+      cells.forEach((_c, col) => {
+        const i = at(row, col)
+        if (i < l.start || i >= l.end) return
+        if (!from) from = { row, col }
+        to = { row, col }
+      })
+    })
+    return from && to ? [{ ...l, from, to }] : []
+  })
+}
+
+/** The link under the cell (`row`, `col`) of one wrapped line, or null. */
+export function findLinkInWrappedRows(rows: readonly (readonly RowCell[])[], row: number, col: number): CellLink | null {
+  const before = (a: CellPos, b: CellPos) => a.row < b.row || (a.row === b.row && a.col <= b.col)
+  const p = { row, col }
+  return findLinksInWrappedRows(rows).find((l) => before(l.from, p) && before(p, l.to)) ?? null
+}
+
+// --- Reading xterm's buffer -----------------------------------------------------------------------
+
+/** The rows of the wrapped line that contains buffer line `y` (0-based), top first, and the buffer
+ *  line its first row is. Capped like the link addon's 2048-character window. */
+export function readWrappedRows(buf: IBuffer, y: number): { rows: RowCell[][]; top: number } | null {
+  if (!buf.getLine(y)) return null
+  let top = y
+  while (top > 0 && y - top < 64 && buf.getLine(top)?.isWrapped) top--
+  const rows: RowCell[][] = []
+  const cell0 = buf.getNullCell()
+  for (let i = top; rows.length < 128; i++) {
+    const line = buf.getLine(i)
+    if (!line || (i > top && !line.isWrapped)) break
+    const cells: RowCell[] = []
+    for (let x = 0; x < line.length; x++) {
+      const c = line.getCell(x, cell0)
+      cells.push({ chars: c?.getChars() ?? '', width: c?.getWidth() ?? 1 })
+    }
+    rows.push(cells)
+  }
+  return { rows, top }
+}
+
+/** A range in xterm's buffer coordinates: x and y are 1-based, both ends inclusive. */
+export interface BufferRange { start: { x: number; y: number }; end: { x: number; y: number } }
+
+/** A link's cells as xterm's buffer range, for a line whose first row is buffer line `top`. */
+export function bufferRangeOf(link: CellLink, top: number): BufferRange {
+  return {
+    start: { x: link.from.col + 1, y: top + link.from.row + 1 },
+    end: { x: link.to.col + 1, y: top + link.to.row + 1 },
+  }
+}
+
+/** The text of the buffer lines a range covers, and where the viewport is. Two readings that
+ *  differ mean a redraw changed the link or moved it: the card closes (lib/terminal-link-card). */
+export function rangeSnapshot(buf: IBuffer, range: BufferRange): string {
+  const lines: string[] = []
+  for (let y = range.start.y; y <= range.end.y && lines.length < 128; y++) {
+    lines.push(buf.getLine(y - 1)?.translateToString(true) ?? '\0')
+  }
+  return `${buf.viewportY}|${range.start.x},${range.start.y}-${range.end.x},${range.end.y}|${lines.join('\n')}`
+}
+
+// --- Geometry -------------------------------------------------------------------------------------
+
+/** A box in viewport pixels. */
+export interface Rect { left: number; top: number; right: number; bottom: number }
+
+/** What turns cells into pixels: the terminal's measured cell box, the screen element's origin,
+ *  its size in cells and the buffer line at the top of the viewport. */
+export interface TerminalMetrics {
+  cell: { width: number; height: number }
+  origin: { left: number; top: number }
+  cols: number
+  rows: number
+  viewportY: number
+}
+
+/** One box per visible row of a link. Rows scrolled out of the viewport give none. */
+export function linkRects(range: BufferRange, m: TerminalMetrics): Rect[] {
+  const out: Rect[] = []
+  for (let y = range.start.y; y <= range.end.y; y++) {
+    const row = y - 1 - m.viewportY
+    if (row < 0 || row >= m.rows) continue
+    const x0 = y === range.start.y ? range.start.x : 1
+    const x1 = y === range.end.y ? range.end.x : m.cols
+    out.push({
+      left: m.origin.left + (x0 - 1) * m.cell.width,
+      right: m.origin.left + x1 * m.cell.width,
+      top: m.origin.top + row * m.cell.height,
+      bottom: m.origin.top + (row + 1) * m.cell.height,
+    })
+  }
+  return out
+}
+
+/** The 0-based viewport cell under a pointer position, or null when it is outside the screen. */
+export function cellAtPoint(x: number, y: number, m: TerminalMetrics): { row: number; col: number } | null {
+  if (!m.cell.width || !m.cell.height) return null
+  const col = Math.floor((x - m.origin.left) / m.cell.width)
+  const row = Math.floor((y - m.origin.top) / m.cell.height)
+  return col < 0 || row < 0 || col >= m.cols || row >= m.rows ? null : { row, col }
+}
+
+const inside = (x: number, y: number, r: Rect, slop: number) =>
+  x >= r.left - slop && x <= r.right + slop && y >= r.top - slop && y <= r.bottom + slop
+
+/** Is the pointer still on the link? */
+export function pointerOnLink(x: number, y: number, links: readonly Rect[], slop = 1): boolean {
+  return links.some((r) => inside(x, y, r, slop))
+}
+
+/** Does a pointer at (x, y) keep the card open? It does on the link and on the card's box.
+ *  Anywhere else it has left, and the card closes. `card` is the box of the card's ELEMENT, which
+ *  starts at the link's row (see CARD_GAP): the pointer goes from the link straight onto it. */
+export function pointerKeepsCard(x: number, y: number, links: readonly Rect[], card: Rect | null, slop = 1): boolean {
+  return pointerOnLink(x, y, links, slop) || (!!card && inside(x, y, card, slop))
+}
+
+/** The space between the link's row and the card's painted surface. It is PART OF THE CARD'S
+ *  ELEMENT (transparent padding above and below the surface), not a strip of terminal: that strip
+ *  would be the top of the next terminal row, and a link on that row took the hover and closed
+ *  this card before the pointer could reach it (seen in the running app, 2026-12-22). */
+export const CARD_GAP = 4
+/** The least distance the card keeps from the window's edges. */
+export const CARD_MARGIN = 8
+
+/** Where the card's element goes: touching the hovered row of the link, under it, starting near
+ *  the pointer and kept inside the window; above the row when there is no room below. `card` is
+ *  the element's size, its padding included. */
+export function placeCard(
+  anchor: Rect,
+  pointerX: number,
+  card: { width: number; height: number },
+  viewport: { width: number; height: number },
+): { left: number; top: number } {
+  const maxLeft = Math.max(CARD_MARGIN, viewport.width - card.width - CARD_MARGIN)
+  const left = Math.min(maxLeft, Math.max(CARD_MARGIN, Math.max(anchor.left, pointerX - 24)))
+  const below = anchor.bottom
+  const fitsBelow = below + card.height <= viewport.height - CARD_MARGIN
+  const above = anchor.top - card.height
+  const top = fitsBelow || above < CARD_MARGIN ? below : above
+  return { left: Math.round(left), top: Math.round(top) }
+}

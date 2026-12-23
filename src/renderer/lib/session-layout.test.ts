@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  applyLayout, coerceLayouts, withoutDesign, shownLayout, panelToggleBlocked, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
+  applyLayout, coerceLayouts, withoutDesign, shownLayout, panelToggleBlocked, panelTabsFor, afterImageClosed, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
   DEFAULT_LAYOUT, PREVIEW_PANEL_MIN_W, MIN_CONSOLE_W,
   type SessionLayout, type MainView, type PanelTab,
 } from './session-layout'
@@ -264,5 +264,47 @@ describe('side panel width', () => {
     expect(halfPanelW(1400)).toBe(700)
     expect(halfPanelW(2600)).toBe(1300)
     expect(halfPanelW(700)).toBe(360)
+  })
+})
+
+describe('the Image tab (an image opened from a terminal link)', () => {
+  const on = (over: Partial<SessionLayout>): SessionLayout => ({ ...DEFAULT_LAYOUT, ...over })
+
+  it('is offered only while the session has an image open, after the other tabs', () => {
+    expect(panelTabsFor(false)).toEqual(['preview'])
+    expect(panelTabsFor(false, true)).toEqual(['preview', 'image'])
+    expect(panelTabsFor(true, true)).toEqual(['design', 'preview', 'image'])
+  })
+
+  it('opening it moves no app surface: the main view and the other slot stay as they are', () => {
+    const l = applyLayout(on({ mainView: 'terminal', panelTab: 'preview' }), { panelOpen: true, panelTab: 'image' })
+    expect(l).toMatchObject({ mainView: 'terminal', panelOpen: true, panelTab: 'image' })
+    const p = applyLayout(on({ mainView: 'preview', panelTab: 'preview' }), { panelOpen: true, panelTab: 'image' })
+    expect(p).toMatchObject({ mainView: 'preview', panelOpen: true, panelTab: 'image' })
+  })
+
+  it('is not restored from storage: the image itself is kept in memory only', () => {
+    const out = coerceLayouts({ s1: { mainView: 'terminal', panelOpen: true, panelTab: 'image' } })
+    expect(out.s1).toMatchObject({ panelOpen: false, panelTab: 'preview' })
+  })
+
+  it('closing the image on another tab changes nothing', () => {
+    expect(afterImageClosed(on({ panelOpen: true, panelTab: 'preview' }), false)).toEqual({})
+  })
+
+  it('closing the image on its tab goes back to Preview', () => {
+    expect(afterImageClosed(on({ panelOpen: true, panelTab: 'image' }), false)).toEqual({ panelTab: 'preview' })
+    expect(afterImageClosed(on({ panelOpen: true, panelTab: 'image' }), true)).toEqual({ panelTab: 'preview' })
+  })
+
+  it('goes to Design when the main view holds the Preview', () => {
+    expect(afterImageClosed(on({ mainView: 'preview', panelOpen: true, panelTab: 'image' }), true)).toEqual({ panelTab: 'design' })
+  })
+
+  it('closes the panel when the main view holds the only other surface, and does not pull it out', () => {
+    const l = on({ mainView: 'preview', panelOpen: true, panelTab: 'image' })
+    const patch = afterImageClosed(l, false)
+    expect(patch).toEqual({ panelOpen: false })
+    expect(applyLayout(l, patch)).toMatchObject({ mainView: 'preview', panelOpen: false })
   })
 })

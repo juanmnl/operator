@@ -65,11 +65,14 @@ async function ping(url: string, signal: AbortSignal): Promise<boolean> {
   }
 }
 
-export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projectName, onToast, onDispatch, annotate = false, onAnnotateChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
+export function AppPreviewPanel({ url, terminalId, storageKey, pinSeq = 0, projectId, projectName, onToast, onDispatch, annotate = false, onAnnotateChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
   url: string | null
   /** The session's terminal, so we can ask the backend which ports IT is serving on. */
   terminalId?: string | null
   storageKey?: string
+  /** Bumped when something outside this panel rewrote the stored pin and path for `storageKey`
+   *  (a localhost link clicked in the terminal): both are read again. */
+  pinSeq?: number
   /** The lane's project, for where note screenshots are stored (`~/.operator/preview-shots/<project>`). */
   projectId?: string | null
   /** The lane's project name, for the screenshot's file name (`<project>-<W>x<H>-<time>.png`). */
@@ -118,7 +121,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
   // isn't clobbered.
   useEffect(() => {
     try { setOverride(overrideKey ? localStorage.getItem(overrideKey) || null : null) } catch { setOverride(null) }
-  }, [overrideKey])
+  }, [overrideKey, pinSeq])
   /** THE PATH, stored apart from the port — which is what makes "preserved across a server
    *  change" structural rather than a promise. The target URL is composed as origin + path at
    *  render time from two independently-persisted pieces, so switching :5173 → :1423 recomposes
@@ -130,7 +133,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, projectId, projec
     // Re-read on session switch. The panel is NOT remounted per session — the same trap
     // `overrideKey` already documents above.
     try { setPathInput(pathKey ? localStorage.getItem(pathKey) || '' : '') } catch { setPathInput('') }
-  }, [pathKey])
+  }, [pathKey, pinSeq])
   const commitPath = useCallback((raw: string) => {
     const next = raw.trim() && !raw.trim().startsWith('/') ? `/${raw.trim()}` : raw.trim()
     setPathInput(next)

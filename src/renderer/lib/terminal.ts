@@ -123,8 +123,9 @@ export function detectDevServerPort(
 //
 // Not global: the addon builds its own copy with the `g` flag added, and a source that already
 // had it would throw there.
-const NOT_URL = '\\s"\'`“”‘’<>()\\[\\]\\\\*«»‹›、。，．：；！？（）「」『』【】〈〉《》'
-const NOT_LAST = '.,;:!?…|{}^'
+/** Exported for lib/terminal-links, which ends a `file:` URL by the same rule. */
+export const NOT_URL = '\\s"\'`“”‘’<>()\\[\\]\\\\*«»‹›、。，．：；！？（）「」『』【】〈〉《》'
+export const NOT_LAST = '.,;:!?…|{}^'
 export const LINK_RE = new RegExp(`https?://(?:[^${NOT_URL}]|\\([^${NOT_URL}]*\\))*(?:[^${NOT_URL}${NOT_LAST}]|\\([^${NOT_URL}]*\\))`)
 
 /** The http(s) URL whose run covers `col` in a line of text, or null. */

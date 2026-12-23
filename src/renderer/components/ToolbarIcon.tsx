@@ -9,9 +9,10 @@
 // ≈ 1.05px).
 //
 // Two verbs never share a glyph: `back` is a chevron (address history), `root` is a return arrow
-// (go to `/`), `reload` is a circular arrow, `camera` is the screenshot.
+// (go to `/`), `reload` is a circular arrow, `camera` is the screenshot, `external` leaves the app
+// (browser, system viewer) and `panel` opens in the side panel.
 
-export type ToolbarIconName = 'back' | 'forward' | 'reload' | 'root' | 'external' | 'camera' | 'caret-down' | 'caret-up'
+export type ToolbarIconName = 'back' | 'forward' | 'reload' | 'root' | 'external' | 'camera' | 'caret-down' | 'caret-up' | 'panel'
 
 const PATHS: Record<ToolbarIconName, string[]> = {
   back: ['M10 3.5 5.5 8 10 12.5'],
@@ -27,6 +28,9 @@ const PATHS: Record<ToolbarIconName, string[]> = {
   // Disclosure carets, drawn smaller inside the same grid so the stroke stays the same weight.
   'caret-down': ['M5 6.5 8 9.5 11 6.5'],
   'caret-up': ['M5 9.5 8 6.5 11 9.5'],
+  // A window with a column down its right side: show it in the side panel. The session
+  // toolbar's panel toggle is the same drawing.
+  panel: ['M4 3.5H12A1 1 0 0 1 13 4.5V11.5A1 1 0 0 1 12 12.5H4A1 1 0 0 1 3 11.5V4.5A1 1 0 0 1 4 3.5Z', 'M9.5 3.5V12.5'],
 }
 
 export const TOOLBAR_ICON_NAMES = Object.keys(PATHS) as ToolbarIconName[]

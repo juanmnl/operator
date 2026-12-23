@@ -1,0 +1,106 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { mkdtemp, writeFile, mkdir, symlink, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { imageInfo, imagePreview, imagePathForSystem } from './image-preview'
+import { IMAGE_PREVIEW_MAX_BYTES } from '../../../src/shared/image-preview'
+
+// What main will and will not read when the renderer sends it a path from a terminal link.
+
+// A 1x1 PNG.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+
+let dir: string
+const p = (name: string) => join(dir, name)
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'operator-image-preview-'))
+  await writeFile(p('shot.png'), PNG)
+  await writeFile(p('Screen Shot (2).PNG'), PNG)
+  await writeFile(p('notes.txt'), 'not an image')
+  await writeFile(p('vector.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"/>')
+  await mkdir(p('folder.png'))
+  await symlink(p('notes.txt'), p('link-to-text.png'))
+  await symlink(p('shot.png'), p('link-to-image.png'))
+})
+afterAll(async () => { await rm(dir, { recursive: true, force: true }) })
+
+describe('imagePreview', () => {
+  it('returns a regular image file as a data URL with its name and size', async () => {
+    const r = await imagePreview(p('shot.png'))
+    expect(r).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length, dataUrl: `data:image/png;base64,${PNG.toString('base64')}` })
+  })
+
+  it('accepts a name with spaces, parentheses and an upper-case extension', async () => {
+    const r = await imagePreview(p('Screen Shot (2).PNG'))
+    expect(r.ok).toBe(true)
+  })
+
+  it('gives an SVG its own MIME type', async () => {
+    const r = await imagePreview(p('vector.svg'))
+    expect(r.ok && r.dataUrl.startsWith('data:image/svg+xml;base64,')).toBe(true)
+  })
+
+  it('refuses a file without an image extension, and reads none of it', async () => {
+    expect(await imagePreview(p('notes.txt'))).toEqual({ ok: false, reason: 'not-image', name: 'notes.txt' })
+    expect(await imagePreview('/etc/passwd')).toEqual({ ok: false, reason: 'not-image', name: 'passwd' })
+  })
+
+  it('refuses a symlink with an image name that points at another kind of file', async () => {
+    expect(await imagePreview(p('link-to-text.png'))).toEqual({ ok: false, reason: 'not-image', name: 'link-to-text.png' })
+  })
+
+  it('follows a symlink to an image', async () => {
+    expect((await imagePreview(p('link-to-image.png'))).ok).toBe(true)
+  })
+
+  it('reports a directory with an image name as not found', async () => {
+    expect(await imagePreview(p('folder.png'))).toEqual({ ok: false, reason: 'not-found', name: 'folder.png' })
+  })
+
+  it('reports a missing file as not found', async () => {
+    expect(await imagePreview(p('gone.png'))).toEqual({ ok: false, reason: 'not-found', name: 'gone.png' })
+  })
+
+  it('refuses a relative path, an empty one, a NUL byte and a non-string', async () => {
+    for (const bad of ['shot.png', './shot.png', '', `${p('shot.png')}\0.png`, null, 42, { path: p('shot.png') }]) {
+      const r = await imagePreview(bad)
+      expect(r.ok, String(bad)).toBe(false)
+    }
+  })
+
+  it('refuses a file over the cap and says how large it is', async () => {
+    const r = await imagePreview(p('shot.png'), PNG.length - 1)
+    expect(r).toEqual({ ok: false, reason: 'too-large', name: 'shot.png', bytes: PNG.length })
+  })
+
+  it('the cap is 20 MB', () => {
+    expect(IMAGE_PREVIEW_MAX_BYTES).toBe(20 * 1024 * 1024)
+  })
+})
+
+describe('imageInfo', () => {
+  it('gives the name and size without the bytes', async () => {
+    expect(await imageInfo(p('shot.png'))).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length })
+  })
+
+  it('refuses what imagePreview refuses', async () => {
+    expect((await imageInfo(p('gone.png'))).ok).toBe(false)
+    expect((await imageInfo(p('notes.txt'))).ok).toBe(false)
+    expect((await imageInfo(p('link-to-text.png'))).ok).toBe(false)
+    expect((await imageInfo(p('folder.png'))).ok).toBe(false)
+  })
+})
+
+describe('imagePathForSystem', () => {
+  it('gives the resolved path of an image file', async () => {
+    const real = await imagePathForSystem(p('link-to-image.png'))
+    expect(real?.endsWith('/shot.png')).toBe(true)
+  })
+
+  it('gives null for anything the checks refuse', async () => {
+    for (const bad of [p('gone.png'), p('notes.txt'), p('link-to-text.png'), p('folder.png'), 'shot.png', null]) {
+      expect(await imagePathForSystem(bad), String(bad)).toBeNull()
+    }
+  })
+})

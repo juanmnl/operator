@@ -51,6 +51,7 @@ import { createSubmitWriter } from './write-gate'
 import { readProjectConfig, laneProjectsDir, effectiveConfigDir, type ProjectLayers } from './project-config'
 import type { LastRunRecorder } from './last-run'
 import { laneInstructions } from './lane-instructions'
+import { imageInfo, imagePreview, imagePathForSystem } from './image-preview'
 import { projectMemory, readProjectDoc, writeProjectDoc, deleteProjectMemory } from './project-memory'
 
 export function broadcast<K extends EventMethod>(win: BrowserWindow, method: K, ...payload: EventPayload<K>): void {
@@ -468,6 +469,15 @@ export function registerIpc(d: Deps): void {
       return picked.canceled ? null : (picked.filePaths[0] ?? null)
     },
     revealPath: async (path) => { shell.showItemInFolder(path) },
+    // Terminal link previews. The checks are in image-preview.ts: a regular file with an image
+    // extension, and for the bytes at most IMAGE_PREVIEW_MAX_BYTES.
+    imageInfo: (path) => imageInfo(path),
+    imagePreview: (path) => imagePreview(path),
+    imageOpenSystem: async (path) => {
+      const real = await imagePathForSystem(path)
+      // `openPath` resolves to '' when the system opened the file, and to an error text otherwise.
+      return real ? (await shell.openPath(real)) === '' : false
+    },
     savePastedImage: async (dataB64, ext) => {
       const dir = await mkdtemp(join(tmpdir(), 'operator-paste-'))
       // The extension comes from a dropped file's name, and the path goes back into a pty

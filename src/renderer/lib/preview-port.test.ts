@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { SessionPort } from '../../shared/types'
 import {
-  portOf, parseTarget, formatTarget, pickPreviewPort, pickPreviewUrl, EMPTY_TARGET,
+  portOf, parseTarget, formatTarget, pinForUrl, pickPreviewPort, pickPreviewUrl, EMPTY_TARGET,
   isAutoSelectable, evidenceLabel,
 } from './preview-port'
 
@@ -242,5 +242,21 @@ describe('evidenceLabel — words, not jargon', () => {
     for (const s of [shared(1), claimed(1), orphan(1)]) {
       expect(evidenceLabel(s).startsWith('⚠'), s.attributed).toBe(true)
     }
+  })
+})
+
+describe('pinForUrl: a URL clicked in the terminal, as the Preview stores it', () => {
+  it('a localhost URL with a port pins the port and carries its path', () => {
+    expect(pinForUrl('http://localhost:5173/admin?tab=2#top')).toEqual({ origin: '5173', path: '/admin?tab=2#top' })
+    expect(pinForUrl('http://127.0.0.1:8080/')).toEqual({ origin: '8080', path: '' })
+  })
+
+  it('a localhost URL without a port is pinned whole', () => {
+    expect(pinForUrl('http://localhost/status')).toEqual({ origin: 'http://localhost/status', path: '' })
+  })
+
+  it('what it returns reads back as the same target', () => {
+    const pin = pinForUrl('http://localhost:3000/a/b')
+    expect(parseTarget(pin.origin + pin.path)).toEqual(parseTarget('http://localhost:3000/a/b'))
   })
 })
