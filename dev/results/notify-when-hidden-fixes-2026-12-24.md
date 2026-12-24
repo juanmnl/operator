@@ -59,3 +59,28 @@ No pty write path was added.
 - **H3, H4 and H5**, as the brief asks.
 - **A question answered and followed by another within one second** is not announced a second time, because the pass sees `asking` both times. It was the same before this branch.
 - **A live lane with an open question whose conversation moves to another file** may be announced twice for it, because the lane reads as `waiting` between the two files. This is from the code, not reproduced, and it was the same before this branch. A fix would remember which question was announced.
+
+# Fix for Review #5187, J1
+
+Commit `2c4dd77`, on top of `c59dd0c`. The only code change is one condition.
+
+**The defect:** `Transcript.askedHere` judged by the last question ever read, also when it had been answered. A resumed lane with an old answered question that then read `asking` from the session file's `input needed` was not announced and not counted in the Dock badge.
+
+**The fix:** `askedHere` returns undefined when no question is open, so the phase decides.
+
+Two tests were added to `needs-you-resumed.test.ts`, with the real `Transcript`. The lane is resumed with an old answered question, runs a new turn, and then needs input:
+
+| Case | Notices | Badge | Without the condition |
+|---|---|---|---|
+| `input needed`, no question recorded | 1 | 1 | 0 notices, test fails |
+| `input needed`, question recorded one read later | 1, and no second one when the record arrives | 1 | 0 notices, test fails |
+
+The 12 earlier tests in that file still pass, including the one that a resumed lane with an old question still open is not announced.
+
+| Check | Result |
+|---|---|
+| Root and electron typechecks, `build:main` | exit 0 |
+| `needs-you-resumed`, `needs-you-watch`, `needs-you-notify`, `transcript-asking`, `transcript-approval` (electron) | 88 passed |
+| `needs-you`, `stranded-needs-you` (root) | 66 passed |
+
+The full suites were not run on this commit, as the brief asks.
