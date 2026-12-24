@@ -1,0 +1,125 @@
+// `wait.sh` in real shells with real locks, shared by one test file per shell so that the two run side by
+// side. macOS only: `lockf` on a descriptor is what the script uses. The scripts here poll faster than the
+// shipped one and are otherwise the same text.
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { prepareHeavySlots, readHeavyRunLimit, WAIT_MAX_SECONDS, waitScript, writeHeavyRunLimit } from './heavy-slots'
+import { shellQuote } from './shell-quote'
+
+const canLock = process.platform === 'darwin' && existsSync('/usr/bin/lockf')
+const suite = (shell: string) => describe.runIf(canLock && existsSync(shell))(`wait.sh in ${shell}`, () => {
+  const wait = (max: number) => writeFileSync(join(dir, 'wait.sh'), waitScript(dir, max, 0.1))
+  const prefix = () => `. ${shellQuote(join(dir, 'wait.sh'))}\n`
+  let root: string
+  let dir: string
+  const children: ChildProcess[] = []
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "op slots' ")))
+    dir = join(root, 'heavy-slots')
+    prepareHeavySlots('/x', '/y', dir)
+    wait(WAIT_MAX_SECONDS)
+  })
+  afterEach(() => {
+    for (const c of children.splice(0)) { try { process.kill(-c.pid!, 'SIGKILL') } catch { /* ended */ } }
+    rmSync(root, { recursive: true, force: true })
+  })
+  /** As Claude Code runs a command: one string handed to `eval` in a fresh shell. */
+  const argv = (command: string) => ['-c', `eval ${shellQuote(prefix() + command)}`]
+  const runSync = (command: string, opts = {}) => spawnSync(shell, argv(command), { encoding: 'utf8', cwd: root, ...opts })
+  /** A run that holds a slot until it is killed. Resolves once it has the slot. */
+  const start = (command: string): Promise<ChildProcess & { text: () => string }> => new Promise((resolve) => {
+    const c = spawn(shell, argv(command), { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    children.push(c)
+    let text = ''
+    const on = (d: Buffer) => { text += d; if (text.includes('HELD')) resolve(Object.assign(c, { text: () => text })) }
+    c.stdout!.on('data', on); c.stderr!.on('data', on)
+  })
+  const hold = () => start('echo HELD; while :; do /bin/sleep 0.2; done')
+  const free = () => [1, 2, 3].slice(0, readHeavyRunLimit(dir)).filter((i) => spawnSync('/usr/bin/lockf', ['-k', '-s', '-t', '0', join(dir, `slot-${i}`), '/usr/bin/true']).status === 0).length
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 50)); expect(ok()).toBe(true) }
+
+  it('leaves the command as it was: output, exit code, cwd, variables and quoting', () => {
+    const cases = [
+      `echo "a  b" 'c $HOME' \\"d\\" | tr a-z A-Z; (exit 7)`,
+      `X='1 2' /usr/bin/env | grep ^X=; pwd; echo err >&2; false`,
+      `(cd / && pwd) && cat <<'EOF' | head -2\nit's $x "q"\n  two\nthree\nEOF`,
+      `echo "$# [$1] $0"; set -- a b; echo $#`,
+      `true && { echo x; } || echo y; exit 3`,
+      `echo "\${__op_dir-unset} \${__op_n-unset} \${__op_state-unset} \${__op_i-unset} \${__op_start-unset}"`,
+    ]
+    for (const command of cases) {
+      const plain = spawnSync(shell, ['-c', `eval ${shellQuote(command)}`], { encoding: 'utf8', cwd: root })
+      const got = runSync(command)
+      expect([got.status, got.stdout, got.stderr], command).toEqual([plain.status, plain.stdout, plain.stderr])
+    }
+  })
+
+  it('takes both slots, makes the third wait, and says for how long', async () => {
+    const [a] = [await hold(), await hold()]
+    expect(free()).toBe(0)
+    const third = start('echo HELD third')
+    await new Promise((r) => setTimeout(r, 1300))
+    process.kill(-a.pid!, 'SIGKILL')
+    expect((await third).text()).toMatch(/^\[Operator\] Waited \d+s for a test\/build slot \(limit 2 at once\)\.\nHELD third/)
+  })
+
+  it('gives one slot to one of several that start together', async () => {
+    writeHeavyRunLimit(1, dir)
+    const log = join(root, 'log')
+    // Each writes its start and end. Overlapping runs would write two starts in a row.
+    const all = Array.from({ length: 4 }, () => start(`echo S >> log; /bin/sleep 0.15; echo E >> log; echo HELD`))
+    await Promise.all(all)
+    expect(readFileSync(log, 'utf8')).toBe('S\nE\n'.repeat(4))
+  }, 30_000)
+
+  it('frees the slot when the holder is killed, and a killed waiter takes nothing', async () => {
+    writeHeavyRunLimit(1, dir)
+    const holder = await hold()
+    const waiter = spawn(shell, argv('echo RAN > ran'), { cwd: root, detached: true, stdio: 'ignore' })
+    children.push(waiter)
+    await new Promise((r) => setTimeout(r, 500))
+    process.kill(-waiter.pid!, 'SIGKILL')
+    process.kill(-holder.pid!, 'SIGKILL')
+    await until(() => free() === 1)
+    expect(existsSync(join(root, 'ran'))).toBe(false)
+  })
+
+  it('keeps the slot while a child it left behind still runs', async () => {
+    writeHeavyRunLimit(1, dir)
+    const c = await start('/bin/sleep 1 & echo HELD')
+    await new Promise((r) => { if (c.exitCode !== null) r(null); else c.on('exit', r) })
+    expect(free()).toBe(0)
+    await until(() => free() === 1)
+  })
+
+  it('runs anyway after the longest wait', async () => {
+    wait(1)
+    writeHeavyRunLimit(1, dir)
+    await hold()
+    const r = runSync('echo ran; exit 4')
+    expect([r.status, r.stdout]).toEqual([4, 'ran\n'])
+    expect(r.stderr).toMatch(/^\[Operator\] No test\/build slot was free after \d+s \(limit 1 at once\); running anyway\.\n$/)
+  })
+
+  it('runs the command at once when the limit is off, the files are gone or cannot be read', async () => {
+    writeHeavyRunLimit(1, dir)
+    await hold()
+    const quick = () => { const r = runSync('echo ran; exit 5'); expect([r.status, r.stdout]).toEqual([5, 'ran\n']); return r.stderr }
+    writeHeavyRunLimit(0, dir)
+    expect(quick()).toBe('')
+    writeFileSync(join(dir, 'limit'), 'x\n')
+    expect(quick()).toBe('')
+    writeHeavyRunLimit(2, dir)
+    chmodSync(join(dir, 'slot-1'), 0); chmodSync(join(dir, 'slot-2'), 0)
+    expect(quick()).toBe('')
+    rmSync(join(dir, 'limit'))
+    expect(quick()).toBe('')
+    rmSync(join(dir, 'wait.sh'))
+    quick()
+  })
+})
+
+export { suite as waitScriptSuite }

@@ -764,6 +764,8 @@ export function installMockBridge() {
     },
     quitDialogShown: () => { calls.push({ fn: 'quitDialogShown' }) },
     quitDecision: (quit: boolean) => { calls.push({ fn: 'quitDecision', quit }) },
+    heavyRunLimit: async () => 2,
+    heavyRunLimitSet: async (slots: number) => { calls.push({ fn: 'heavyRunLimitSet', slots }); return slots },
     quitSetAsk: (ask: boolean) => { calls.push({ fn: 'quitSetAsk', ask }) },
     // Recorded for the same reason `terminalKill` is (see below): these two are how a press on
     // a DragRegion escapes into the window manager, so "did this control's click get eaten as

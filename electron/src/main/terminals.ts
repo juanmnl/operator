@@ -13,7 +13,7 @@
 import { spawn as ptySpawn, type IPty } from 'node-pty'
 import { randomUUID } from 'node:crypto'
 import { loginShell } from './login-shell'
-import { homedir } from 'node:os'
+import { availableParallelism, homedir } from 'node:os'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { buildArgs, mcpConfigArg } from '../../../src/renderer/lib/launch-args'
@@ -29,6 +29,8 @@ import { allocateCdpPort, cdpLaunchNote, isElectronProject } from './preview-cdp
 import { attributePort, evidenceSnapshot, ownDeepPids, type SessionPort } from './port-attribution'
 import { allocatePort, shouldReleaseCwdPort, provesOwnServer, waitForFree, waitsForPreviousPort, DEV_SERVER_RE, OPERATOR_BINARY_RE, type PreviousPort } from './port-alloc'
 import { writeSessionSettings, writeSessionNote, type SkillMode } from './session-settings'
+import { prepareHeavySlots, vitestCapEnv } from './heavy-slots'
+import { shellQuote } from './shell-quote'
 import { OutputBatcher } from './pty-batch'
 import { portRangesFor, type PortRanges } from './port-ranges'
 import { operatorDir } from './store'
@@ -284,6 +286,9 @@ export class TerminalManager {
     //
     // The fallback to the inline form is deliberate: an unwritable settings directory must cost
     // a lane its env block, never its launch.
+    // The hook that limits heavy runs across lanes (heavy-slots.ts). Left out when its bundle is missing.
+    const heavyEntry = join(app.getAppPath(), 'out', 'main', 'heavy-run-hook.cjs')
+    const hooks = existsSync(heavyEntry) ? prepareHeavySlots(process.execPath, heavyEntry) : null
     const settingsPath = writeSessionSettings(o.sessionId, {
       tui: o.tuiMode,
       env: o.env,
@@ -292,6 +297,7 @@ export class TerminalManager {
       // `?? false` and not `|| undefined`: leaving the key out inherits Claude Code's org
       // default, which is currently auto-ON, and that is exactly the behaviour being fixed.
       remoteControlAtStartup: o.remoteControl ?? false,
+      ...(hooks ? { hooks } : {}),
     })
     const prefix = ['claude', '--settings', settingsPath ?? JSON.stringify({ tui: o.tuiMode })]
     const notes: string[] = []
@@ -375,6 +381,8 @@ export class TerminalManager {
       env.PORT = String(devPort)
     }
     if (cdpPort) env.OPERATOR_CDP_PORT = String(cdpPort)
+    // Fewer Vitest workers per run in a lane. Set before the project's variables, which may override it.
+    Object.assign(env, vitestCapEnv(availableParallelism()))
     // The project's own variables, onto the pty as well as into the settings file. The file is
     // what Claude Code reads for its own subprocesses; the pty env is what the lane's SHELL
     // sees, which is where a user checks with `env | grep`. Set BEFORE the terminal-capability
@@ -1020,10 +1028,6 @@ async function freshReapSnapshot(): Promise<ReapSnapshot> {
   return { ps, tagged }
 }
 
-/** Single-quote for a POSIX shell, mirroring `shell_quote` in lib.rs. */
-function shellQuote(a: string): string {
-  return `'${a.replace(/'/g, `'\\''`)}'`
-}
 
 /** Drop the env a NESTED Claude Code session would inherit from its parent — otherwise a lane
  *  spawned from inside a Claude session believes it IS that session. Mirrors

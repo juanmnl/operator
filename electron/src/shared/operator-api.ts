@@ -118,6 +118,8 @@ export const SPEC: Record<ApiMethod, MethodSpec> = {
   quitDialogShown:        { delivery: 'send',   impl: 'native', rust: 'quit.rs' },
   quitDecision:           { delivery: 'send',   impl: 'native', rust: 'quit.rs' },
   quitSetAsk:             { delivery: 'send',   impl: 'native', rust: 'quit.rs' },
+  heavyRunLimit:          { delivery: 'invoke', impl: 'native' },
+  heavyRunLimitSet:       { delivery: 'invoke', impl: 'native' },
   skillsCatalog:          { delivery: 'invoke', impl: 'native' },
   onUpdateProgress:       { delivery: 'event',  impl: 'native' },
   onUpdateError:          { delivery: 'event',  impl: 'native' },

@@ -49,6 +49,8 @@ const targets = [
   { entryPoints: [resolve(root, 'src/main/index.ts')], outfile: resolve(root, 'out/main/index.cjs') },
   // The lane's MCP server, run as plain Node (see src/main/mcp-serve-entry.ts).
   { entryPoints: [resolve(root, 'src/main/mcp-serve-entry.ts')], outfile: resolve(root, 'out/main/mcp-serve.cjs') },
+  // The lanes' Bash hook, run as plain Node too (see src/main/heavy-run-hook-entry.ts).
+  { entryPoints: [resolve(root, 'src/main/heavy-run-hook-entry.ts')], outfile: resolve(root, 'out/main/heavy-run-hook.cjs') },
   { entryPoints: [resolve(root, 'src/preload/index.ts')], outfile: resolve(root, 'out/preload/index.cjs') },
   // Service workers' preload — the Badging API stub; see preload/service-worker.ts.
   { entryPoints: [resolve(root, 'src/preload/service-worker.ts')], outfile: resolve(root, 'out/preload/service-worker.cjs') },
@@ -61,11 +63,12 @@ if (watch) {
   }
 } else {
   await Promise.all(targets.map((t) => build({ ...common, ...t })))
-  // It runs with ELECTRON_RUN_AS_NODE, where `electron` cannot be required. An import that
+  // These run with ELECTRON_RUN_AS_NODE, where `electron` cannot be required. An import that
   // reaches it would start fine here and fail in every lane, with no tool and no error shown.
-  const mcp = readFileSync(resolve(root, 'out/main/mcp-serve.cjs'), 'utf8')
-  if (/require\(["']electron["']\)/.test(mcp)) {
-    console.error('out/main/mcp-serve.cjs requires "electron"; the MCP server runs as plain Node and cannot load it')
-    process.exit(1)
+  for (const file of ['mcp-serve.cjs', 'heavy-run-hook.cjs']) {
+    if (/require\(["']electron["']\)/.test(readFileSync(resolve(root, 'out/main', file), 'utf8'))) {
+      console.error(`out/main/${file} requires "electron"; it runs as plain Node and cannot load it`)
+      process.exit(1)
+    }
   }
 }
