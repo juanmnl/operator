@@ -88,6 +88,8 @@ export interface Deps {
   getWindow: () => BrowserWindow | null
   /** The needs-you notification and Dock badge (needs-you-notify.ts). */
   needsYou?: NeedsYouNotifier
+  /** The renderer saved the project list: main keeps a copy for the menu bar menu's names. */
+  onProjectsSaved?: (projects: unknown[]) => void
   /** last-run.json (last-run.ts): the previous run's lanes, handed to the renderer at boot. */
   lastRun?: LastRunRecorder
   /** The renderer's lane tabs are back after a launch or reload: release the held dispatches and
@@ -570,7 +572,7 @@ export function registerIpc(d: Deps): void {
       const own = new Set(d.terminals.liveTerminals().map((t) => t.id))
       void store.saveSessions(Array.isArray(sessions) ? stampSessionClaims(sessions, own, process.pid) : sessions)
     },
-    saveProjects: (projects) => { void store.saveProjects(projects) },
+    saveProjects: (projects) => { void store.saveProjects(projects); d.onProjectsSaved?.(projects) },
     saveRoleDefaults: (defaults) => { void store.saveRoleDefaults(defaults) },
     saveTeam: (team) => { void store.saveTeam(team) },
     setActiveSession: () => {},

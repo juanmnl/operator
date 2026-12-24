@@ -12,42 +12,49 @@
 //  2. The icon is a TEMPLATE image: black + alpha, tinted by macOS for the active menu bar and
 //     inverted with the appearance. A coloured icon looks wrong in a light menu bar and
 //     invisible in a dark one.
+//
+// WHAT THE MENU SHOWS is decided in tray-menu.ts (`trayModel`): a "Needs you" section, then one
+// section per project with a row per lane. This file only draws that model with native menu items.
+//
+// THE MENU IS REBUILT ONLY WHEN ITS ROWS WOULD DIFFER. `refresh` runs on every session update from
+// the tailer, several times a second while lanes work. Building an NSMenu each time allocates one
+// native menu per update, and replacing the menu under an open one is how a row moves or the menu
+// closes while the person is reading it. So the model's key is compared first, and a change that
+// arrives while the menu is open waits until it closes.
 import { Menu, Tray, type MenuItemConstructorOptions } from 'electron'
 import { buildDots, frameImage } from './tray-anim'
+import { modelKey, trayModel, type TrayLane, type TrayLaneRow, type TrayModel, type TrayProject } from './tray-menu'
 
-/** What the menu needs to know about a lane — the shape `Transcript.liveLanes()` already
- *  returns, narrowed so the label builder can be tested without a tailer. */
-export interface TrayLane { terminalId: string; project: string; phase: string }
-
-export interface TrayItem { id: string; label: string; enabled: boolean }
-
-/** The session rows of the menu, as data.
- *
- *  Byte-for-byte the Rust's label: `format!("{}  ·  {}", proj, t.last_phase)` — two spaces
- *  around a middle dot, and the RAW phase word, not a prettified one. The rows are sorted by id
- *  so a lane cannot swap places in the menu between two refreshes for no reason; the Rust sorts
- *  the same tuples for the same reason.
- *
- *  "No active sessions" is disabled rather than clickable. Under Tauri it was a normal item
- *  whose id matched no handler, so it already did nothing — this just says so. */
-export function trayLaneItems(lanes: TrayLane[]): TrayItem[] {
-  if (!lanes.length) return [{ id: 'none', label: 'No active sessions', enabled: false }]
-  return lanes
-    .map((l) => ({ id: `session:${l.terminalId}`, label: `${l.project}  ·  ${l.phase}`, enabled: true }))
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-}
+export type { TrayLane, TrayProject } from './tray-menu'
 
 export interface TrayDeps {
   /** Show and focus the main window, recreating it if it is gone — the same answer `activate`
    *  gives, because the window CAN be gone: closing it is not quitting on macOS. */
   showWindow: () => void
+  /** Show the app on this lane, by the renderer's tab key (the notification click's path). A lane
+   *  that has ended since the menu was drawn opens nothing: the window is shown as it is. */
+  openLane: (laneKey: string) => void
   /** `app.quit()`, which fires `before-quit` where the guard vetoes. Injected so the test can
    *  see that the tray asks to quit rather than terminating. */
   quit: () => void
+  /** For the tests: the tray and the menu builder, in place of Electron's. */
+  newTray?: (image: Electron.NativeImage) => TrayLike
+  buildMenu?: (template: MenuItemConstructorOptions[]) => MenuLike
+  image?: () => Electron.NativeImage
 }
 
+/** The parts of Electron's `Tray` and `Menu` used here. */
+export interface TrayLike {
+  setToolTip(tip: string): void
+  setContextMenu(menu: never): void
+  setImage(image: Electron.NativeImage): void
+  isDestroyed(): boolean
+  destroy(): void
+}
+export interface MenuLike { on(event: 'menu-will-show' | 'menu-will-close', cb: () => void): unknown }
+
 export interface OperatorTray {
-  refresh: (lanes: TrayLane[]) => void
+  refresh: (lanes: TrayLane[], projects?: readonly TrayProject[]) => void
   setImage: (image: Electron.NativeImage) => void
   destroy: () => void
 }
@@ -66,39 +73,77 @@ function trayImage(): Electron.NativeImage {
   return frameImage(buildDots(), 'idle', 0)
 }
 
+/** The model as native menu items. Headers are disabled items: macOS draws them as section titles
+ *  that cannot be chosen. Every label is one line; a native menu never wraps one. */
+export function trayTemplate(model: TrayModel, deps: Pick<TrayDeps, 'showWindow' | 'openLane' | 'quit'>): MenuItemConstructorOptions[] {
+  // A lane row shows the app on that lane. A pty with no tab key (not a lane the renderer holds)
+  // can only show the app.
+  const lane = (r: TrayLaneRow): MenuItemConstructorOptions => ({
+    label: r.label,
+    click: () => { if (r.laneKey) deps.openLane(r.laneKey); else deps.showWindow() },
+  })
+  const rows = model.rows.map((r): MenuItemConstructorOptions => {
+    if (r.kind === 'separator') return { type: 'separator' }
+    if (r.kind === 'header' || r.kind === 'empty') return { label: r.label, enabled: false }
+    if (r.kind === 'fold') return { label: r.label, submenu: r.lanes.map(lane) }
+    return lane(r)
+  })
+  return [
+    ...rows,
+    { type: 'separator' },
+    { label: 'Show Operator', click: () => deps.showWindow() },
+    // NOT `role: 'quit'`. See the header.
+    { label: 'Quit Operator', click: () => deps.quit() },
+  ]
+}
+
 /** Build the tray and return the handle the tailer refreshes.
  *
  *  Not called on the `--mcp-serve` path: that process never opens a window and must not put an
  *  icon in the menu bar. */
 export function createTray(deps: TrayDeps): OperatorTray {
-  const tray = new Tray(trayImage())
+  const tray: TrayLike = deps.newTray ? deps.newTray((deps.image ?? trayImage)()) : new Tray(trayImage()) as unknown as TrayLike
+  const buildMenu = deps.buildMenu ?? ((t: MenuItemConstructorOptions[]) => Menu.buildFromTemplate(t) as unknown as MenuLike)
   tray.setToolTip('Operator')
 
-  const build = (lanes: TrayLane[]): Menu => {
-    const template: MenuItemConstructorOptions[] = [
-      { label: 'Show Operator', click: () => deps.showWindow() },
-      { type: 'separator' },
-      ...trayLaneItems(lanes).map((i): MenuItemConstructorOptions => ({
-        label: i.label,
-        enabled: i.enabled,
-        // A session row focuses the app — the same answer `show` gives. Under Tauri it could not
-        // do more (the tray has no way to select a lane in the renderer) and neither can this.
-        click: i.enabled ? () => deps.showWindow() : undefined,
-      })),
-      { type: 'separator' },
-      // NOT `role: 'quit'`. See the header.
-      { label: 'Quit Operator', click: () => deps.quit() },
-    ]
-    return Menu.buildFromTemplate(template)
+  /** The key of the menu on the tray now. */
+  let shownKey = ''
+  /** The menu is open: a newer model waits here until it closes. */
+  let open = false
+  let waiting: TrayModel | null = null
+
+  const apply = (model: TrayModel): void => {
+    if (tray.isDestroyed()) return
+    const key = modelKey(model)
+    // The icon itself is not changed here and carries no number: it stays as it is (user decision,
+    // 2026-12-24). What needs the person is the first section of the menu.
+    if (key !== shownKey) {
+      shownKey = key
+      const menu = buildMenu(trayTemplate(model, deps))
+      menu.on('menu-will-show', () => { open = true })
+      menu.on('menu-will-close', () => {
+        open = false
+        const next = waiting
+        waiting = null
+        // After the close has finished: replacing the menu inside its own close event is the
+        // replacement under an open menu this exists to avoid.
+        if (next) setImmediate(() => apply(next))
+      })
+      // On macOS a tray with a context menu opens it on left click too, which is what
+      // `show_menu_on_left_click(true)` bought under Tauri.
+      tray.setContextMenu(menu as never)
+    }
   }
 
-  // On macOS a tray with a context menu opens it on left click too, which is what
-  // `show_menu_on_left_click(true)` bought under Tauri.
-  tray.setContextMenu(build([]))
+  apply(trayModel([], []))
 
   return {
-    refresh: (lanes) => { if (!tray.isDestroyed()) tray.setContextMenu(build(lanes)) },
+    refresh: (lanes, projects = []) => {
+      const model = trayModel(lanes, projects)
+      if (open) { waiting = model; return }
+      apply(model)
+    },
     setImage: (image) => { if (!tray.isDestroyed()) tray.setImage(image) },
-    destroy: () => { if (!tray.isDestroyed()) tray.destroy() },
+    destroy: () => { waiting = null; if (!tray.isDestroyed()) tray.destroy() },
   }
 }

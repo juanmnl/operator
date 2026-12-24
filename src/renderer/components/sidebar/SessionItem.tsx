@@ -10,6 +10,7 @@ import { effortCode } from '../../lib/effort'
 import { LaneMeta, LaneMetaSeam } from './LaneMeta'
 import { laneMetaRows } from '../../lib/lane-meta'
 import { isKeyboardFocus } from '../../lib/keyboard-focus'
+import { PHASE_WORD } from '../../../shared/lane-names'
 
 interface SessionItemProps {
   session: AgentSession
@@ -51,11 +52,8 @@ export function SessionItem({ session, label, active, effortLevel, labelIsRole, 
 
   // Landing-style uppercase phase word shown on the right of each row (rendered
   // uppercase via CSS). Mirrors the `.sess-phase` label in ../Operator-landing.
-  const PHASE_LABEL: Record<string, string> = {
-    running: 'running', compacting: 'compacting', waiting: 'your turn', asking: 'asking you',
-    approval: 'waiting for approval',
-    idle: 'idle', ended: 'ended', error: 'error',
-  }
+  // The words are shared with the menu bar menu (shared/lane-names).
+  const PHASE_LABEL = PHASE_WORD
   // A lane suspended while idle (lib/idle-suspend) draws as ended, the dimmed orb, and says which
   // kind of ended it is: it comes back when you open it.
   const suspended = status === 'ended' && !!session.suspended

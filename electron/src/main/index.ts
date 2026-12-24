@@ -23,13 +23,13 @@ import { installPreviewInspect, previewApi } from './preview-inspect'
 import { installPreviewCdp, previewCdp } from './preview-cdp'
 import { ownCdpPort } from './preview-cdp-port'
 import { appMenuTemplate } from './app-menu'
-import { createTray, type OperatorTray } from './tray'
+import { createTray, type OperatorTray, type TrayProject } from './tray'
 import { reapOrphanedDevServers } from './reap'
 import { releaseLeasesOf } from './leases'
 import { checkAutoRemoval, reconcileAtBoot, reapOnQuit, releaseWorktreeOnExit, setLivePtyCwds } from './worktree-reap'
 import { CheckoutWatcher } from './checkout-health'
 import { onAppActivated, onWindowFocused } from './activation'
-import { loadSessions, operatorDir } from './store'
+import { loadProjects, loadSessions, operatorDir } from './store'
 import { SentPositions } from './sent-positions'
 import { aggregateState, buildDots, frameImage, startTrayAnimation, type TrayPhase } from './tray-anim'
 import { ClaudeVersionWatcher } from './claude-version'
@@ -55,6 +55,8 @@ let transcript: Transcript | null = null
 let chat: ChatStore | null = null
 let artifacts: ArtifactStore | null = null
 let tray: OperatorTray | null = null
+/** The project list as last loaded or saved, for the menu bar menu's project and role names. */
+let trayProjects: TrayProject[] = []
 let trayPhase: TrayPhase = 'idle'
 let stopTrayAnim: (() => void) | null = null
 let sweepTimer: ReturnType<typeof setInterval> | null = null
@@ -544,15 +546,22 @@ function boot(): void {
     opened: (laneKey) => { const w = win(); if (w) broadcast(w, 'onNeedsYouOpen', laneKey) },
     setBadge: (n) => { app.setBadgeCount(n) },
   })
-  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, mcp: mcpConfig, checkouts, memory: memory ?? undefined, lastRun, needsYou, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release(); needsYou?.rendererReady() } })
+  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, mcp: mcpConfig, checkouts, memory: memory ?? undefined, lastRun, needsYou, onProjectsSaved: (projects) => { trayProjects = (projects as TrayProject[]).filter((p) => p && typeof p.id === 'string'); refreshTray() }, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release(); needsYou?.rendererReady() } })
   mainWindow = createWindow()
 
   // The menu bar. AFTER the window, because "Show Operator" shows it — and it is the one way
   // back to a hidden app, so it must never be the thing that failed to start: a tray that
   // throws (no menu bar at all, a display swapped mid-launch) must not take the app with it.
   try {
-    tray = createTray({ showWindow, quit: () => app.quit() })
+    // `quit` is `app.quit()`: it fires `before-quit`, where QuitGuard asks before ending lanes that
+    // are mid-turn, exactly as ⌘Q does. A lane row opens that lane through the notifier's click path.
+    tray = createTray({ showWindow, openLane: (laneKey) => { if (needsYou) needsYou.open(laneKey); else showWindow() }, quit: () => app.quit() })
     refreshTray()
+    // The names come from projects.json. Read once here; every later save reaches `onProjectsSaved`.
+    void loadProjects().then((projects) => {
+      if (!trayProjects.length) trayProjects = (projects as TrayProject[]).filter((p) => p && typeof p.id === 'string')
+      refreshTray()
+    }).catch(() => { /* an unreadable file reads as no projects: lanes are grouped by folder */ })
     // The icon breathes with the fleet. The animator PULLS `trayPhase` rather than being pushed
     // at, so a missed `sessions` event cannot leave it stuck mid-twinkle.
     const dots = buildDots()
@@ -578,7 +587,12 @@ function showWindow(): boolean {
 function refreshTray(): void {
   if (!tray || !transcript || !terminals) return
   const lanes = transcript.liveLanes((id) => terminals!.isAlive(id))
-  tray.refresh(lanes)
+  // The tailer knows each lane's phase; the terminal table knows its tab key, project and role.
+  const tabs = new Map(terminals.liveLanes().map((l) => [l.terminalId, l]))
+  tray.refresh(lanes.map((l) => {
+    const tab = tabs.get(l.terminalId)
+    return { terminalId: l.terminalId, laneKey: tab?.key, projectId: tab?.projectId ?? (l.projectId || undefined), roleId: tab?.roleId, cwd: tab?.cwd ?? l.project, phase: l.phase }
+  }), trayProjects)
   trayPhase = aggregateState(lanes)
 }
 

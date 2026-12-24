@@ -161,3 +161,39 @@ describe('needs-you notifier', () => {
     expect(calls.badges).toEqual([0])
   })
 })
+
+describe('opening a lane from the menu bar menu', () => {
+  it('shows the window and tells the renderer which lane, like a notification click', () => {
+    const { notifier, calls } = setup()
+    notifier.open('k2')
+    expect(calls).toMatchObject({ showWindow: 1, opened: ['k2'] })
+  })
+
+  it('works while the window has focus, where a notification is never shown', () => {
+    const { notifier, calls } = setup({ focused: true })
+    notifier.open('k2')
+    expect(calls.opened).toEqual(['k2'])
+  })
+
+  it('is held for a window that had to be created, until its renderer is ready', () => {
+    const { notifier, calls } = setup({ showWindow: () => true })
+    notifier.open('k2')
+    expect(calls.opened).toEqual([])
+    notifier.rendererReady()
+    expect(calls.opened).toEqual(['k2'])
+  })
+
+  it('ignores an empty key', () => {
+    const { notifier, calls } = setup()
+    notifier.open('')
+    expect(calls).toMatchObject({ showWindow: 0, opened: [] })
+  })
+})
+
+describe('the body in Notification Center', () => {
+  it('keeps its last two words together, so a wrapped body never ends on a single word', () => {
+    const { notifier, shown } = setup()
+    notifier.notify({ laneKey: 'k', title: 'mantel · Review', body: 'Waiting for you to approve Bash' })
+    expect(shown[0].body).toBe('Waiting for you to approve\u00a0Bash')
+  })
+})

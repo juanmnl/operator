@@ -86,6 +86,7 @@ import { askBeforeQuitEnabled, type LaneIdentity, type QuitRequest } from '../li
 import { chatSignal } from '../lib/chat-signal'
 import { ProjectGallery, type GalleryTab } from '../components/dashboard/ProjectGallery'
 import { Toasts, ToastMessage } from '../components/Toast'
+import { resolveToastSource, type ToastAbout } from '../lib/toast-source'
 import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities } from '../themes'
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
@@ -192,6 +193,8 @@ interface TerminalTab {
 // Height of the actions footer at the bottom of the main view + Canvas panel. The
 // scratch-terminal sheet sits directly above the main footer (bottom = FOOTER_H).
 const FOOTER_H = 34
+/** The window frame's padding under the footer, which the toast stack has to clear as well. */
+const TOAST_FRAME_PAD = 8
 /** Default width (CSS px) of the right side panel. */
 const CONVERSATION_PANEL_W = 460
 /** The root row's gap: rail · card · side panel. */
@@ -686,9 +689,23 @@ export function DashboardView() {
   }, [beginLayoutMove, sidebarCollapsed, cardWFor])
 
   /** Returns the toast's id, for a caller that has to take it down early (the ⌘W arm). */
-  const pushToast = useCallback((message: Omit<ToastMessage, 'id'>): string => {
+  /** Open a lane by terminal id; assigned where `openLane` is defined, further down. */
+  const openLaneByIdRef = useRef<(terminalId: string) => void>(() => {})
+  /** Returns the toast's id, for a caller that has to take it down early (the ⌘W arm).
+   *
+   *  EVERY TOAST SAYS WHAT IT IS ABOUT (`about`, lib/toast-source): the app, a project, or a lane.
+   *  The card names the project first and the lane second, resolved here from the open tabs, so a
+   *  worktree lane reads as its project and role. A toast about a lane that is still open goes to
+   *  that lane when clicked, unless the caller gave its own click. */
+  const pushToast = useCallback((message: Omit<ToastMessage, 'id' | 'source'> & { about: ToastAbout }): string => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-    setToasts((prev) => [...prev, { ...message, id }])
+    const { about, ...rest } = message
+    const { source, terminalId } = resolveToastSource(about, terminalsRef.current, projectsRef.current, (tid) => {
+      const session = sessionsRef.current.find((s) => s.terminalId === tid)
+      return session ? sessionLabel({ session, customName: customNamesRef.current[session.id] }) : undefined
+    })
+    const onClick = rest.onClick ?? (terminalId ? () => openLaneByIdRef.current(terminalId) : undefined)
+    setToasts((prev) => [...prev, { ...rest, id, source, onClick }])
     return id
   }, [])
 
@@ -869,7 +886,7 @@ export function DashboardView() {
           const stuck = orphanTabs(next).filter((t: TerminalTab) => !reportedOrphansRef.current.has(t.id))
           if (stuck.length) {
             for (const t of stuck) reportedOrphansRef.current.add(t.id)
-            pushToast({
+            pushToast({ about: 'app',
               text: `${stuck.length} live agent${stuck.length === 1 ? '' : 's'} could not be linked to a lane`,
               detail: 'They are running but will not receive dispatches. Their session records may be missing a project or role.',
             })
@@ -1178,7 +1195,7 @@ export function DashboardView() {
       // AN AUTOMATIC LIFT WITH NO TRACE IS WHAT MADE THIS INVISIBLE. Even now that only a
       // deliberate action can do it, say so: "why is this back on Active" must always have an
       // answer on screen.
-      pushToast({ text: `${r.name} is back on Active`, detail: 'It was shelved; opening or launching here brought it back.' })
+      pushToast({ about: { projectId: r.id }, text: `${r.name} is back on Active`, detail: 'It was shelved; opening or launching here brought it back.' })
     }
     setProjects((prev) => {
       const existing = prev.find((p) => p.id === r.id)
@@ -1508,7 +1525,7 @@ export function DashboardView() {
     // This delete is persisted and otherwise unrecoverable — the roster, the backlog, the
     // dispatch log and the description all go. The menu already made you click twice; the
     // toast is the way back for the time you meant the item above it.
-    pushToast({
+    pushToast({ about: 'app',
       text: `Forgot ${project.name}`,
       detail: 'Its roster, tasks and notes are gone — the folder itself is untouched.',
       action: { label: 'Undo', run: () => restoreForgottenProject(snap) },
@@ -1556,7 +1573,7 @@ export function DashboardView() {
       : stuck.length
         ? `${stuck.length} still running, so they stay on Active.`
         : 'They keep their rosters, tasks and notes. Launching an agent brings one back.'
-    pushToast({
+    pushToast({ about: only ? { projectId: only.id } : 'app',
       text: only ? `Shelved ${only.name}` : `Shelved ${ids.length} projects`,
       detail,
       action: {
@@ -1616,7 +1633,7 @@ export function DashboardView() {
     const id = project.id
     if (!lanes.length) {
       const t = closeToast(project.name, 0, [])
-      pushToast({ text: t.text, detail: t.detail })
+      pushToast({ about: { projectId: project.id }, text: t.text, detail: t.detail })
       return
     }
 
@@ -1689,7 +1706,7 @@ export function DashboardView() {
     // UNDO: there is nothing to reverse, the ptys are gone. Retry closes the lanes that are still
     // alive, read fresh off the rail when it is pressed.
     const t = closeToast(project.name, lanes.length, stuck.map((s) => sessionLabel({ session: s })))
-    pushToast({
+    pushToast({ about: { projectId: project.id },
       text: t.text,
       detail: t.detail,
       ...(t.retry ? {
@@ -1876,7 +1893,7 @@ export function DashboardView() {
         setTerminals((prev) => prev.map((t) => (t.id === id ? backToSuspended(t, back) : t)))
         void reportSuspended(terminalsRef.current)
       }
-      pushToast({ kind: 'error', text: `${name} exited right after resuming`, detail: back
+      pushToast({ about: { terminalId: id, projectId: tab?.projectId, roleId: tab?.roleId }, kind: 'error', text: `${name} exited right after resuming`, detail: back
         ? 'Its conversation was not found. It stays suspended with its tasks open; close it and start the lane again if it keeps failing.'
         : 'Its tasks were left open. Its conversation may no longer exist.' })
       return
@@ -1922,7 +1939,7 @@ export function DashboardView() {
     // Actionable, so it stays until dismissed: the recovery is to look at the lane, and a toast
     // that disappears on its own would be a notice nobody was guaranteed to see about work
     // nobody is doing.
-    pushToast({
+    pushToast({ about: { terminalId: live?.id, projectId: tab?.projectId, roleId: tab?.roleId },
       text: cause ? `${name} did not get its message` : `${name} never started the task it was sent`,
       // One ellipsised line, minus the action button — about 40 characters land (Toast.tsx).
       detail: cause === 'waited' ? `It stayed busy for ${GATE_WAIT_CAP_MS / 1000} s; not resumed.`
@@ -2014,14 +2031,14 @@ export function DashboardView() {
   const noteDroppedRef = useRef<(lane: Pick<TerminalTab, 'projectId' | 'roleId'>, text: string, dropped: string, how: 'restarted' | 'resumed') => void>(() => {})
   noteDroppedRef.current = (lane, text, dropped, how) => {
     const name = projectsRef.current.find((p) => p.id === lane.projectId)?.roster?.find((r) => r.id === lane.roleId)?.name ?? lane.roleId ?? 'The lane'
-    pushToast({ kind: 'info', text: `Moved to the ${how} ${name} without ${dropped}`, detail: text.slice(0, 60) })
+    pushToast({ about: { projectId: lane.projectId, roleId: lane.roleId }, kind: 'info', text: `Moved to the ${how} ${name} without ${dropped}`, detail: text.slice(0, 60) })
   }
   /** A divert stopped the replay of what the person typed at the lane's suspended pane (review nit):
    *  it is not typed into the new CLI, so the note says so. */
   const noteDraftDroppedRef = useRef<(lane: Pick<TerminalTab, 'projectId' | 'roleId'>, text: string, how: 'restarted' | 'suspended') => void>(() => {})
   noteDraftDroppedRef.current = (lane, text, how) => {
     const name = projectsRef.current.find((p) => p.id === lane.projectId)?.roster?.find((r) => r.id === lane.roleId)?.name ?? lane.roleId ?? 'The lane'
-    pushToast({ kind: 'info', text: `What you typed in ${name} was not carried over when it ${how}`, detail: text.slice(0, 60) })
+    pushToast({ about: { projectId: lane.projectId, roleId: lane.roleId }, kind: 'info', text: `What you typed in ${name} was not carried over when it ${how}`, detail: text.slice(0, 60) })
   }
 
   const logDispatch = useCallback((projectId: string, rec: DispatchRecord) => {
@@ -2102,7 +2119,7 @@ export function DashboardView() {
         for (const id of live) void submitQueue.submit(id, line)
         // The user too when an approval is waiting on this lane, not only when no dispatcher is
         // left to tell (R2-7).
-        if (watch.toastUser || !live.length) pushToast({ text: `${watch.roleName}: ${signal === 'idle' ? 'idle now' : signal === 'took-work' ? 'working again' : signal === 'ended' ? 'ended' : 'still busy'}`, detail: `${line.replace('[Operator] ', '')} A held dispatch to it can be approved again.`, kind: 'info' })
+        if (watch.toastUser || !live.length) pushToast({ about: { terminalId: watch.laneTerminalId, projectId: watch.projectId, roleId: watch.roleId }, text: `${watch.roleName}: ${signal === 'idle' ? 'idle now' : signal === 'took-work' ? 'working again' : signal === 'ended' ? 'ended' : 'still busy'}`, detail: `${line.replace('[Operator] ', '')} A held dispatch to it can be approved again.`, kind: 'info' })
       }
     }, 2000)
     return () => clearInterval(t)
@@ -2140,7 +2157,7 @@ export function DashboardView() {
         ? null
         : roster.find((role) => role.id === r.to.toLowerCase())
       const preview = r.text.length > 60 ? r.text.slice(0, 60) + '…' : r.text
-      toast({
+      toast({ about: { terminalId: srcTab?.id, projectId: project?.id, roleId: srcTab?.roleId },
         text: `${from?.name ?? 'A lane'} replied${to ? ` to ${to.name}` : ''}`,
         kind: 'info',
         detail: preview,
@@ -2207,7 +2224,7 @@ export function DashboardView() {
         if (decision.reason !== 'queued') {
           // 'info', not 'error': a tripped circuit-breaker is the system working. It still needs
           // to be seen, which is what the note is for.
-          toast({ text: `Not delivered to ${to.name}`, kind: 'info', detail: decision.note })
+          toast({ about: { terminalId: srcTab?.id, projectId: project?.id, roleId: srcTab?.roleId }, text: `Not delivered to ${to.name}`, kind: 'info', detail: decision.note })
         }
         return
       }
@@ -2230,7 +2247,7 @@ export function DashboardView() {
         // Was "The full text is in the channel." — false the moment the channel went, and this
         // is the one toast whose whole job is telling you something was lost. The sender's own
         // transcript is where the untruncated text actually survives.
-        toast({ text: `Trimmed a long message to ${to.name}`, kind: 'info', detail: `Only the first ${DELIVER_MAX_CHARS} characters were delivered; the full text is in ${from.name}'s transcript.` })
+        toast({ about: { terminalId: srcTab?.id, projectId: project?.id, roleId: srcTab?.roleId }, text: `Trimmed a long message to ${to.name}`, kind: 'info', detail: `Only the first ${DELIVER_MAX_CHARS} characters were delivered; the full text is in ${from.name}'s transcript.` })
       }
     })
     return () => unsub?.()
@@ -2262,7 +2279,7 @@ export function DashboardView() {
       // means the run ended without the work being seen to finish, and that is exactly true here
       // — more precisely than any other value in the union, since nothing ever started.
       setTaskStatus(pending.projectId, pending.taskId, 'abandoned')
-      pushToast({
+      pushToast({ about: { projectId: pending.projectId },
         text: 'A dispatch was never delivered',
         // The CLI's own sentence, unparaphrased: it names the reason (a stale socket, an unknown
         // agent) far better than a summary of ours would.
@@ -2354,7 +2371,7 @@ export function DashboardView() {
         // stays until dismissed. Not for the kill switch, which the user turned on themselves.
         if (verdict.outcome === 'refused' && verdict.brake && verdict.brake !== 'paused') {
           const fromName = (project.roster ?? []).find((x) => x.id === fromRoleId)?.name ?? fromRoleId
-          toast({
+          toast({ about: { projectId: project?.id, roleId: fromRoleId },
             text: `${fromName} was stopped from dispatching to ${r.lane}`,
             detail: verdict.reason,
             kind: 'info',
@@ -2380,7 +2397,7 @@ export function DashboardView() {
             task: r.body, outcome: 'pending-approval',
           })
           const target = verdict.held.toLabel ?? verdict.held.toRoleId
-          toast({
+          toast({ about: { projectId: project?.id, roleId: fromRoleId },
             text: `${from?.name ?? 'A lane'} wants to dispatch to ${target}`,
             detail: `Needs your approval — see Dispatches.${verdict.held.retires ? ` Approving it now ends ${target}'s released lane and starts a fresh one.` : ''} ${preview}`,
             kind: 'info',
@@ -2405,7 +2422,7 @@ export function DashboardView() {
             })
           }
           else reportUndeliveredRef.current(asleepId, text, 'resume')
-          toast({ text: `Resuming ${r.lane} with a reply`, kind: 'info' })
+          toast({ about: { projectId: project?.id }, text: `Resuming ${r.lane} with a reply`, kind: 'info' })
         } else if (verdict.outcome === 'launching') {
           // LAUNCHING IS OPERATOR'S OWN JOB, and it runs the SAME path the sentinel does rather
           // than a second near-identical one — `deliverDispatchRef` is that path, and reusing it is
@@ -2446,7 +2463,7 @@ export function DashboardView() {
           // unchanged for a release, and without this line there would be no way to tell whether
           // anything had actually moved to the bus.
           console.info(`[dispatch] bus → ${r.lane} (request ${r.id})`)
-          toast({ text: `Routed to ${r.lane} over the session bus`, kind: 'info' })
+          toast({ about: { projectId: project?.id }, text: `Routed to ${r.lane} over the session bus`, kind: 'info' })
         }
         await window.operator.answerDispatch(r.id, {
           outcome: verdict.outcome, address: verdict.to, text: verdict.text,
@@ -2499,7 +2516,7 @@ export function DashboardView() {
       // A dispatch that cannot be routed is still a thing that HAPPENED. It gets a toast so a
       // human sees it now, and a dispatch-log row so it is still there tomorrow.
       if (!project) {
-        toast({
+        toast({ about: 'app',
           text: 'A dispatch could not be routed',
           detail: srcTab
             ? `The lane that sent it isn't attached to a project, so there is no roster to route "${roleToken}" against.`
@@ -2560,7 +2577,7 @@ export function DashboardView() {
         // track it as running on the lane (with its dir, so the diff link resolves)
         addRunning(project.id, d.task, role.id, tab.id, { cwd: tab.cwd, sourceCwd: tab.sourceCwd, worktreeBranch: tab.worktreeBranch, worktreeBase: tab.worktreeBase }, source, taskFrom)
         record('sent')
-        toast({ text: `Dispatched to ${role.name}`, kind: 'info', detail: preview })
+        toast({ about: { projectId: project.id, roleId: role.id }, text: `Dispatched to ${role.name}`, kind: 'info', detail: preview })
       } else if (route.kind === 'finishing') {
         // Released its worktree, still mid-turn. Not ended and not typed into. A watch sends ONE
         // message when the lane is idle (lib/retire-watch); a repeat while it is open types
@@ -2574,12 +2591,12 @@ export function DashboardView() {
         // took the card out of Waiting with no button left (review M3). The watch tells the
         // user with a toast when it can be approved again.
         if (!out.record) {
-          toast({ text: `${route.role.name} is still finishing — not delivered`, kind: 'info', detail: `It stays in Waiting; Operator will tell you when it can be approved again. ${preview}` })
+          toast({ about: { projectId: project.id, roleId: route.role.id }, text: `${route.role.name} is still finishing — not delivered`, kind: 'info', detail: `It stays in Waiting; Operator will tell you when it can be approved again. ${preview}` })
           return
         }
         record(out.record.outcome, out.record.note)
         if (out.feedback) {
-          toast({ text: `${route.role.name} is finishing — not dispatched`, kind: 'info', detail: preview })
+          toast({ about: { projectId: project.id, roleId: route.role.id }, text: `${route.role.name} is finishing — not dispatched`, kind: 'info', detail: preview })
           feedback(out.feedback)
         }
       } else if (route.kind === 'queue' || route.kind === 'create' || route.kind === 'retire') {
@@ -2674,13 +2691,13 @@ export function DashboardView() {
                   void submitQueue.submit(retiring.id, d.task)
                   if (queuedId) markTasksRunning(project.id, [queuedId], retiring.id, laneOf(retiring))
                   setDispatchOutcome(project.id, id, 'sent', role.id)
-                  toast({ text: `${role.name} took new work — not retired`, kind: 'info', detail: `No fresh lane was started; the task was sent into that lane. ${preview}` })
+                  toast({ about: { projectId: project.id, roleId: role.id }, text: `${role.name} took new work — not retired`, kind: 'info', detail: `No fresh lane was started; the task was sent into that lane. ${preview}` })
                   feedback(`"${role.name}" took new work before Operator could end it, so it was NOT retired and NO fresh lane was started. Your task was sent into that lane instead.`)
                   return { tab: oldTab, via: 'old-lane' }
                 }
                 if (next === 'leave-queued') {
                   setDispatchOutcome(project.id, id, 'not-retired', role.id)
-                  toast({ text: `Could not confirm ${role.name}'s state — not retired`, kind: 'error', detail: `No fresh lane was started; the task is queued for ${role.name}. ${preview}` })
+                  toast({ about: { projectId: project.id, roleId: role.id }, text: `Could not confirm ${role.name}'s state — not retired`, kind: 'error', detail: `No fresh lane was started; the task is queued for ${role.name}. ${preview}` })
                   feedback(`Operator could not confirm the state of "${role.name}", so it was left running and NO fresh lane was started. Your task is queued for ${role.name} on the Team tab; do not dispatch it again.`)
                   return { via: 'not-retired' }
                 }
@@ -2699,7 +2716,7 @@ export function DashboardView() {
               // THE TASK SURVIVES A FAILED LAUNCH, and so do the dispatches that joined it: they
               // resolve to no tab and queue their own task (review L1).
               console.warn('[dispatch] launch failed', e)
-              toast({ text: `Could not launch ${role.name}`, kind: 'error', detail: `The task was queued instead. ${String(e)}` })
+              toast({ about: { projectId: project.id, roleId: role.id }, text: `Could not launch ${role.name}`, kind: 'error', detail: `The task was queued instead. ${String(e)}` })
               if (!queuedId) trackOrQueue(undefined)
               setDispatchOutcome(project.id, id, 'queued', role.id)
               return { via: 'failed' }
@@ -2709,7 +2726,7 @@ export function DashboardView() {
           void launch.finally(() => launchingLanesRef.current.delete(key))
         }
         const resuming = route.kind === 'queue' && !!route.suspended
-        toast({
+        toast({ about: { projectId: project.id, roleId: role.id },
           text: retiring ? (approving ? `Approved — ending ${role.name}'s released lane and relaunching it` : `Relaunching ${role.name}`) : resuming ? `Resuming ${role.name}` : `Launching ${role.name}`,
           kind: 'info', detail: preview,
         })
@@ -2734,7 +2751,7 @@ export function DashboardView() {
         // already live — the Comms log on the Team tab, with route and dismiss — carrying its own
         // reason.
         record('unassigned')
-        toast({ text: `No "${d.role}" lane — waiting for you`, kind: 'info', detail: preview })
+        toast({ about: { projectId: project.id }, text: `No "${d.role}" lane — waiting for you`, kind: 'info', detail: preview })
         feedback(`No lane named "${d.role}" exists in this project, so your task was NOT queued — it is in the Comms log on the project's Team tab for the user to route or dismiss. Name one of the project's actual lanes, or ask the user.`)
       }
   }
@@ -2754,7 +2771,7 @@ export function DashboardView() {
       // live tab missing `projectId` is invisible to routing, and six el-encanto lanes sat in
       // that state with "the only signal was the user noticing they had gone quiet".
       if (!project) {
-        toast({
+        toast({ about: 'app',
           text: 'A dispatch could not be routed',
           detail: srcTab
             ? `"${srcTab.roleId ?? 'A lane'}" isn't attached to a project, so its dispatch has no roster to route against.`
@@ -2790,7 +2807,7 @@ export function DashboardView() {
         if (srcTab) {
           void submitQueue.submit(srcTab.id, `[Operator] Held for approval: only the coordinator dispatches work directly. Your task for "${toRole?.name ?? d.role}" is in this project's dispatch log awaiting the user's approval — it has NOT been delivered. Recommend it in your report rather than dispatching it.`)
         }
-        toast({
+        toast({ about: { terminalId: srcTab?.id, projectId: project?.id, roleId: srcTab?.roleId },
           text: `${from?.name ?? 'A lane'} wants to dispatch to ${toRole?.name ?? d.role}`,
           detail: `Needs your approval — see Dispatches.${route.kind === 'retire' ? ` Approving it now ends ${route.role.name}'s released lane and starts a fresh one.` : ''} ${preview}`,
           kind: 'info',
@@ -3028,7 +3045,7 @@ export function DashboardView() {
               // later, so it announces itself and stays until dismissed (an `action` toast does).
               // Undo restores the pre-prune rosters and leaves the flag SET — undo means "keep
               // them", so the next launch must not prune them again.
-              pushToast({
+              pushToast({ about: 'app',
                 text: `Tidied ${prune.lanes} unused lane${prune.lanes === 1 ? '' : 's'} from ${prune.touched} project${prune.touched === 1 ? '' : 's'}`,
                 // The detail line is ONE line with an ellipsis (Toast.tsx) and the Undo button eats
                 // into it: ~40 characters land, so this says why and lets the button say the rest.
@@ -3117,7 +3134,7 @@ export function DashboardView() {
       // No Undo, deliberately: by construction this changed no lane's effective config, so there
       // is nothing to undo. It is worth SAYING because the settings moved house — the place to
       // change them is now the lane itself.
-      pushToast({
+      pushToast({ about: 'app',
         text: `${preview.pins} agent setting${preview.pins === 1 ? '' : 's'} moved onto ${preview.lanes} lane${preview.lanes === 1 ? '' : 's'}`,
         kind: 'info',
         // Names exactly the fields this can write. It briefly named a fourth, `permissionMode`,
@@ -3338,7 +3355,7 @@ export function DashboardView() {
     if (n) parts.push(h.dispatches.map((d) => `${d.role}: ${d.task.length > 80 ? `${d.task.slice(0, 80)}…` : d.task}`).join(' · '))
     if (h.replies.length) parts.push(`${h.replies.length} ${h.replies.length === 1 ? 'reply is' : 'replies are'} in the channel and were not typed into ${h.replies.length === 1 ? 'its lane' : 'their lanes'}.`)
     if (h.dropped) parts.push(`${h.dropped} older ${h.dropped === 1 ? 'event was' : 'events were'} dropped.`)
-    pushToast({
+    pushToast({ about: 'app',
       text: n
         ? `${n} ${n === 1 ? 'dispatch' : 'dispatches'} arrived while the window was closed, not\u00a0sent`
         : 'Lane messages arrived while the window was\u00a0closed',
@@ -3471,7 +3488,7 @@ export function DashboardView() {
         return
       }
       setSavedSessions(kept)
-      pushToast({
+      pushToast({ about: 'app',
         text: `Pruned ${dropped.length} duplicate lane record${dropped.length === 1 ? '' : 's'}`,
         detail: 'Older duplicates of a lane that already had a newer session. Backed up first.',
         kind: 'info',
@@ -3830,7 +3847,7 @@ export function DashboardView() {
     // cannot see is how a "Start all" quietly becomes "start some".
     const { fresh, stale } = opts?.force ? { fresh: queued, stale: [] as ProjectTask[] } : splitStale(queued, Date.now())
     if (stale.length) {
-      pushToast({
+      pushToast({ about: { projectId: project.id },
         text: `${stale.length} stale task${stale.length > 1 ? 's' : ''} held back`,
         kind: 'info',
         detail: describeSkipped(stale, Date.now()),
@@ -3856,7 +3873,7 @@ export function DashboardView() {
           }))
         } else {
           for (const t of tasks) assignProjectTask(project.id, t.id, undefined)
-          pushToast({ text: `No "${roleId}" lane — ${tasks.length} task${tasks.length > 1 ? 's' : ''} moved to "Queued for no lane" on Team`, kind: 'info' })
+          pushToast({ about: { projectId: project.id }, text: `No "${roleId}" lane — ${tasks.length} task${tasks.length > 1 ? 's' : ''} moved to "Queued for no lane" on Team`, kind: 'info' })
           continue
         }
       }
@@ -3875,7 +3892,7 @@ export function DashboardView() {
         deliveryStateRef.current = resetChainFor(deliveryStateRef.current, laneKey(project.id, lane.id))
         void handleLaunchRole(project, lane, message, false, { focus: false }).then((back) => {
           if (back) markTasksRunning(project.id, ids, back.id, laneOf(back))
-          else pushToast({ text: `${lane.name} did not resume`, kind: 'error', detail: `${ids.length === 1 ? 'Its task is' : `Its ${ids.length} tasks are`} still queued.` })
+          else pushToast({ about: { projectId: project.id, roleId: lane.id }, text: `${lane.name} did not resume`, kind: 'error', detail: `${ids.length === 1 ? 'Its task is' : `Its ${ids.length} tasks are`} still queued.` })
         }).finally(() => { for (const id of ids) wakingTasksRef.current.delete(id) })
       } else {
         void handleLaunchRole(project, role, undefined, false, { focus: false }) // picks up its queue
@@ -3894,7 +3911,7 @@ export function DashboardView() {
     const task = project.tasks?.find((t) => t.id === taskId)
     if (plan.kind === 'none' || !task) return
     if (plan.kind === 'held') {
-      pushToast({
+      pushToast({ about: { projectId },
         text: `Held — ${plan.days} days old`,
         kind: 'info',
         detail: task.text.slice(0, 60),
@@ -3917,8 +3934,8 @@ export function DashboardView() {
       void handleLaunchRole(project, plan.role, task.text, false, { focus: false }).then((tab) => {
         if (tab) {
           markTasksRunning(project.id, [task.id], tab.id, laneOf(tab))
-          pushToast({ text: `Sent to ${plan.role.name}`, kind: 'info', detail: task.text.slice(0, 60) })
-        } else pushToast({ text: `${plan.role.name} did not resume`, kind: 'error', detail: 'The task is still queued.' })
+          pushToast({ about: { projectId, roleId: plan.role.id }, text: `Sent to ${plan.role.name}`, kind: 'info', detail: task.text.slice(0, 60) })
+        } else pushToast({ about: { projectId, roleId: plan.role.id }, text: `${plan.role.name} did not resume`, kind: 'error', detail: 'The task is still queued.' })
       }).finally(() => { wakingTasksRef.current.delete(task.id) })
       return
     } else {
@@ -3929,7 +3946,7 @@ export function DashboardView() {
       deliveryStateRef.current = resetChainFor(deliveryStateRef.current, laneKey(project.id, plan.role.id))
       void handleLaunchRole(project, plan.role, undefined, false, { focus: false }) // picks up its queue
     }
-    pushToast({ text: `Sent to ${plan.role.name}`, kind: 'info', detail: task.text.slice(0, 60) })
+    pushToast({ about: { projectId, roleId: plan.role.id }, text: `Sent to ${plan.role.name}`, kind: 'info', detail: task.text.slice(0, 60) })
   }, [dispatchToRole, handleLaunchRole, markTasksRunning, pushToast])
 
   // The toast actions above re-enter these, and a `useCallback` cannot reference itself in its
@@ -3989,13 +4006,13 @@ export function DashboardView() {
       const plan = restoreCwdPlan(saved, cwdGone, releasedKeysRef.current)
       if (plan === 'released') {
         // Finished: it called worktree_done and its worktree is gone. Not rebuilt (R2-1).
-        if (!opts?.quiet) pushToast({ kind: 'info', text: `${saved.customName || saved.roleId || 'This lane'} finished`, detail: 'It released its worktree with worktree_done, so the worktree is not rebuilt.' })
+        if (!opts?.quiet) pushToast({ about: { projectId: saved.projectId, roleId: saved.roleId }, kind: 'info', text: `${saved.customName || saved.roleId || 'This lane'} finished`, detail: 'It released its worktree with worktree_done, so the worktree is not rebuilt.' })
         return 'released'
       }
       // NOTHING TO RESUME (QA D2): `--resume` of a session never given a turn prints "No
       // conversation found" and exits. The row is kept; the resume card no longer offers it.
       if (resume && saved.claudeSessionId && await hasConversation(saved.resumeInto ?? saved.claudeSessionId, saved.projectId) === false) {
-        pushToast({ kind: 'error', text: `Could not resume ${saved.customName || saved.roleId || 'this lane'}`, detail: 'It never took a turn, so there is no conversation to resume. Start the lane again from the Team tab.' })
+        pushToast({ about: { projectId: saved.projectId, roleId: saved.roleId }, kind: 'error', text: `Could not resume ${saved.customName || saved.roleId || 'this lane'}`, detail: 'It never took a turn, so there is no conversation to resume. Start the lane again from the Team tab.' })
         return 'failed'
       }
       if (plan === 'rebuild' && saved.worktreeBranch && saved.sourceCwd) {
@@ -4117,7 +4134,7 @@ export function DashboardView() {
     for (const s of toRestore) {
       if (await handleRestoreSession(s, true, { ...opts, quiet: true }) === 'released') finished.push(s.customName || s.roleId || s.key)
     }
-    if (finished.length) pushToast({ kind: 'info', text: `${finished.length} finished lane${finished.length > 1 ? 's' : ''} not resumed`, detail: `${finished.join(', ')}: released ${finished.length > 1 ? 'their worktrees' : 'its worktree'} with worktree_done.` })
+    if (finished.length) pushToast({ about: { projectId }, kind: 'info', text: `${finished.length} finished lane${finished.length > 1 ? 's' : ''} not resumed`, detail: `${finished.join(', ')}: released ${finished.length > 1 ? 'their worktrees' : 'its worktree'} with worktree_done.` })
   }, [handleRestoreSession, pushToast])
 
   const forgetSavedSession = useCallback((key: string) => {
@@ -4222,7 +4239,7 @@ export function DashboardView() {
           console.warn('Worktree removal failed:', result?.error ?? 'no result')
           // Shown, not only logged: a refusal now means git did not vouch for the folder (broken
           // .git, not a worktree of this repo, locked), and it stays on disk for Settings to handle.
-          pushToast({
+          pushToast({ about: { terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId },
             text: `Kept the worktree folder for ${tab.worktreeBranch}`,
             detail: `${result?.error ?? 'No answer from the removal.'} Remove it from Settings → Worktrees if you no longer need it.`,
             kind: 'error',
@@ -4318,7 +4335,7 @@ export function DashboardView() {
       if (announce) {
         for (const g of newlyGone(prev, list)) {
           const launched = terminalsRef.current.find((t) => t.id === g.terminalId)?.worktreeBranch
-          pushToast({ text: checkoutGoneLabel(g, launched), kind: 'error', detail: checkoutGoneDetail(g, launched) })
+          pushToast({ about: { terminalId: g.terminalId }, text: checkoutGoneLabel(g, launched), kind: 'error', detail: checkoutGoneDetail(g, launched) })
         }
       }
       prev = list
@@ -4572,13 +4589,13 @@ export function DashboardView() {
         // The old process is gone and nothing replaced it. Leave the tab in the state any exited
         // lane is in; its saved row is untouched, so it can still be resumed.
         setTerminals((prev) => prev.map((t) => (t.id === terminalId ? { ...t, ended: true } : t)))
-        pushToast({ kind: 'error', text: 'Restart failed', detail: 'The lane ended but did not start again. It can still be resumed from its project.' })
+        pushToast({ about: { terminalId }, kind: 'error', text: 'Restart failed', detail: 'The lane ended but did not start again. It can still be resumed from its project.' })
         return
       }
       submitQueue.busy(terminalId, false)
     } catch (e) {
       console.warn('Lane restart failed:', e)
-      pushToast({ kind: 'error', text: 'Restart failed', detail: String(e) })
+      pushToast({ about: { terminalId }, kind: 'error', text: 'Restart failed', detail: String(e) })
       if (held) {
         submitQueue.divert(terminalId, undefined)
         for (const { text } of moved.splice(0)) reportUndeliveredRef.current(terminalId, text, 'ended', tab)
@@ -4721,7 +4738,7 @@ export function DashboardView() {
       // suspend tick's transcript rule. `--resume` would print "No conversation found" and exit.
       if (await hasConversation(tab.resumeInto ?? tab.resumeSessionId, tab.projectId) === false) {
         wakeFailedRef.current.add(tab.key)
-        pushToast({ kind: 'error', text: `Could not resume ${name}`, detail: 'It was suspended before its first turn, so there is no conversation to resume. It stays suspended; close it and start the lane again.' })
+        pushToast({ about: { terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId }, kind: 'error', text: `Could not resume ${name}`, detail: 'It was suspended before its first turn, so there is no conversation to resume. It stays suspended; close it and start the lane again.' })
         return null
       }
       // The worktree is kept while suspended, but a person can still remove it. A worktree lane is
@@ -4734,7 +4751,7 @@ export function DashboardView() {
           : null
         if (!made || 'error' in made) {
           wakeFailedRef.current.add(tab.key)
-          pushToast({ kind: 'error', text: `Could not resume ${name}`, detail: `Its folder ${tab.cwd} is gone and could not be rebuilt. It stays suspended.` })
+          pushToast({ about: { terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId }, kind: 'error', text: `Could not resume ${name}`, detail: `Its folder ${tab.cwd} is gone and could not be rebuilt. It stays suspended.` })
           return null
         }
         cwd = made.path
@@ -4742,7 +4759,7 @@ export function DashboardView() {
       const next = await spawnInPlace(tab, tab.resumeSessionId, { initialPrompt: first, cwd, resumeInto: tab.resumeInto })
       if (!next) {
         wakeFailedRef.current.add(tab.key)
-        pushToast({ kind: 'error', text: `Could not resume ${name}`, detail: 'Its CLI did not start. It stays suspended; open it to try again.' })
+        pushToast({ about: { terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId }, kind: 'error', text: `Could not resume ${name}`, detail: 'Its CLI did not start. It stays suspended; open it to try again.' })
         return null
       }
       wakeFailedRef.current.delete(tab.key)
@@ -4760,7 +4777,7 @@ export function DashboardView() {
       return next
     } catch (e) {
       wakeFailedRef.current.add(tab.key)
-      pushToast({ kind: 'error', text: `Could not resume ${name}`, detail: String(e) })
+      pushToast({ about: { terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId }, kind: 'error', text: `Could not resume ${name}`, detail: String(e) })
       return null
     } finally {
       setWakingKeys((prev) => { const n = new Set(prev); n.delete(tab.key); return n })
@@ -4952,7 +4969,7 @@ export function DashboardView() {
     const why = skipped || (now
       ? suspendDecision({ ...now, conversation: now.conversation ?? lane.conversation, devServer: await suspendFreshRef.current.readDevServer(terminalId) }, Date.now(), 'now').why
       : 'not running')
-    pushToast({ text: `${name} keeps running`, detail: `Not suspended: ${why}.` })
+    pushToast({ about: { terminalId }, text: `${name} keeps running`, detail: `Not suspended: ${why}.` })
   }
   /** The running lanes for the Tuning page's Memory section: a name, and the idle rules' own reason
    *  each is still running at the configured threshold. Read from refs at each call. */
@@ -5196,7 +5213,7 @@ export function DashboardView() {
           retiringRef.current.add(id)
           void handleCloseSessionRef.current(session, undefined, { auto: true })
             .then((out) => {
-              if (out === 'closed') pushToast({ text: `Closed ${name} — released its worktree`, kind: 'info', detail: 'Ended, not suspended: the next dispatch to it starts a fresh lane in a new worktree.' })
+              if (out === 'closed') pushToast({ about: { terminalId: lane.terminalId, projectId: lane.projectId, roleId: lane.roleId }, text: `Closed ${name} — released its worktree`, kind: 'info', detail: 'Ended, not suspended: the next dispatch to it starts a fresh lane in a new worktree.' })
             })
             .catch((e) => console.warn('[lanes] close of a released lane failed', e))
             .finally(() => retiringRef.current.delete(id))
@@ -5206,9 +5223,9 @@ export function DashboardView() {
         // TWO OUTCOMES, SAID DIFFERENTLY — silence must never read as success. The reported one
         // is routine housekeeping; the quiet one is a lane that never called `task_status`, and
         // that is a fact about the lane worth seeing.
-        pushToast(reason === 'reported-done'
+        pushToast({ about: { terminalId: lane.terminalId, projectId: lane.projectId, roleId: lane.roleId }, ...(reason === 'reported-done'
           ? { text: `Closed ${name} — reported done`, kind: 'info', detail: 'Suspended, not gone: re-dispatching resumes the same thread on its branch.' }
-          : { text: `${name} went quiet — closed`, kind: 'info', detail: 'It never reported a task done. Its work is marked abandoned, not done; the thread is still resumable.' })
+          : { text: `${name} went quiet — closed`, kind: 'info', detail: 'It never reported a task done. Its work is marked abandoned, not done; the thread is still resumable.' }) })
       }
       // Paced, never silently capped (lib/lane-lifecycle) — the rest go on the next tick.
       if (plan.deferred) console.info(`[lanes] ${plan.deferred} more eligible to close; pacing to the next tick`)
@@ -5649,14 +5666,14 @@ export function DashboardView() {
       setInstallState((prev) => installProgressed(prev, percent, transferred, total))
       // Coarse steps only. A toast per percent is a stream, not information.
       if (percent > 0 && percent < 100 && percent % 25 !== 0) return
-      pushToast({
+      pushToast({ about: 'app',
         text: percent >= 100 ? 'Update downloaded' : `Downloading update… ${percent}%`,
         kind: 'info',
       })
     })
     const offError = window.operator.onUpdateError?.((message) => {
       setInstallState(installFailed(message))
-      pushToast({ text: 'Update failed', detail: message, kind: 'error' })
+      pushToast({ about: 'app', text: 'Update failed', detail: message, kind: 'error' })
     })
     return () => { offProgress?.(); offError?.() }
   }, [pushToast])
@@ -5675,17 +5692,17 @@ export function DashboardView() {
     window.operator.checkUpdate?.().then((u) => {
       if (!u) {
         setAvailableUpdate(null)
-        if (manual) pushToast({ text: "Operator is up to date", kind: 'success' })
+        if (manual) pushToast({ about: 'app', text: "Operator is up to date", kind: 'success' })
         return
       }
       setAvailableUpdate(u)
-      pushToast({
+      pushToast({ about: 'app',
         text: `Update ${u.version} available`,
         detail: 'Install and restart Operator.',
         action: { label: 'Install & Restart', run: startInstall },
       })
     }).catch(() => {
-      if (manual) pushToast({ text: 'Update check failed', detail: 'Could not reach the releases feed.', kind: 'error' })
+      if (manual) pushToast({ about: 'app', text: 'Update check failed', detail: 'Could not reach the releases feed.', kind: 'error' })
     })
   }, [pushToast, startInstall])
 
@@ -6076,12 +6093,11 @@ export function DashboardView() {
         window.operator.worktreeStatus(tab.cwd).then((status) => {
           if (!status.valid || status.changes === 0) return
           notifiedRef.current.add(key)
-          pushToast({
-            text: `Ready for review — ${session.projectName}`,
+          pushToast({ about: { terminalId: tab.id },
+            text: 'Ready for review',
             detail: `${status.changes} change${status.changes === 1 ? '' : 's'} on ${tab.worktreeBranch}`,
             kind: 'info',
-            // Clicking the notification jumps straight to the session it's about.
-            onClick: () => handleSelectSession(session),
+            // Clicking it opens the lane, in its own project (the default click for a lane's toast).
           })
         })
       }
@@ -6163,7 +6179,7 @@ export function DashboardView() {
     if (action === 'arm') {
       if (armed) dismissToast(armed.toastId)
       const name = sessionLabel({ session: active, role: roleOf(active), customName: customNames[active.id] })
-      const toastId = pushToast({ text: again(name) })
+      const toastId = pushToast({ about: { terminalId: active.terminalId }, text: again(name) })
       closeKeyArmRef.current = { terminalId: active.terminalId, until: Date.now() + CONFIRM_MS, toastId }
       setTimeout(() => dismissToast(toastId), CONFIRM_MS)
       return
@@ -6193,6 +6209,7 @@ export function DashboardView() {
   }
   const openLaneRef = useRef(openLane)
   openLaneRef.current = openLane
+  openLaneByIdRef.current = openLane
   /** ⌘J and the palette: open the next lane that needs you, across every project (lib/needs-you):
    *  lanes asking first, then coordinators that asked you something, then any coordinator between
    *  turns; wraps. A short toast when there is none. */
@@ -6202,7 +6219,7 @@ export function DashboardView() {
         (id) => notifyBookRef.current.turnFloor?.[id])
     const next = nextNeedsYou(needsYouQueue(lanes, projectsRef.current.map((p) => p.id)), activeTerminalIdRef.current)
     if (next) openLane(next.terminalId)
-    else pushToast({ text: 'No lane needs you right now' })
+    else pushToast({ about: 'app', text: 'No lane needs you right now' })
   }
 
   // Global keyboard shortcuts: Cmd+N new session, Cmd+W close active session,
@@ -6334,9 +6351,9 @@ export function DashboardView() {
   const activeSessionTerminalId = activeSession?.terminalId
   const handleDumpBuffer = useCallback(async () => {
     const tid = activeSessionTerminalId ?? activeTerminalId
-    if (!tid) { pushToast({ text: 'No active terminal to dump', kind: 'error' }); return }
+    if (!tid) { pushToast({ about: 'app', text: 'No active terminal to dump', kind: 'error' }); return }
     const term = getTerminal(tid)
-    if (!term) { pushToast({ text: 'Terminal buffer not available', kind: 'error' }); return }
+    if (!term) { pushToast({ about: 'app', text: 'Terminal buffer not available', kind: 'error' }); return }
 
     const buf = term.buffer.active
     const rows = term.rows
@@ -6370,9 +6387,9 @@ export function DashboardView() {
       // dirs — reused here so the diagnostic needs no new bridge/Rust surface.
       const path = `${await window.operator.operatorHome()}/terminal-dumps/${shortId}-${shortTid}-${ts}.txt`
       await window.operator.folderPrefsSaveMd(path, content)
-      pushToast({ text: 'Terminal buffer dumped', kind: 'success', detail: path })
+      pushToast({ about: 'app', text: 'Terminal buffer dumped', kind: 'success', detail: path })
     } catch (e) {
-      pushToast({ text: 'Buffer dump failed', kind: 'error', detail: String(e) })
+      pushToast({ about: 'app', text: 'Buffer dump failed', kind: 'error', detail: String(e) })
     }
   }, [activeSessionKey, activeSessionTerminalId, activeTerminalId, pushToast])
 
@@ -6830,7 +6847,7 @@ export function DashboardView() {
       //
       // A LAUNCH with lanes to offer says it on the overview's resume card instead: a toast is gone
       // in seconds, and it only ever spoke for the focused project.
-      if (line && !(kind === 'launch' && carriedKeys.length)) pushToast({ text: kind === 'launch' ? 'Where you left off' : 'Picked up where you left off', kind: 'info', detail: line })
+      if (line && !(kind === 'launch' && carriedKeys.length)) pushToast({ about: 'app', text: kind === 'launch' ? 'Where you left off' : 'Picked up where you left off', kind: 'info', detail: line })
 
       // AUTO-RESUME — off by default, and deliberately so: reopening the app should not silently
       // spawn six processes, six worktrees and six dev ports. When it is on, it runs the SAME
@@ -6847,7 +6864,7 @@ export function DashboardView() {
       if (previous?.autoResume && !crashed.length) crashResumeDone()
       if (crashed.length) {
         const { text, detail } = describeCrashResume(crashed, projects)
-        pushToast({ text, kind: 'info', detail })
+        pushToast({ about: 'app', text, kind: 'info', detail })
         void runResumeQueueRef.current(crashed).finally(crashResumeDone)
       } else if (resumeOnLaunchEnabled() && settled.projectId && resumable.length) {
         // In the BACKGROUND on a launch: the lanes start, the overview stays on screen. The resume
@@ -7415,7 +7432,7 @@ export function DashboardView() {
         onVisitEnd={endPreviewVisit}
         projectId={projId}
         projectName={projects.find((p) => p.id === projId)?.name ?? session.projectName}
-        onToast={pushToast}
+        onToast={(m) => pushToast({ ...m, about: { terminalId: session.terminalId, projectId: projId } })}
         // A note's screenshots are pasted first (Claude Code attaches a pasted image path as
         // `[Image #N]`), in the same write step as the text, which submits them as one prompt.
         onDispatch={session.terminalId ? (text, images) => {
@@ -8175,7 +8192,9 @@ export function DashboardView() {
 
       {/* The hover card for links in the lane terminal: one for the app (lib/terminal-link-card). */}
       <TerminalLinkCard />
-      <Toasts messages={toasts} onDismiss={dismissToast} onDismissAll={dismissAllToasts} />
+      {/* Bottom right, above the footer and the memory banner when it is shown (FRAME_PAD is the
+          window frame under the footer). */}
+      <Toasts messages={toasts} onDismiss={dismissToast} onDismissAll={dismissAllToasts} bottom={TOAST_FRAME_PAD + FOOTER_H + (pressureShown ? MEMORY_BANNER_H : 0)} />
     </div>
     </PageBackProvider>
   )

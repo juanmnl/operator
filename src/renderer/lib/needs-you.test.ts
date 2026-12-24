@@ -251,6 +251,33 @@ describe('needsYouLanes', () => {
   })
 })
 
+describe('the project a notification names', () => {
+  const sessions = [{ terminalId: 't1', projectName: 'mantel-7f5340', status: 'active', phase: 'asking', question: 'Which branch?' }] as never
+  const roster = [{ id: 'review', name: 'Review' }]
+
+  it('a worktree lane is named by its project and role, not by its folder', () => {
+    const tabs = [{ id: 't1', key: 'k1', cwd: '/Users/x/.operator/worktrees/mantel-7f5340', projectId: 'p1', roleId: 'review' }]
+    const [lane] = needsYouLanes(tabs, sessions, [{ id: 'p1', name: 'mantel', path: '/Users/x/Developer/mantel', roster }], (_s, role) => role?.name ?? 'Session')
+    expect(noticeFor(lane, 'asking')).toEqual({ terminalId: 't1', laneKey: 'k1', title: 'mantel · Review', body: 'Which branch?' })
+  })
+
+  it('a worktree lane whose project is not known is named by the project part of its folder', () => {
+    const tabs = [{ id: 't1', key: 'k1', cwd: '/Users/x/.operator/worktrees/mantel-7f5340' }]
+    const [lane] = needsYouLanes(tabs, sessions, [], () => 'Session')
+    expect(noticeFor(lane, 'asking').title).toBe('mantel · Session')
+  })
+
+  it('two projects with the same name are told apart in the title', () => {
+    const tabs = [{ id: 't1', key: 'k1', cwd: '/Users/x/clients/mantel', projectId: 'p2', roleId: 'review' }]
+    const projects = [
+      { id: 'p1', name: 'mantel', path: '/Users/x/Developer/mantel', roster },
+      { id: 'p2', name: 'mantel', path: '/Users/x/clients/mantel', roster },
+    ]
+    const [lane] = needsYouLanes(tabs, sessions, projects, (_s, role) => role?.name ?? 'Session')
+    expect(noticeFor(lane, 'asking').title).toBe('mantel (clients) · Review')
+  })
+})
+
 describe('the jump (⌘J)', () => {
   const lanes = [
     coord('c1', 'waiting', { projectId: 'p2' }),

@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { bindLastWords, sourceLabel } from '../../shared/lane-names'
+import { useReducedMotion } from '../lib/layout-motion'
 
 export interface ToastMessage {
   id: string
+  /** The project, and the lane of it, this toast is from (lib/toast-source). Shown first, above
+   *  the text. Absent for a toast about the app as a whole. */
+  source?: { project: string; role?: string }
   text: string
   kind?: 'info' | 'success' | 'error'
   /** Optional small detail line under the main text. */
@@ -44,7 +49,8 @@ function coalesceKey(m: ToastMessage): string {
   // diff of this component turns into "Bin 6957 -> 15839 bytes". A NUL is still
   // the right separator at runtime — no toast text can contain one, so the fields
   // can't collide the way a space or a pipe would let them.
-  return `${m.kind ?? 'info'}\u0000${m.text}\u0000${m.detail ?? ''}`
+  // The source is part of the key: the same sentence from two projects is two pieces of news.
+  return `${m.kind ?? 'info'}\u0000${m.source ? sourceLabel(m.source) : ''}\u0000${m.text}\u0000${m.detail ?? ''}`
 }
 
 /** Collapse identical toasts, preserving first-seen order. Pure — unit tested. */
@@ -80,6 +86,9 @@ export function coalesceToasts(messages: ToastMessage[]): ToastGroup[] {
 
 interface ToastsProps {
   messages: ToastMessage[]
+  /** Pixels between the window's bottom edge and the stack: the footer's height and whatever sits
+   *  on it (the memory banner), so the stack never covers the footer's usage cells. */
+  bottom?: number
   onDismiss: (id: string) => void
   /** Clears the listed ids in one state update. Optional: falls back to per-id dismiss.
    *  Takes ids rather than clearing wholesale so a toast that arrives during the
@@ -101,14 +110,23 @@ const COLOR_BY_KIND: Record<NonNullable<ToastMessage['kind']>, string> = {
 const ANIM_MS = 180
 const AUTO_DISMISS_MS = 3500
 
-/** Cards rendered at once, after coalescing. A card is ~56-72px tall plus an 8px
- *  gap and the column starts 52px down, so four cards plus both stack rows still
- *  clear the bottom of a small window. Older cards fold into a counted marker. */
+/** The stack's corner. BOTTOM RIGHT, as a trial (2026-12-24): it was top right, under the toolbar.
+ *  `STACK_GAP` is the space kept between the stack and the footer below it, and `STACK_RIGHT` the
+ *  space to the window's right edge. */
+export const STACK_RIGHT = 16
+export const STACK_GAP = 8
+/** `bottom` when the caller gives none: the window frame's 8px and the 34px footer. */
+export const STACK_BOTTOM_DEFAULT = 42
+
+/** Cards rendered at once, after coalescing. A card is ~56-90px tall plus an 8px
+ *  gap and the column ends above the footer, so four cards plus both stack rows still
+ *  fit in a small window. Older cards fold into a counted marker. */
 export const MAX_VISIBLE = 4
 /** Below this the stack control is noise: with one card its ✕ is exactly as fast. */
 export const DISMISS_ALL_THRESHOLD = 2
 
-export function Toasts({ messages, onDismiss, onDismissAll }: ToastsProps) {
+export function Toasts({ messages, onDismiss, onDismissAll, bottom = STACK_BOTTOM_DEFAULT }: ToastsProps) {
+  const reducedMotion = useReducedMotion()
   // The ids caught by a Dismiss all, held for the length of the exit animation.
   // A SET, not a boolean: a toast pushed during the 180ms fade is not in it, so it
   // neither animates out nor gets cleared — it just arrives, as it should.
@@ -131,7 +149,7 @@ export function Toasts({ messages, onDismiss, onDismissAll }: ToastsProps) {
 
   const groups = coalesceToasts(messages)
   // Keep the NEWEST cards: the hidden ones are the older news, and they sit above
-  // in a stack that grows downward, which is where the marker goes.
+  // the cards, which is where the marker goes.
   const visible = groups.slice(-MAX_VISIBLE)
   const hiddenCount = groups.length - visible.length
 
@@ -139,10 +157,10 @@ export function Toasts({ messages, onDismiss, onDismissAll }: ToastsProps) {
     // `data-toast-stack`: hidden while the Preview takes a screenshot (styles.css), because the
     // stack sits over the side panel's stage.
     <div data-toast-stack style={{
-      // Top-right: clear of the macOS traffic lights (which live in the left
-      // sidebar) and below the drag region / SessionToolbar strip. New toasts
-      // stack downward from here.
-      position: 'fixed', top: 52, right: 16, zIndex: 900,
+      // Bottom right, above the footer. The column is anchored by its bottom edge, so the newest
+      // card is nearest the corner and the stack grows UPWARD: a new toast does not move the ones
+      // already being read down the screen.
+      position: 'fixed', bottom: bottom + STACK_GAP, right: STACK_RIGHT, zIndex: 'var(--z-toast)' as unknown as number,
       display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8,
       pointerEvents: 'none',
     }}>
@@ -155,6 +173,7 @@ export function Toasts({ messages, onDismiss, onDismissAll }: ToastsProps) {
           count={g.count}
           actionIsLatestOnly={g.actionIsLatestOnly}
           exiting={g.ids.some((id) => clearingIds.has(id))}
+          reducedMotion={reducedMotion}
           onDismiss={() => g.ids.forEach(onDismiss)}
         />
       ))}
@@ -215,11 +234,13 @@ function StackRow({ children, onClick, title }: { children: ReactNode; onClick?:
   )
 }
 
-function Toast({ message, count, actionIsLatestOnly, exiting, onDismiss }: {
+function Toast({ message, count, actionIsLatestOnly, exiting, reducedMotion, onDismiss }: {
   message: ToastMessage
   count: number
   actionIsLatestOnly: boolean
   exiting: boolean
+  /** The system's "reduce motion" setting: the card fades and does not slide. */
+  reducedMotion: boolean
   onDismiss: () => void
 }) {
   const [phase, setPhase] = useState<'enter' | 'in' | 'leaving'>('enter')
@@ -255,8 +276,9 @@ function Toast({ message, count, actionIsLatestOnly, exiting, onDismiss }: {
 
   return (
     <div
+      data-toast
       onClick={() => { message.onClick?.(); beginExit() }}
-      title={message.onClick ? 'Go to session' : undefined}
+      title={message.onClick ? (message.source?.role ? 'Go to this lane' : 'Go to session') : undefined}
       style={{
         pointerEvents: 'auto',
         display: 'flex', alignItems: 'flex-start', gap: 10,
@@ -270,13 +292,17 @@ function Toast({ message, count, actionIsLatestOnly, exiting, onDismiss }: {
         boxShadow: '0 6px 20px rgba(0,0,0,0.28), 0 1px 2px rgba(0,0,0,0.22)',
         fontFamily: 'var(--font-body)',
         cursor: message.onClick ? 'pointer' : 'default',
-        minWidth: 260, maxWidth: 360,
-        // Enter slides DOWN from above; leave lifts back up. Never recede via a
+        // Capped by the window as well, so a card is never wider than a narrow window.
+        minWidth: `min(260px, calc(100vw - ${STACK_RIGHT * 2}px))`, maxWidth: `min(360px, calc(100vw - ${STACK_RIGHT * 2}px))`, boxSizing: 'border-box',
+        // Enter rises from below, the edge the stack is anchored to; leave sinks back. With
+        // "reduce motion" on there is no movement, only the fade. Never recede via a
         // group opacity that would compound across children — this is a single
         // element fade on the whole card, which is fine.
-        transform: shown ? 'translateY(0)' : `translateY(${leaving ? -8 : -12}px)`,
+        transform: shown || reducedMotion ? 'translateY(0)' : `translateY(${leaving ? 8 : 12}px)`,
         opacity: shown ? 1 : 0,
-        transition: `transform ${ANIM_MS}ms cubic-bezier(0.4, 0, 0.2, 1), opacity ${ANIM_MS}ms ease`,
+        transition: reducedMotion
+          ? `opacity ${ANIM_MS}ms ease`
+          : `transform ${ANIM_MS}ms cubic-bezier(0.4, 0, 0.2, 1), opacity ${ANIM_MS}ms ease`,
       }}
     >
       {/* Status dot: solid kind hue with a soft transparent halo. */}
@@ -288,8 +314,23 @@ function Toast({ message, count, actionIsLatestOnly, exiting, onDismiss }: {
       }} />
 
       <div style={{ flex: 1, minWidth: 0 }}>
+        {message.source && (
+          // Project first, role second, then what happened on the line below. One line: a long
+          // project name is cut with an ellipsis instead of wrapping to a line with one word on it.
+          <div data-toast-source style={{
+            // --fg, not --fg-muted: on the tinted card the muted ink measured 3.5:1 in a light
+            // theme, and this line is how the person tells which project the toast is from. The
+            // smaller mono face sets it apart from the text below.
+            fontSize: 11, lineHeight: 1.4, color: 'var(--fg)', marginBottom: 1,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            fontFamily: 'var(--font-mono)',
+          }}>
+            {sourceLabel(message.source)}
+          </div>
+        )}
         <div style={{ fontSize: 13, lineHeight: 1.35, color: 'var(--fg)', fontWeight: 550 }}>
-          {message.text}
+          {/* The text wraps: its last two words are kept together, so the last line never holds one word. */}
+          <span data-toast-text>{bindLastWords(message.text)}</span>
           {count > 1 && (
             // Transparent chip with a hairline, no fill. An --overlay-subtle wash
             // reads fine on the dark palettes but drags the chip's backdrop toward
