@@ -8,6 +8,8 @@
 // ELECTRON IS INJECTED so the tests never construct a real `Notification`: the first one shown by
 // an app asks macOS for permission, and a test run must not put that prompt on screen.
 
+import { bindLastWords } from '../../../src/shared/lane-names'
+
 /** `laneKey` is the renderer's tab key, not its terminal id: a lane resumed in place gets a new
  *  terminal id and keeps its key, so a click after a resume still opens it. */
 export interface NeedsYouNotice { laneKey: string; title: string; body: string }
@@ -82,19 +84,28 @@ export function createNeedsYouNotifier(d: NotifierDeps) {
   // A click whose window had to be created, or whose renderer is reloading: sent when the renderer
   // says it is ready (`rendererReady`). A broadcast before then reaches no listener. The newest wins.
   let pendingOpen: { id: string; at: number } | null = null
+  /** Show the app on a lane, by its key: what a notification's click does, and what a row of the
+   *  menu bar menu does (tray.ts). Held for the renderer when it is not listening yet. */
+  const open = (laneKey: string): void => {
+    if (typeof laneKey !== 'string' || !laneKey) return
+    const created = d.showWindow() === true
+    if (created || !d.rendererListening()) pendingOpen = { id: laneKey, at: now() }
+    else d.opened(laneKey)
+  }
   return {
+    open,
     notify(n: NeedsYouNotice): boolean {
       if (!n || typeof n.laneKey !== 'string' || !n.laneKey) return false
       const win = d.getWindow()
       if (win && !win.isDestroyed() && win.isFocused()) return false
       if (!d.isSupported()) return false
-      const note = d.create({ title: clip(n.title, TITLE_MAX), body: clip(n.body, BODY_MAX) })
+      // The body can wrap in Notification Center: its last two words are kept together, so the
+      // last line never holds one word.
+      const note = d.create({ title: clip(n.title, TITLE_MAX), body: bindLastWords(clip(n.body, BODY_MAX)) })
       const id = n.laneKey
       note.on('click', () => {
         live.delete(id)
-        const created = d.showWindow() === true
-        if (created || !d.rendererListening()) pendingOpen = { id, at: now() }
-        else d.opened(id)
+        open(id)
       })
       note.on('close', () => { if (live.get(id) === note) live.delete(id) })
       drop(id)

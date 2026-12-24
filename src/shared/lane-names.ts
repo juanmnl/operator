@@ -42,11 +42,13 @@ export function projectLabels(projects: readonly NamedProject[]): Map<string, st
   return out
 }
 
-/** A worktree folder's name is `<project>-<6 hex>` under `.operator/worktrees/`. The project part,
- *  or undefined when the path is not one of Operator's worktrees. */
+/** A worktree folder's name is `<project>-<up to 6 hex>` under a `worktrees/` folder
+ *  (`~/.operator/worktrees/`, or the same folder of another OPERATOR_DIR). The suffix is not padded
+ *  (worktree.ts `shortId`), so it can be shorter than six. The project part, or undefined when the
+ *  path does not have that shape. */
 export function worktreeProjectName(cwd: string | undefined): string | undefined {
   if (!cwd) return undefined
-  const m = /\/\.operator\/worktrees\/([^/]+?)-[0-9a-f]{6}(?:\/|$)/.exec(cwd)
+  const m = /\/worktrees\/([^/]+?)-[0-9a-f]{1,6}(?:\/|$)/.exec(cwd)
   return m ? m[1] : undefined
 }
 

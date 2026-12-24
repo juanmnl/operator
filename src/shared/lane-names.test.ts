@@ -37,6 +37,8 @@ describe('worktreeProjectName', () => {
   it("reads the project part of one of Operator's worktree folders", () => {
     expect(worktreeProjectName('/Users/x/.operator/worktrees/mantel-7f5340')).toBe('mantel')
     expect(worktreeProjectName('/Users/x/.operator/worktrees/enfant-terrible-e2b1c0/src')).toBe('enfant-terrible')
+    // The suffix is not padded, and another OPERATOR_DIR has the same layout.
+    expect(worktreeProjectName('/tmp/od/worktrees/mantel-66fc0')).toBe('mantel')
   })
 
   it('is undefined for any other folder, including one that only looks like a slug', () => {
