@@ -37,7 +37,7 @@ export interface ProjectLabel {
  *
  *  With three or more projects no single level may tell them all apart. Then the shortest run of
  *  parent folders that does is used ("acme/apps"). Projects with the same path, or with none, fall
- *  back to their id, which is always different. */
+ *  back to a short form of their id (`shortIds`). */
 function hintsFor(same: readonly NamedProject[]): string[] {
   // Each project's folders above it, nearest first.
   const above = same.map((p) => segments(p.path ?? '').slice(0, -1).reverse())
@@ -51,7 +51,21 @@ function hintsFor(same: readonly NamedProject[]): string[] {
     const runs = above.map((a) => a.slice(0, n).reverse().join('/'))
     if (distinct(runs)) return runs
   }
-  return same.map((p) => p.id)
+  return shortIds(same.map((p) => p.id))
+}
+
+/** Ids short enough to read in brackets, and still different from each other. A project id is long
+ *  (`mantel-250c18f0`, or a random string in an older file), and it is shown only when the paths
+ *  tell nothing apart. The first six characters are used; when those match (ids that start with
+ *  the same project name do), the last six; when those match too, the whole id. Stable: the same
+ *  ids always give the same short forms. */
+function shortIds(ids: readonly string[]): string[] {
+  const distinct = (values: string[]): boolean => new Set(values).size === values.length
+  const first = ids.map((id) => [...id].slice(0, 6).join(''))
+  if (distinct(first)) return first
+  const last = ids.map((id) => [...id].slice(-6).join(''))
+  if (distinct(last)) return last
+  return [...ids]
 }
 
 /** Each project's name and, for projects that share a name, what tells them apart. Keyed by id. */

@@ -56,7 +56,11 @@ beforeEach(() => {
   root = createRoot(host)
 })
 
-afterEach(() => {
+afterEach(async () => {
+  // A card that was clicked or dismissed removes itself after its exit animation (180 ms), on a
+  // timer that unmounting does not cancel. Let it run while the document still exists: fired after
+  // the file's last test, it reached React with no `window` and failed the run about one time in four.
+  await wait(200)
   act(() => root.unmount())
   host.remove()
   ;(globalThis as Record<string, unknown>).matchMedia = savedMatchMedia
@@ -193,6 +197,46 @@ describe("a toast about a lane opens it by the tab's key", () => {
     await mount([{ id: 'a', text: 'Update ready', action: { label: 'Restart', run: () => {} } }], undefined, [{ id: 't1', key: 'k1' }])
     expect(cards()[0].title).toBe('')
     expect(cards()[0].hasAttribute('data-toast-opens')).toBe(false)
+  })
+})
+
+describe('the same toast from two lanes is one card that opens the newer lane', () => {
+  // Identical in everything the card shows: two lanes of one project with the same name.
+  const twice = (): ToastMessage[] => [
+    { id: 'a', source: { project: 'mantel', role: 'Code' }, text: 'Restart failed', kind: 'error', laneKey: 'k-old' },
+    { id: 'b', source: { project: 'mantel', role: 'Code' }, text: 'Restart failed', kind: 'error', laneKey: 'k-new' },
+  ]
+  const both = [{ id: 't-old', key: 'k-old' }, { id: 't-new', key: 'k-new' }]
+
+  it('opens the newer lane', async () => {
+    await mount(twice(), undefined, both)
+    expect(cards()).toHaveLength(1)
+    expect(cards()[0].textContent).toContain('×2')
+    await act(async () => { cards()[0].click() })
+    expect(openedLanes).toEqual(['t-new'])
+  })
+
+  it('stays clickable when the older lane has closed', async () => {
+    await mount(twice(), undefined, both)
+    await act(async () => { setTabs([{ id: 't-new', key: 'k-new' }]) })
+    expect(cards()[0].title).toBe('Go to this lane')
+    expect(cards()[0].style.cursor).toBe('pointer')
+    await act(async () => { cards()[0].click() })
+    expect(openedLanes).toEqual(['t-new'])
+  })
+
+  it('a second toast pushed later moves the card to the newer lane', async () => {
+    await mount([twice()[0]], undefined, both)
+    await act(async () => { push(twice()[1]) })
+    expect(cards()).toHaveLength(1)
+    await act(async () => { cards()[0].click() })
+    expect(openedLanes).toEqual(['t-new'])
+  })
+
+  it('a later repeat with nothing to open does not take the lane away', async () => {
+    await mount([twice()[0], { id: 'c', source: { project: 'mantel', role: 'Code' }, text: 'Restart failed', kind: 'error' }], undefined, both)
+    await act(async () => { cards()[0].click() })
+    expect(openedLanes).toEqual(['t-old'])
   })
 })
 

@@ -32,7 +32,8 @@ export interface ToastGroup {
   id: string
   /** Every occurrence this card stands for, oldest first. Dismissing clears them all. */
   ids: string[]
-  /** The NEWEST occurrence: its `action`/`onClick` are the ones the card offers. */
+  /** The NEWEST occurrence that offers something to do (`canAct`): its button, click or lane are
+   *  the ones the card offers. */
   message: ToastMessage
   count: number
   /** True when 2+ occurrences carried an action, so the card's button reaches only
@@ -57,6 +58,11 @@ function coalesceKey(m: ToastMessage): string {
   return `${m.kind ?? 'info'}\u0000${m.source ? sourceLabel(m.source) : ''}\u0000${m.text}\u0000${m.detail ?? ''}`
 }
 
+/** Whether a toast offers anything to do: a button, its own click, or a lane to open. THE ONE
+ *  PLACE that lists them, so a new way to act cannot be left out of the grouping again (a lane
+ *  toast moved from `onClick` to `laneKey` and the group kept the oldest lane). */
+export const canAct = (m: ToastMessage): boolean => !!(m.action || m.onClick || m.laneKey)
+
 /** Collapse identical toasts, preserving first-seen order. Pure — unit tested. */
 export function coalesceToasts(messages: ToastMessage[]): ToastGroup[] {
   const byKey = new Map<string, ToastGroup>()
@@ -75,10 +81,11 @@ export function coalesceToasts(messages: ToastMessage[]): ToastGroup[] {
     }
     existing.ids.push(m.id)
     existing.count += 1
-    // Newest occurrence wins the action/onClick — the recovery you most likely
-    // want is for the thing that just happened. A later occurrence with no action
-    // must not blank out an earlier one's.
-    if (m.action || m.onClick) existing.message = m
+    // Newest occurrence wins whenever it carries ANY way to act: a button, its own click, or a
+    // lane to open (`laneKey`). The recovery you most likely want is for the thing that just
+    // happened, so two identical toasts from two lanes open the newer lane. A later occurrence
+    // with no way to act must not blank out an earlier one's.
+    if (canAct(m)) existing.message = m
   }
 
   const groups = [...byKey.values()]
