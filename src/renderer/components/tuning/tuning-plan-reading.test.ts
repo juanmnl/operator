@@ -79,3 +79,21 @@ describe('the plan reading on the Tuning page', () => {
     expect(text).not.toContain('Last read')
   })
 })
+
+describe('a model with no price on the Tuning page', () => {
+  const row = (model: string, priceKnown: boolean) => ({ model, priceKnown, inputTokens: 1, outputTokens: 1, cacheWriteTokens: 1, cacheReadTokens: 1, cost: 1, messages: 1 })
+  const page = async (byModel: unknown[]) => {
+    w.operator = { planLimits: async () => kept(1), getTuning: async () => ({ ...data, byModel }) }
+    await act(async () => { root.render(h(TuningView, { projects: [], saved: [] })) })
+    return host.querySelector('[data-unpriced-models]')?.textContent?.replace(/\u00a0/g, ' ')
+  }
+
+  it('is named, with the rates its cost is estimated at', async () => {
+    expect(await page([row('claude-opus-5-6', true), row('claude-opus-5-7', false)]))
+      .toMatch(/^Operator has no price for claude-opus-5-7\. Costs for it are estimates at Opus 5\.6 rates/)
+  })
+
+  it('is not mentioned when every price is known', async () => {
+    expect(await page([row('claude-opus-5-6', true)])).toBeUndefined()
+  })
+})

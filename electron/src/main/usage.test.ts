@@ -96,14 +96,13 @@ describe('cost — the cache tiers are billed at different rates', () => {
 })
 
 describe('rates by model family', () => {
-  // Input rates from Claude Code 2.1.300's built-in model catalog.
+  // Input rates as Claude Code 2.1.357 charges them; Opus 4.0 and 4.1 from the 2.1.300 catalog.
   const cases: Array<[string, number]> = [
-    ['claude-fable-5-1', 10], ['claude-fable-5', 10], ['claude-mythos-5-1', 10], ['mythos-mini', 10],
-    ['claude-opus-5-5', 4], ['claude-opus-5', 5], ['claude-opus-4-8', 5], ['claude-opus-4-5-20251101', 5],
+    ['claude-fable-5-1', 10], ['claude-fable-5', 10], ['claude-mythos-5-1', 10], ['claude-fable-5-2', 8], ['claude-mythos-5-2', 8],
+    ['claude-opus-5-6', 4], ['claude-opus-5-5', 4], ['claude-opus-5', 5], ['claude-opus-4-8', 5], ['claude-opus-4-5-20251101', 5],
     ['claude-opus-4-1-20250805', 15], ['claude-opus-4-20250514', 15], ['claude-opus-4', 15],
-    ['claude-sonnet-5-5', 2], ['claude-sonnet-5', 2], ['claude-sonnet-4-6', 3],
-    ['claude-haiku-4-5', 1],
-    ['gpt-4o', 5], // unknown falls back to opus pricing — never to zero, which would read as free
+    ['claude-sonnet-5-6', 2], ['claude-sonnet-5-5', 2], ['claude-sonnet-5', 2], ['claude-sonnet-4-6', 3],
+    ['claude-haiku-4-5', 1], ['claude-3-5-haiku-20241022', 0.8],
   ]
   // Haiku 5.5 is absent: a million input tokens is past its long-prompt threshold. See below.
   for (const [model, perM] of cases) {
@@ -113,8 +112,6 @@ describe('rates by model family', () => {
     })
   }
 
-  // Sonnet stopped being one rate. A substring match on `sonnet` alone cannot separate Sonnet 5
-  // (2/10) from Sonnet 4.6 (3/15), so the version is matched first.
   it('output rates follow the catalog, not a fixed 5× of input', async () => {
     for (const [model, perM] of [['claude-opus-5-5', 20], ['claude-haiku-5-5', 0.5], ['claude-opus-4-1', 75], ['claude-sonnet-5-5', 10]] as const) {
       const { stats } = await usageOf(turn({ id: `out-${model}`, model, output: M }))
@@ -122,18 +119,80 @@ describe('rates by model family', () => {
     }
   })
 
-  it('a dated id and a point release both inherit the Sonnet 5 tier', async () => {
-    for (const model of ['claude-sonnet-5-20260101', 'claude-sonnet-5-1']) {
+  // The aliases, as Claude Code 2.1.357 resolves them. Transcripts carry full ids.
+  it('a bare alias is the current model of its family', async () => {
+    for (const [model, perM] of [['fable', 8], ['opus', 4], ['sonnet', 2]] as const) {
       const { stats } = await usageOf(turn({ id: model, model, input: M }))
-      expect(stats.totalCost).toBeCloseTo(2, 9)
+      expect(stats.totalCost).toBeCloseTo(perM, 9)
     }
   })
+})
 
-  // The ambiguous case, answered deliberately: an unversioned alias takes the HIGHER rate.
-  // Over-reporting is recoverable; a cost view that quietly under-reports is not.
-  it('a bare `sonnet` alias takes the higher 3/15, not the newer 2/10', async () => {
-    const { stats } = await usageOf(turn({ id: 'bare', model: 'sonnet', input: M }))
-    expect(stats.totalCost).toBeCloseTo(3, 9)
+describe('one request per model, every token type', () => {
+  // What Claude Code 2.1.357 charged for each type, in $/1M: input, output, cache read, 5-minute
+  // write, 1-hour write. The first six are every model in this machine's transcripts for the week
+  // to 2026-12-23.
+  const charged: Array<[string, number, number, number, number, number]> = [
+    ['claude-opus-5-6', 4, 20, 0.2, 5, 8],
+    ['claude-opus-5-5', 4, 20, 0.2, 5, 8],
+    ['claude-fable-5-2', 8, 40, 0.2, 10, 16],
+    ['claude-sonnet-5-6', 2, 10, 0.1, 2.5, 4],
+    ['claude-sonnet-5-5', 2, 10, 0.1, 2.5, 4],
+    ['claude-haiku-5-5', 0.1, 0.5, 0.01, 0.125, 0.2],
+    ['claude-mythos-5-2', 8, 40, 0.2, 10, 16],
+    ['claude-fable-5-1', 10, 50, 0.25, 12.5, 20],
+    ['claude-fable-5', 10, 50, 1, 12.5, 20],
+    ['claude-opus-5', 5, 25, 0.5, 6.25, 10],
+    ['claude-sonnet-5', 2, 10, 0.2, 2.5, 4],
+    ['claude-sonnet-4-6', 3, 15, 0.3, 3.75, 6],
+    ['claude-haiku-4-5', 1, 5, 0.1, 1.25, 2],
+  ]
+  // Uneven counts, so that a type charged at another type's rate changes the total. The prompt is
+  // 84,011 tokens, under Haiku 5.5's long-prompt threshold.
+  const n = { input: 11, output: 1_300, cacheRead: 70_000, cache5m: 5_000, cache1h: 9_000 }
+  for (const [model, i, o, cr, w5, w1] of charged) {
+    it(model, async () => {
+      const { stats } = await usageOf(turn({ id: model, model, ...n }))
+      expect(stats.totalCost).toBeCloseTo((n.input * i + n.output * o + n.cacheRead * cr + n.cache5m * w5 + n.cache1h * w1) / M, 12)
+      expect(stats.byModel[0].priceKnown).toBe(true)
+    })
+  }
+
+  // The tokens of a real session, and the $3.94962 Claude Code recorded for it in `cost-state`.
+  it('matches a cost Claude Code recorded', async () => {
+    const { stats } = await usageOf(turn({ id: 'rec', model: 'claude-opus-5-6', input: 240, output: 40_932, cacheRead: 5_989_820, cache1h: 241_507 }))
+    expect(stats.totalCost).toBeCloseTo(3.94962, 9)
+  })
+
+  it('does not round small requests away', async () => {
+    const one = await usageOf(turn({ id: 'one', model: 'claude-opus-5-6', cacheRead: 1 }))
+    expect(one.stats.totalCost).toBeCloseTo(0.0000002, 15)
+  })
+})
+
+describe('model id matching', () => {
+  it('a date, a provider prefix or suffix, and [1m] do not change the model', async () => {
+    for (const model of ['claude-opus-5-20260101', 'claude-opus-5@20260101', 'us.anthropic.claude-opus-5-20260101-v1:0', 'claude-opus-5[1m]']) {
+      const { stats } = await usageOf(turn({ id: model, model, input: M, cacheRead: M }))
+      expect(stats.totalCost, model).toBeCloseTo(5.5, 9)
+      expect(stats.byModel[0].priceKnown, model).toBe(true)
+    }
+    for (const model of ['claude-opus-5-6-20261201', 'claude-opus-5-6[1m]']) {
+      const { stats } = await usageOf(turn({ id: model, model, input: M, cacheRead: M }))
+      expect(stats.totalCost, model).toBeCloseTo(4.2, 9)
+    }
+  })
+})
+
+describe('a model with no price', () => {
+  // Claude Code 2.1.357 charges an unknown id at Opus 5.6 standard rates and flags the total.
+  it('bills at Opus 5.6 rates, never at zero, and says the price is not known', async () => {
+    // A point release does not take its family's price: that is how Opus 5.6 was over-reported.
+    for (const model of ['claude-opus-5-7', 'claude-sonnet-5-1', 'claude-haiku-6', 'gpt-4o']) {
+      const { stats } = await usageOf(turn({ id: model, model, input: M, output: M, cacheRead: M, cache5m: M, cache1h: M, speed: 'fast' }))
+      expect(stats.totalCost, model).toBeCloseTo(4 + 20 + 0.2 + 5 + 8, 9)
+      expect(stats.byModel[0], model).toMatchObject({ model, priceKnown: false })
+    }
   })
 })
 
@@ -204,13 +263,24 @@ describe('fast mode', () => {
     }
   })
 
+  it('Fable 5.2 and Mythos 5.2 have a fast price, 16/80 with cache reads at $0.40', async () => {
+    for (const model of ['claude-fable-5-2', 'claude-mythos-5-2']) {
+      const { stats } = await usageOf(turn({ id: `fast-${model}`, model, input: M, output: M, cacheRead: M, cache1h: M, speed: 'fast' }))
+      expect(stats.totalCost).toBeCloseTo(16 + 80 + 0.4 + 32, 9)
+    }
+  })
+
+  it('Opus 5.6 fast is 8/40 with cache reads at $0.40', async () => {
+    const { stats } = await usageOf(turn({ id: 'fast-56', model: 'claude-opus-5-6', input: M, output: M, cacheRead: M, speed: 'fast' }))
+    expect(stats.totalCost).toBeCloseTo(48.4, 9)
+  })
+
   it('Opus 5.5 fast reads cache at $0.40, a twentieth of its input', async () => {
     const { stats } = await usageOf(turn({ id: 'fast-cr', model: 'claude-opus-5-5', cacheRead: M, speed: 'fast' }))
     expect(stats.totalCost).toBeCloseTo(0.4, 9)
   })
 
-  // Fast mode is an Opus-only research preview, so the flag must not move any other family's bill.
-  it('does not change a non-Opus model, which has no fast mode to bill', async () => {
+  it('does not change a model that has no fast price', async () => {
     const { stats } = await usageOf(turn({ id: 's', model: 'claude-sonnet-5', input: M, speed: 'fast' }))
     expect(stats.totalCost).toBeCloseTo(2, 9)
   })

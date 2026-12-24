@@ -11,53 +11,78 @@ import { homedir } from 'node:os'
 import { extname, join, basename } from 'node:path'
 import type { UsageStats, UsageInsights, TuningData, EffortUsage } from '../../../src/shared/types'
 
-/** $/1M tokens, (input, output, cache-read).
+/** $/1M tokens. Cache writes are not listed: they are 1.25x input (5 minutes) and 2x input (1 hour)
+ *  on every row, fast and long-prompt tiers included. Cache reads are listed because their share of
+ *  the input rate differs by model. */
+interface Rates { input: number; output: number; cacheRead: number }
+interface ModelRates extends Rates {
+  /** Fast mode (`usage.speed === 'fast'`). Absent: the flag does not change the price. */
+  fast?: Rates
+  /** The whole request bills at these rates when its prompt (input + cache read + cache write)
+   *  exceeds 100,000 tokens. */
+  longPrompt?: Rates
+}
+const usd = (input: number, output: number, cacheRead: number): Rates => ({ input, output, cacheRead })
+
+const FABLE_5_2: ModelRates = { ...usd(8, 40, 0.2), fast: usd(16, 80, 0.4) }
+const OPUS_5_6: ModelRates = { ...usd(4, 20, 0.2), fast: usd(8, 40, 0.4) }
+const OPUS_5: ModelRates = { ...usd(5, 25, 0.5), fast: usd(10, 50, 1) }
+const OPUS_4_7: ModelRates = { ...usd(5, 25, 0.5), fast: usd(30, 150, 3) }
+const SONNET_5_6: ModelRates = usd(2, 10, 0.1)
+const SONNET_4: ModelRates = usd(3, 15, 0.3)
+const HAIKU_5_5: ModelRates = { ...usd(0.1, 0.5, 0.01), longPrompt: usd(0.5, 2.5, 0.05) }
+
+/** Rates by base model id (see `baseModelId`).
  *
- *  SOURCE: the model catalog built into Claude Code 2.1.300 (`pricing_tiers` and the fast-mode
- *  table in its billing lookup `tNt`), read from the binary on 2026-10-14. Claude Code prices a
- *  turn from those tables, so matching them is what makes this page agree with `/cost`.
+ *  SOURCE: Claude Code 2.1.357, 2026-12-24. Its code is compiled and its price catalog cannot be read
+ *  as text, so the binary was run against a local stand-in for the API that returned known token
+ *  counts, and the rates are what it charged for them. How to repeat it, and each number's origin:
+ *  `dev/results/usage-rates-2026-12-24.md`. The one exception is Opus 4.0 and 4.1 (15/75), read from
+ *  the 2.1.300 catalog: 2.1.357 sends requests for them to Opus 5.6.
  *
- *  Explicit rows for the ids whose price differs from their family come first; the substring
- *  fallbacks after them cover dated ids (`claude-opus-5-20260101`) and point releases nobody has
- *  priced yet, which inherit their family's tier.
- *
- *  PESSIMISTIC WHERE THE ID IS AMBIGUOUS. An unknown model bills at the Opus rate rather than at
- *  zero, because a silent 0 reads as "this cost nothing". The same rule decides the bare aliases:
- *  a version-less `sonnet` (rare — transcripts carry full ids, but `<synthetic>` rows and
- *  hand-written fixtures exist) takes the HIGHER 3/15 of Sonnet 4.6, and only a confident
- *  `sonnet-5` match takes 2/10. Under-reporting is the failure this module refuses.
- *
- *  CACHE-READ IS A RATE, NOT A MULTIPLIER. It is 0.1× input on most models, but not on Opus 5.5
- *  (0.20 against 4), Sonnet 5.5 (0.10 against 2), Fable 5.1 and Mythos 5.1 (0.25 against 10),
- *  or Opus 5.5 fast (0.40 against 8). Those rows state it; the rest derive it.
- *
- *  `promptTokens` is input + cache read + cache write. Haiku 5.5 bills the whole turn at a higher
- *  tier when it exceeds 100K, as Claude Code does; no other model has a long-prompt tier.
- *
- *  `fast` is Opus fast mode (`usage.speed === 'fast'`). Claude Code bills it per model: Opus 5.5
- *  at 8/40, Opus 5 and 4.8 at 10/50, Opus 4.6 and 4.7 at 30/150. Any other Opus id falls through
- *  to its standard rate, as it does in `tNt` (the 30/150 shown in the fast-mode picker is a
- *  display string, not the billing path). No other family consults the flag. */
-function rates(model: string, fast = false, promptTokens = 0): [number, number, number] {
-  /** Cache-read defaults to a tenth of input — derived, never hand-copied, so the two can't drift. */
-  const tier = (input: number, output: number): [number, number, number] => [input, output, input * 0.1]
-  if (model.includes('haiku-5-5')) return promptTokens > 100_000 ? [0.5, 2.5, 0.05] : [0.1, 0.5, 0.01]
-  if (model.includes('fable-5-1') || model.includes('mythos-5-1')) return [10, 50, 0.25]
-  if (model.includes('opus-5-5')) return fast ? [8, 40, 0.4] : [4, 20, 0.2]
-  if (model.includes('sonnet-5-5')) return [2, 10, 0.1]
-  // Opus 4.0 and 4.1. The pattern is Claude Code's own: `opus-4` not followed by a single-digit
-  // segment, so `claude-opus-4` and `claude-opus-4-20250514` match and `claude-opus-4-8` does not.
-  if (model.includes('opus-4-1') || /opus-4(?!-\d(?!\d))/.test(model)) return tier(15, 75)
-  if (model.includes('fable') || model.includes('mythos')) return tier(10, 50)
-  if (model.includes('opus')) {
-    if (fast && (model.includes('opus-5') || model.includes('opus-4-8'))) return tier(10, 50)
-    if (fast && (model.includes('opus-4-6') || model.includes('opus-4-7'))) return tier(30, 150)
-    return tier(5, 25)
-  }
-  if (model.includes('sonnet-5')) return tier(2, 10)
-  if (model.includes('sonnet')) return tier(3, 15)
-  if (model.includes('haiku')) return tier(1, 5)
-  return tier(5, 25)
+ *  THE ID MUST MATCH A ROW. A new point release used to fall through to its family's oldest price,
+ *  and that is how Opus 5.6 was charged as Opus 5 and Fable 5.2 as Fable 5. */
+const RATES = new Map<string, ModelRates>(Object.entries({
+  'claude-fable-5-2': FABLE_5_2, 'claude-mythos-5-2': FABLE_5_2,
+  'claude-fable-5-1': usd(10, 50, 0.25), 'claude-mythos-5-1': usd(10, 50, 0.25),
+  'claude-fable-5': usd(10, 50, 1), 'claude-mythos-5': usd(10, 50, 1),
+  'claude-opus-5-6': OPUS_5_6, 'claude-opus-5-5': OPUS_5_6,
+  'claude-opus-5': OPUS_5, 'claude-opus-4-8': OPUS_5,
+  'claude-opus-4-7': OPUS_4_7, 'claude-opus-4-6': OPUS_4_7,
+  'claude-opus-4-5': usd(5, 25, 0.5),
+  'claude-opus-4-1': usd(15, 75, 1.5), 'claude-opus-4-0': usd(15, 75, 1.5), 'claude-opus-4': usd(15, 75, 1.5),
+  'claude-sonnet-5-6': SONNET_5_6, 'claude-sonnet-5-5': SONNET_5_6,
+  'claude-sonnet-5': usd(2, 10, 0.2),
+  'claude-sonnet-4-6': SONNET_4, 'claude-sonnet-4-5': SONNET_4, 'claude-sonnet-4-0': SONNET_4, 'claude-sonnet-4': SONNET_4,
+  'claude-3-7-sonnet': SONNET_4, 'claude-3-5-sonnet': SONNET_4,
+  'claude-haiku-5-5': HAIKU_5_5,
+  'claude-haiku-4-5': usd(1, 5, 0.1),
+  'claude-3-5-haiku': usd(0.8, 4, 0.08),
+  // The aliases, as 2.1.357 resolves them. Transcripts carry full ids.
+  fable: FABLE_5_2, opus: OPUS_5_6, sonnet: SONNET_5_6, haiku: HAIKU_5_5,
+}))
+
+/** What an id with no row is charged: the standard rate of Opus 5.6, its fast mode ignored. Claude
+ *  Code 2.1.357 does the same and marks the total as holding an unknown price. Not zero, which reads
+ *  as free, and not a guess from the family name. `priceKnown` lets the page say it is an estimate. */
+const UNKNOWN_MODEL: ModelRates = usd(4, 20, 0.2)
+
+/** `us.anthropic.claude-opus-5-20260101-v1:0`, `claude-opus-5@20260101` and `claude-opus-5[1m]` are
+ *  all `claude-opus-5`. The version is part of the id and stays: `claude-opus-5-6` is another model.
+ *  No model has a separate price for the 1M context window. */
+const baseModelId = (model: string) => model.toLowerCase()
+  .replace(/\[1m\]$/, '')
+  .replace(/^.*(?=claude-)/, '')
+  .replace(/-v\d+(:\d+)?$/, '')
+  .replace(/([-@]\d{8}|-latest)$/, '')
+
+const priceKnown = (model: string) => RATES.has(baseModelId(model))
+
+function rates(model: string, fast: boolean, promptTokens: number): Rates {
+  const m = RATES.get(baseModelId(model)) ?? UNKNOWN_MODEL
+  if (fast && m.fast) return m.fast
+  if (promptTokens > 100_000 && m.longPrompt) return m.longPrompt
+  return m
 }
 
 /** Claude Code 2.1.300 writes each API request's system prompt, tools and parameters into the
@@ -82,7 +107,7 @@ interface UsageRecord {
    *  `high` / `medium` / `low`). This is the RUNNING value, so it catches a mid-session
    *  `/effort` that the roster's launch pin cannot. */
   effort?: string
-  /** `usage.speed === 'fast'` — Opus fast mode, billed at the premium rate. See `rates`. */
+  /** `usage.speed === 'fast'`: fast mode, which has its own rates on some models. See `RATES`. */
   fast: boolean
   input: number; output: number; cacheRead: number; cache5m: number; cache1h: number
   /** `${message.id}:${requestId}`, the de-duplication key. Absent when the message has no id. */
@@ -91,11 +116,12 @@ interface UsageRecord {
 
 /** Cache-write is billed ABOVE the input rate (1.25× for 5-minute, 2× for 1-hour); cache-read is
  *  its own rate from the table, not a multiplier applied here. Flattening any of it to one number
- *  would misreport this app's usage badly — a long agent session is mostly cache traffic. */
-function cost(r: UsageRecord): number {
-  const [ri, ro, rcr] = rates(r.model, r.fast, r.context)
-  const perIn = ri / 1e6
-  return r.input * perIn + r.output * (ro / 1e6) + r.cacheRead * (rcr / 1e6) + r.cache5m * perIn * 1.25 + r.cache1h * perIn * 2
+ *  would misreport this app's usage badly — a long agent session is mostly cache traffic.
+ *  Nothing is rounded here; the page rounds what it prints. */
+function cost(u: UsageRecord): number {
+  const p = rates(u.model, u.fast, u.context)
+  return (u.input * p.input + u.output * p.output + u.cacheRead * p.cacheRead
+    + u.cache5m * p.input * 1.25 + u.cache1h * p.input * 2) / 1e6
 }
 const tokensOf = (r: UsageRecord) => r.input + r.output + r.cacheRead + r.cache5m + r.cache1h
 
@@ -331,6 +357,7 @@ export async function computeUsage(days: number): Promise<UsageStats> {
     byModel: [...byModel].map(([model, a]) => ({
       model, inputTokens: a.input, outputTokens: a.output,
       cacheWriteTokens: a.cacheWrite, cacheReadTokens: a.cacheRead, cost: a.cost, messages: a.messages,
+      priceKnown: priceKnown(model),
     })).sort((a, b) => b.cost - a.cost),
     byProject: [...byProject].map(([slug, a]) => ({
       slug, name: projectName(slug), cost: a.cost,
@@ -503,6 +530,7 @@ export async function computeTuning(days: number, sinceMs?: number): Promise<Omi
     byModel: [...byModel].map(([model, a]) => ({
       model, inputTokens: a.input, outputTokens: a.output,
       cacheWriteTokens: a.cacheWrite, cacheReadTokens: a.cacheRead, cost: a.cost, messages: a.messages,
+      priceKnown: priceKnown(model),
     })).sort((x, y) => y.cost - x.cost),
     byProject: [...byProject].map(([slug, a]) => ({
       slug, name: projectName(slug), cost: a.cost, tokens: a.tokens, messages: a.messages,
