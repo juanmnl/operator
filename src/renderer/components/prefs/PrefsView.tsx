@@ -176,6 +176,13 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designVi
   const [askBeforeQuit, setAskBeforeQuit] = useState(() => askBeforeQuitEnabled())
   const [keepWarm, setKeepWarm] = useState(() => getKeepWarmMinutes())
   const [autoRestart, setAutoRestart] = useState(() => autoRestartEnabled())
+  // Kept in a file by the main process, because the lanes' shells read it. Null until it is known.
+  const [heavyRuns, setHeavyRuns] = useState<number | null>(null)
+  useEffect(() => {
+    let live = true
+    window.operator.heavyRunLimit?.().then((n) => { if (live) setHeavyRuns(n) }).catch(() => {})
+    return () => { live = false }
+  }, [])
 
   const toggleSounds = () => {
     const next = !sounds
@@ -221,6 +228,11 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designVi
     const next = !autoRestart
     setAutoRestart(next)
     setAutoRestartEnabled(next) // read per tick by the auto-restart effect — applies immediately
+  }
+
+  const selectHeavyRuns = (slots: number) => {
+    // Shows what was stored, so a failed write does not look like a change.
+    window.operator.heavyRunLimitSet?.(slots).then(setHeavyRuns).catch((e) => console.error('[prefs] could not store the test and build limit:', e))
   }
 
   const selectKeepWarm = (minutes: number) => {
@@ -578,6 +590,35 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designVi
                   borderRadius: 8,
                 }}
               >{m === 0 ? 'Never' : `${m} min`}</button>
+            ))}
+          </div>
+        </section>
+
+        <section style={{ marginBottom: SECTION_GAP }}>
+          <h3 data-section-header style={sectionHeader}>
+            Tests and builds at once
+          </h3>
+          <p data-section-desc style={sectionDesc}>
+            How many full test, typecheck, build or Playwright runs your lanes may have at the same
+            time. The&nbsp;next one waits up to five minutes for its turn, then runs anyway. Applies
+            to lanes in auto or bypass permissions mode, and not to your own&nbsp;terminals.
+          </p>
+          <div role="radiogroup" aria-label="Tests and builds at once" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {[0, 1, 2, 3, 4].map((n) => (
+              <button
+                key={n}
+                onClick={() => selectHeavyRuns(n)}
+                role="radio"
+                aria-checked={heavyRuns === n}
+                style={{
+                  padding: '7px 12px', cursor: 'pointer', fontFamily: 'inherit',
+                  fontSize: 11, fontWeight: 500,
+                  color: heavyRuns === n ? 'var(--accent)' : 'var(--fg-muted)',
+                  background: 'var(--bg-surface)',
+                  border: `1px solid ${heavyRuns === n ? 'var(--accent)' : 'var(--border)'}`,
+                  borderRadius: 8,
+                }}
+              >{n === 0 ? 'No limit' : n}</button>
             ))}
           </div>
         </section>

@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest'
+import { HEAVY_SCRIPT, HEAVY_TOOLS, isHeavyCommand, PREFILTER, type HeavyDeps, type PackageInfo } from './heavy-run'
+
+// Scripts copied from the projects the lanes work in, plus the shapes that must never match.
+const PACKAGES: Record<string, PackageInfo> = {
+  '/app': {
+    name: 'app',
+    workspaces: ['apps/*', 'tools/one'],
+    scripts: {
+      test: 'vitest run', 'test:watch': 'vitest', build: 'pnpm typecheck && vite build', typecheck: 'tsc --noEmit && tsc -p server/tsconfig.json',
+      dev: 'node scripts/dev.ts', start: 'node scripts/start.ts', preview: 'vite preview', lint: 'eslint .',
+      'build:site': 'bash scripts/build-site.sh', 'build:watch': 'tsc -w', 'build:all': 'npm run build && npm run preview', 'test:ui': 'vitest --ui',
+      'test:scripts': 'node --experimental-strip-types --test scripts/*.test.ts', e2e: 'playwright test', 'test:loop': 'npm run test:loop', companion: 'node server/main.ts',
+      'build:chain': 'npm run companion', 'build:mixed': 'node gen.mjs && npm run companion',
+      'build:bg': 'node a.mjs & node b.mjs', 'build:log': 'node a.mjs > out.log 2>&1',
+    },
+  },
+  '/app/electron': { name: 'shell', scripts: { test: 'vitest run', build: 'npm run build:main && npm run build:renderer', 'build:main': 'node scripts/build-main.mjs', 'build:renderer': '../node_modules/.bin/vite build --config vite.config.ts', dev: 'node scripts/dev.mjs' } },
+  '/app/apps/web': { name: '@x/web', scripts: { test: 'tsx scripts/run-tests.ts', build: 'vite build --watch' } },
+}
+const deps: HeavyDeps = {
+  readPackage: (d) => PACKAGES[d] ?? null,
+  listDirs: (d) => (d === '/app/apps' ? ['web', 'empty'] : []),
+}
+const heavy = (cmd: string, cwd = '/app') => isHeavyCommand(cmd, cwd, deps)
+
+describe('heavy runs', () => {
+  it.each([
+    'npm test', 'npm t', 'npm run test', 'npm run -s typecheck', 'pnpm test', 'pnpm build', 'yarn build', 'npm run build', 'npm run build:site', 'npm run e2e', 'npm run test:scripts', 'npm run build:log',
+    'npx vitest run', 'npx vitest', 'npx --no-install vitest run --reporter=dot', 'npx vitest run --reporter dot', 'npx vitest run -t "a name"', './node_modules/.bin/vitest run', 'pnpm exec vitest run', 'pnpm vitest run',
+    'npx tsc --noEmit', 'npx tsc --noEmit -p .', 'npx tsc -b', 'npx jest', 'npx playwright test', 'npx playwright test tests/a.spec.ts', 'npx vite build --outDir /tmp/x', 'npx electron-builder --mac',
+  ])('%s', (cmd) => { expect(heavy(cmd)).toBe(true) })
+
+  it.each([
+    ['quotes and a pipe', `npx vitest run 2>&1 | grep -E "Test Files|Tests |×|FAIL" | head`],
+    ['a leading assignment', `FOO='a b' NO_COLOR=1 npx vitest run`],
+    ['several commands', `cd electron && npm test 2>&1 | tail -8; echo "exit=\${pipestatus[1]}"; git status --short`],
+    ['subshells', `(npx tsc --noEmit -p . ; echo "root $?") 2>&1 | tail -3; (cd electron && npm run typecheck || true); (cd electron && npx vitest run 2>&1 | tail -6)`.replace('npm run typecheck || true', 'npm test')],
+    ['a subshell that changes directory', `(cd electron && npm run build:main) && npm run e2e`],
+    ['a heredoc', `cat > /tmp/f <<'EOF'\nnpm run dev & $(x) "unclosed\nEOF\nnpm test`],
+    ['a command substitution', `out=$(npm test 2>&1); echo "$out" | tail -3`],
+    ['a loop', `for i in 1 2 3; do npx vitest run > /tmp/$i.log 2>&1; echo "run $i exit $?"; done`],
+    ['a followed variable', `D=/app/electron; cd $D && npm test`],
+    ['a program path in a variable', `R=/app; $R/node_modules/.bin/vite build`],
+    ['wrappers', `env CI=1 nice -n 5 timeout -k 5 400 npx vitest run`],
+    ['known runs in the background', `(npx vitest run > a.log 2>&1) & (cd electron && npx vitest run > b.log 2>&1) & wait`],
+    ['inline scripts around it', `python3 - <<'E'\nprint(1)\nE\nnpm test && node -e "console.log(1)"`],
+    ['a workspace by name', `npm test -w @x/web`],
+    ['a prefix', `npm --prefix electron run build`],
+    ['a commit after it', `npm test && git commit -qm "Fix the dev server (npm run dev)"`],
+  ])('matches with %s', (_n, cmd) => { expect(heavy(cmd)).toBe(true) })
+})
+
+describe('never matched', () => {
+  it.each([
+    'npm run dev', 'npm start', 'npm run preview', 'npx vite', 'npx vite preview', 'npx vite dev', 'npm run companion', 'node scripts/dev.mjs', 'python3 -m http.server 8000', 'npx next dev', 'npx next start',
+    'npm run test:watch -- --watch', 'npx vitest --watch', 'npx vitest watch', 'npx vitest dev', 'npx vitest run --ui', 'npm run test:ui', 'npx jest --watchAll', 'npx tsc -w', 'npx tsc --noEmit --watch', 'npm run build:watch', 'npm run build -- --watch', 'npm run build -w @x/web', 'npx playwright test --ui', 'npx playwright show-report', 'npx vite build --watch',
+    'npm run build && npm run dev', 'npm run build:all', 'npm run build:chain', 'npm run build:mixed', 'npm test; tail -f out.log', 'npm test && npx electron .', 'npm run build & npm run preview &', 'npm run build:bg', 'while true; do npm test; sleep 5; done', 'until npm test; do :; done', 'npm test; $(npm run dev)', 'npm run build && node server.js', 'npm test && sleep 3600', 'npm test && ./serve.sh', 'npm run build && curl -N http://localhost:1/events',
+  ])('a server, a watcher or an unknown program: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+
+  it.each([
+    'npx vitest run src/a.test.ts', 'npx vitest run src/main/ --reporter=dot', 'npm test -- src/a.test.ts', 'npx jest src/a.test.ts', 'npx tsc --noEmit src/a.ts', 'npx vitest run "$F"', 'npx vitest run --changed', 'npx playwright test --list', 'npx vitest list', 'npx playwright install webkit',
+  ])('only part of the suite, or no run: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+
+  it.each([
+    'git commit -m "npm test passes"', 'echo npm test', 'grep -rn "vitest run" .', 'npm ci', 'npm run lint', 'cat <<EOF\nnpm test\nEOF', '# npm test', 'ls', '',
+  ])('text that only mentions one: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+
+  it.each([
+    ['an unclosed quote', `npm test "`], ['backticks', 'npm test `date`'], ['an unclosed subshell', '(npm test'], ['a missing heredoc end', 'npm test <<EOF\nx'], ['a function', 'f() { npm test; }; f'], ['a case', 'case x in x) npm test ;; esac'],
+    ['its own use of descriptor 9', 'npm test 9> x'], ['an unknown directory', 'cd "$NOPE" && npm test'], ['no package.json', 'cd /none && npm test'], ['a script that calls itself', 'npm run test:loop'], ['a filter', 'pnpm --filter web test'],
+  ])('text it does not read: %s', (_n, cmd) => { expect(heavy(cmd)).toBe(false) })
+
+  it('keeps a directory change inside its subshell', () => {
+    expect(heavy('(cd /none) && npm test')).toBe(true)
+    expect(heavy('cd /none; npm test')).toBe(false)
+  })
+})
+
+it('has a prefilter word in every pattern, so the shell stage never drops a match', () => {
+  const has = (s: string) => PREFILTER.some((w) => s.includes(w))
+  for (const tool of Object.keys(HEAVY_TOOLS)) expect(has(tool), tool).toBe(true)
+  const names = /\^\((.+?)\)\(/.exec(HEAVY_SCRIPT.source)![1].split('|')
+  expect(names).toContain('build')
+  for (const n of names) expect(has(n), n).toBe(true)
+  // `npm t` is the one spelling without a word of its own.
+  expect(has('npm t')).toBe(false)
+})

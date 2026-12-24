@@ -138,6 +138,10 @@ declare global {
       quitDecision?: (quit: boolean) => void
       /** Mirror the "Ask before quitting with agents running" preference into Rust. */
       quitSetAsk?: (ask: boolean) => void
+      /** How many full test, typecheck, build or Playwright runs the lanes may have at once. 0 is no limit. */
+      heavyRunLimit?: () => Promise<number>
+      /** Store it and return what was stored. Lanes that are already running follow it. */
+      heavyRunLimitSet?: (slots: number) => Promise<number>
       /** Grow/shrink the OS window width by `delta` CSS px (negative shrinks). */
       growWindowWidth: (delta: number) => void
       openExternal: (url: string) => void

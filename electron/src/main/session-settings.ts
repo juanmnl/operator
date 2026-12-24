@@ -20,6 +20,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { LaneHooks } from './heavy-slots'
 
 /** Claude Code's four listing modes for a skill. Absent = on.
  *
@@ -41,6 +42,9 @@ export interface SessionSettings {
   /** Start Claude Code's Remote Control bridge for this lane. See `buildSessionSettings` for why
    *  it is the one key written even when false. */
   remoteControlAtStartup?: boolean
+  /** Operator's own hooks. They run in addition to the user's and the project's, which Claude Code merges
+   *  with these (verified on 2.1.357 and 2.1.358, dev/results/heavy-run-slots-2026-12-24.md). */
+  hooks?: LaneHooks
 }
 
 /** `~/.operator/sessions/<sessionId>` — one directory per lane, so anything else we ever need to
@@ -96,6 +100,7 @@ export function buildSessionSettings(input: SessionSettings): SessionSettings {
   // logs about: a repo-scoped `true` is IGNORED, so this would not work from
   // `.claude/settings.json` even if we wrote there.
   if (input.remoteControlAtStartup !== undefined) out.remoteControlAtStartup = input.remoteControlAtStartup
+  if (input.hooks) out.hooks = input.hooks
   return out
 }
 

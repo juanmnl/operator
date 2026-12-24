@@ -29,6 +29,8 @@ import { allocateCdpPort, cdpLaunchNote, isElectronProject } from './preview-cdp
 import { attributePort, evidenceSnapshot, ownDeepPids, type SessionPort } from './port-attribution'
 import { allocatePort, shouldReleaseCwdPort, provesOwnServer, waitForFree, waitsForPreviousPort, DEV_SERVER_RE, OPERATOR_BINARY_RE, type PreviousPort } from './port-alloc'
 import { writeSessionSettings, writeSessionNote, type SkillMode } from './session-settings'
+import { prepareHeavySlots } from './heavy-slots'
+import { shellQuote } from './shell-quote'
 import { OutputBatcher } from './pty-batch'
 import { portRangesFor, type PortRanges } from './port-ranges'
 import { operatorDir } from './store'
@@ -284,6 +286,10 @@ export class TerminalManager {
     //
     // The fallback to the inline form is deliberate: an unwritable settings directory must cost
     // a lane its env block, never its launch.
+    // The hook that limits heavy runs across lanes (heavy-slots.ts). Its bundle is written next to this one
+    // (scripts/build-main.mjs), packaged or not. Left out when it is missing.
+    const heavyEntry = join(__dirname, 'heavy-run-hook.cjs')
+    const hooks = existsSync(heavyEntry) ? prepareHeavySlots(process.execPath, heavyEntry) : null
     const settingsPath = writeSessionSettings(o.sessionId, {
       tui: o.tuiMode,
       env: o.env,
@@ -292,6 +298,7 @@ export class TerminalManager {
       // `?? false` and not `|| undefined`: leaving the key out inherits Claude Code's org
       // default, which is currently auto-ON, and that is exactly the behaviour being fixed.
       remoteControlAtStartup: o.remoteControl ?? false,
+      ...(hooks ? { hooks } : {}),
     })
     const prefix = ['claude', '--settings', settingsPath ?? JSON.stringify({ tui: o.tuiMode })]
     const notes: string[] = []
@@ -1020,10 +1027,6 @@ async function freshReapSnapshot(): Promise<ReapSnapshot> {
   return { ps, tagged }
 }
 
-/** Single-quote for a POSIX shell, mirroring `shell_quote` in lib.rs. */
-function shellQuote(a: string): string {
-  return `'${a.replace(/'/g, `'\\''`)}'`
-}
 
 /** Drop the env a NESTED Claude Code session would inherit from its parent — otherwise a lane
  *  spawned from inside a Claude session believes it IS that session. Mirrors

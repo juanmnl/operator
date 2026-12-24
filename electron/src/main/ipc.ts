@@ -36,6 +36,7 @@ import { logAnnounce } from './announce-log'
 import { listTargets, previewCdp } from './preview-cdp'
 import { deleteShot, shotDataUrl } from './preview-shots'
 import { skillsCatalog } from './skills'
+import { readHeavyRunLimit, writeHeavyRunLimit } from './heavy-slots'
 import type { CheckoutWatcher } from './checkout-health'
 import type { MemoryPressureWatcher } from './memory-pressure'
 import { reapPlan, reap, removeWorktreeDurably, removeSelected, checkAutoRemoval, quickWorktreeList, rescueWorktree, stampSessionClaims } from './worktree-reap'
@@ -254,6 +255,8 @@ export function registerIpc(d: Deps): void {
     shellRelease: async (owner) => { await d.terminals.releaseShell(String(owner)) },
     shellReleaseExcept: async (owners) => d.terminals.releaseShellsExcept(Array.isArray(owners) ? owners.map(String) : []),
     getDevPorts: async () => d.terminals.devPorts(),
+    heavyRunLimit: async () => readHeavyRunLimit(),
+    heavyRunLimitSet: async (slots) => writeHeavyRunLimit(Number(slots)),
     skillsCatalog: (projectPath) => skillsCatalog(String(projectPath ?? '')),
     sessionPorts: async (id) => d.terminals.sessionPorts(id),
 
