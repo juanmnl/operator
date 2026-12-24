@@ -8,11 +8,21 @@ const PACKAGES: Record<string, PackageInfo> = {
     workspaces: ['apps/*', 'tools/one'],
     scripts: {
       test: 'vitest run', 'test:watch': 'vitest', build: 'pnpm typecheck && vite build', typecheck: 'tsc --noEmit && tsc -p server/tsconfig.json',
-      dev: 'node scripts/dev.ts', start: 'node scripts/start.ts', preview: 'vite preview', lint: 'eslint .',
+      dev: 'node scripts/dev.ts', start: 'node scripts/start.ts', preview: 'vite preview', lint: 'eslint .', 'lint:watch': 'eslint . --watch',
       'build:site': 'bash scripts/build-site.sh', 'build:watch': 'tsc -w', 'build:all': 'npm run build && npm run preview', 'test:ui': 'vitest --ui',
       'test:scripts': 'node --experimental-strip-types --test scripts/*.test.ts', e2e: 'playwright test', 'test:loop': 'npm run test:loop', companion: 'node server/main.ts',
       'build:chain': 'npm run companion', 'build:mixed': 'node gen.mjs && npm run companion',
-      'build:bg': 'node a.mjs & node b.mjs', 'build:log': 'node a.mjs > out.log 2>&1',
+      'build:bg': 'node a.mjs & node b.mjs', 'build:log': 'node scripts/a.mjs > out.log 2>&1',
+      // Review #5122, L1: long-running text behind a test or build name.
+      'build:css': 'tailwindcss -i a.css -o b.css -w', 'build:lib': 'rollup -c -w', 'build:libcw': 'rollup -cw', 'build:w': 'webpack -w', 'test:mocha': 'mocha -w', 'build:tsc': 'tsc -bw',
+      'test:stack': 'docker compose up', 'test:local': 'node app.js', 'test:flag': 'node app.js --test', 'build:serve2': 'webpack serve', 'test:index': 'node index.js', 'build:devserver': 'node scripts/dev-server.mjs', 'test:py': 'python3 -m http.server',
+      'build:then': 'vite build && node app.js', 'build:calls': 'npm run companion', 'build:json': "CFG=${CFG:-'{\"a\":[]}'} node server.js", 'build:unread': 'node scripts/a.mjs `date`',
+      // The same programs, ending by themselves.
+      'build:css1': 'tailwindcss -i a.css -o b.css --minify', 'build:lib1': 'rollup -c', 'build:w1': 'cross-env NODE_ENV=production webpack --config webpack.dev.js', 'test:mocha1': 'mocha',
+      // Shapes of real scripts on this machine.
+      'build:record': 'vite build && node scripts/minify-record.mjs && node scripts/park-dist.mjs', 'build:font': 'node scripts/build-hand-font.mjs && python3 scripts/hand-font-features.py',
+      'build:pages': 'npm run pieces && astro build', pieces: 'node scripts/og-pieces.mjs', 'test:node': 'node --experimental-strip-types --test test/server.test.ts test/venues.test.ts',
+      'test:env': `DB=\${DB:-postgres://a:b@localhost:5432/x} M=\${M:-'{"tenants":[]}'} tsx --test test/*.test.ts`, 'test:run': 'node run-tests.mjs',
     },
   },
   '/app/electron': { name: 'shell', scripts: { test: 'vitest run', build: 'npm run build:main && npm run build:renderer', 'build:main': 'node scripts/build-main.mjs', 'build:renderer': '../node_modules/.bin/vite build --config vite.config.ts', dev: 'node scripts/dev.mjs' } },
@@ -27,7 +37,9 @@ const heavy = (cmd: string, cwd = '/app') => isHeavyCommand(cmd, cwd, deps)
 describe('heavy runs', () => {
   it.each([
     'npm test', 'npm t', 'npm run test', 'npm run -s typecheck', 'pnpm test', 'pnpm build', 'yarn build', 'npm run build', 'npm run build:site', 'npm run e2e', 'npm run test:scripts', 'npm run build:log',
+    'npm run build:css1', 'npm run build:lib1', 'npm run build:w1', 'npm run test:mocha1', 'npm run build:record', 'npm run build:font', 'npm run build:pages', 'npm run test:node', 'npm run test:env', 'npm run test:run',
     'npx vitest run', 'npx vitest', 'npx --no-install vitest run --reporter=dot', 'npx vitest run --reporter dot', 'npx vitest run -t "a name"', './node_modules/.bin/vitest run', 'pnpm exec vitest run', 'pnpm vitest run',
+    'npx tsc --noEmit --pretty false', 'npx vitest run .', 'npm run lint && npm test', 'npx eslint . && npx tsc --noEmit', 'npx eslint src/server.ts && npm test',
     'npx tsc --noEmit', 'npx tsc --noEmit -p .', 'npx tsc -b', 'npx jest', 'npx playwright test', 'npx playwright test tests/a.spec.ts', 'npx vite build --outDir /tmp/x', 'npx electron-builder --mac',
   ])('%s', (cmd) => { expect(heavy(cmd)).toBe(true) })
 
@@ -55,6 +67,8 @@ describe('never matched', () => {
   it.each([
     'npm run dev', 'npm start', 'npm run preview', 'npx vite', 'npx vite preview', 'npx vite dev', 'npm run companion', 'node scripts/dev.mjs', 'python3 -m http.server 8000', 'npx next dev', 'npx next start',
     'npm run test:watch -- --watch', 'npx vitest --watch', 'npx vitest watch', 'npx vitest dev', 'npx vitest run --ui', 'npm run test:ui', 'npx jest --watchAll', 'npx tsc -w', 'npx tsc --noEmit --watch', 'npm run build:watch', 'npm run build -- --watch', 'npm run build -w @x/web', 'npx playwright test --ui', 'npx playwright show-report', 'npx vite build --watch',
+    'npm run build:css', 'npm run build:lib', 'npm run build:libcw', 'npm run build:w', 'npm run test:mocha', 'npm run build:tsc', 'npm run test:stack', 'npm run test:local', 'npm run test:flag', 'npm run build:serve2', 'npm run test:index', 'npm run build:devserver', 'npm run test:py', 'npm run build:then', 'npm run build:calls', 'npm run build:json', 'npm run build:unread',
+    'npx tsc -bw', 'npm run build:lib1 -- -w', 'npm run build:lib1 -- -cw', 'npm run lint:watch && npm test', 'docker compose up & npm test',
     'npm run build && npm run dev', 'npm run build:all', 'npm run build:chain', 'npm run build:mixed', 'npm test; tail -f out.log', 'npm test && npx electron .', 'npm run build & npm run preview &', 'npm run build:bg', 'while true; do npm test; sleep 5; done', 'until npm test; do :; done', 'npm test; $(npm run dev)', 'npm run build && node server.js', 'npm test && sleep 3600', 'npm test && ./serve.sh', 'npm run build && curl -N http://localhost:1/events',
   ])('a server, a watcher or an unknown program: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
 
@@ -70,6 +84,18 @@ describe('never matched', () => {
     ['an unclosed quote', `npm test "`], ['backticks', 'npm test `date`'], ['an unclosed subshell', '(npm test'], ['a missing heredoc end', 'npm test <<EOF\nx'], ['a function', 'f() { npm test; }; f'], ['a case', 'case x in x) npm test ;; esac'],
     ['its own use of descriptor 9', 'npm test 9> x'], ['an unknown directory', 'cd "$NOPE" && npm test'], ['no package.json', 'cd /none && npm test'], ['a script that calls itself', 'npm run test:loop'], ['a filter', 'pnpm --filter web test'],
   ])('text it does not read: %s', (_n, cmd) => { expect(heavy(cmd)).toBe(false) })
+
+  it.each([
+    'node src/a.test.ts', 'cat src/a.test.ts', 'npx eslint src/a.test.ts', 'npm run lint -- src/a.test.ts', 'node --test src/a.test.ts', 'npx vitest run src/a.test.ts --pretty false', 'git diff -- src/build.test.ts',
+  ])('a file name with .test. is not a full run: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+
+  it('in the background, matches only what is known to end', () => {
+    const bg = (cmd: string) => isHeavyCommand(cmd, '/app', deps, true)
+    for (const cmd of ['npx vitest run', 'npm test', 'npm run typecheck', 'npx tsc --noEmit', 'npx playwright test', 'npx vite build', 'npm run build', 'npm run test:node']) expect([cmd, bg(cmd)]).toEqual([cmd, true])
+    // Accepted in the foreground on the strength of a name, or able to watch by configuration.
+    for (const cmd of ['npm run build:site', 'npm run build:font', 'npm run build:lib1', 'npm run test:mocha1', 'npm run test:run', 'npx vitest']) expect([cmd, heavy(cmd), bg(cmd)]).toEqual([cmd, true, false])
+    for (const cmd of ['npm run dev', 'npm run test:local', 'npm run build:w', 'npx vitest --watch']) expect([cmd, bg(cmd)]).toEqual([cmd, false])
+  })
 
   it('keeps a directory change inside its subshell', () => {
     expect(heavy('(cd /none) && npm test')).toBe(true)

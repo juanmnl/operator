@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, readlinkSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
+import { heavyHookProblem } from './assert-heavy-hook.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
@@ -321,6 +322,14 @@ step('assert the packaged app serves mcp-serve.cjs as plain Node')
   }
   console.log(`  startup ${result.startupMs}ms`)
   rmSync(sandbox, { recursive: true, force: true })
+}
+
+// The lanes' Bash hook fails without a word when it is missing, so its presence is checked here too.
+step('assert the packaged app has heavy-run-hook.cjs and it answers')
+{
+  const problem = heavyHookProblem(join(APP, 'Contents', 'MacOS', PRODUCT), join(APP, 'Contents', 'Resources', 'app.asar', 'out', 'main', 'heavy-run-hook.cjs'))
+  if (problem) { console.error(`::error::${problem}`); process.exit(1) }
+  console.log('  ok   the hook rewrote a typecheck')
 }
 
 // ---------------------------------------------------------------- notarize + staple
