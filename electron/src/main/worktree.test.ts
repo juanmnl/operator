@@ -14,6 +14,10 @@ const wt = await import('./worktree')
 
 const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 
+/** For every commit in a `copiedFrom` builder. `git commit` leaves `git maintenance` running after it
+ *  returns, and a lock file of its that goes away during the copy makes `cpSync` throw. */
+const NO_MAINTENANCE = ['-c', 'maintenance.auto=false']
+
 /** A builder whose repository is made once and copied for each caller: a copy costs no git process,
  *  a build costs six or more. Every test still has a repository of its own, so one that changes it
  *  cannot affect another. The template itself is never handed out. All of it is under SANDBOX. */
@@ -34,7 +38,7 @@ const scratchRepo = copiedFrom(() => {
   git(dir, ['config', 'user.name', 't'])
   writeFileSync(join(dir, 'a.txt'), 'one\n')
   git(dir, ['add', '-A'])
-  git(dir, ['commit', '-m', 'seed'])
+  git(dir, [...NO_MAINTENANCE, 'commit', '-m', 'seed'])
   return dir
 })
 
@@ -595,6 +599,10 @@ describe('gathered facts and provenance backfill, end to end', () => {
     const repo = scratchRepo()
     const lane = await wt.createWorktree(repo)
     const sibling = await wt.createWorktree(repo)
+    // A folder git cannot read is listed as such, and does not stop the scan of the others.
+    const corrupt = join(process.env.OPERATOR_DIR!, 'worktrees', 'corrupt-git-file')
+    mkdirSync(corrupt)
+    writeFileSync(join(corrupt, '.git'), 'this is not a gitdir line\n')
     const of = (path: string, all: Awaited<ReturnType<typeof reap.gatherFacts>>) => all.find((f) => f.path === path)!
     const factsOf = async () => of(lane.path, await reap.gatherFacts())
 
@@ -612,6 +620,7 @@ describe('gathered facts and provenance backfill, end to end', () => {
     expect(f.unsavedCommits).toBe(1)
     // The scan covers every worktree, and one lane's work is not counted on another.
     expect(of(sibling.path, all)).toMatchObject({ uncommittedCount: 0, unsavedCommits: 0 })
+    expect(of(corrupt, all).gitValid).toBe(false)
 
     // Once another branch holds the commit, it is no longer unsaved.
     git(repo, ['branch', 'keep', lane.branch])
@@ -860,7 +869,7 @@ describe('node_modules cloned into a new worktree', () => {
     writeFileSync(join(repo, 'docs', 'node_modules', 'tracked.txt'), 'tracked')
     git(repo, ['add', '-A'])
     git(repo, ['add', '-f', 'docs/node_modules/tracked.txt'])
-    git(repo, ['commit', '-qm', 'layout'])
+    git(repo, [...NO_MAINTENANCE, 'commit', '-qm', 'layout'])
     mkdirSync(join(repo, 'node_modules', 'pkg', '.bin'), { recursive: true })
     writeFileSync(join(repo, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1\n')
     symlinkSync('../index.js', join(repo, 'node_modules', 'pkg', '.bin', 'run'))
