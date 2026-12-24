@@ -193,6 +193,8 @@ interface TerminalTab {
 // Height of the actions footer at the bottom of the main view + Canvas panel. The
 // scratch-terminal sheet sits directly above the main footer (bottom = FOOTER_H).
 const FOOTER_H = 34
+/** The window frame's padding under the footer, which the toast stack has to clear as well. */
+const TOAST_FRAME_PAD = 8
 /** Default width (CSS px) of the right side panel. */
 const CONVERSATION_PANEL_W = 460
 /** The root row's gap: rail · card · side panel. */
@@ -8190,7 +8192,9 @@ export function DashboardView() {
 
       {/* The hover card for links in the lane terminal: one for the app (lib/terminal-link-card). */}
       <TerminalLinkCard />
-      <Toasts messages={toasts} onDismiss={dismissToast} onDismissAll={dismissAllToasts} />
+      {/* Bottom right, above the footer and the memory banner when it is shown (FRAME_PAD is the
+          window frame under the footer). */}
+      <Toasts messages={toasts} onDismiss={dismissToast} onDismissAll={dismissAllToasts} bottom={TOAST_FRAME_PAD + FOOTER_H + (pressureShown ? MEMORY_BANNER_H : 0)} />
     </div>
     </PageBackProvider>
   )

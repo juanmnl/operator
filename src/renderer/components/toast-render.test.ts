@@ -11,25 +11,36 @@ let root: Root
 let push: (m: ToastMessage) => void
 let shown: () => ToastMessage[]
 
-function Harness({ first }: { first: ToastMessage[] }) {
+function Harness({ first, bottom }: { first: ToastMessage[]; bottom?: number }) {
   const [list, setList] = useState(first)
   push = (m) => setList((prev) => [...prev, m])
   shown = () => list
   return h(Toasts, {
     messages: list,
+    bottom,
     onDismiss: (id: string) => setList((prev) => prev.filter((t) => t.id !== id)),
     onDismissAll: (ids: string[]) => setList((prev) => prev.filter((t) => !ids.includes(t.id))),
   })
 }
 
-const mount = (first: ToastMessage[]) => act(async () => { root.render(h(Harness, { first })) })
+const mount = (first: ToastMessage[], bottom?: number) => act(async () => { root.render(h(Harness, { first, bottom })) })
 const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 const cards = () => [...host.querySelectorAll<HTMLElement>('[data-toast]')]
 const sourceOf = (card: HTMLElement) => card.querySelector('[data-toast-source]')?.textContent ?? null
-const textOf = (card: HTMLElement) => card.querySelector('[data-toast-text]')?.textContent ?? null
+/** The card's text, with the non-breaking space that binds its last two words read as a space. */
+const textOf = (card: HTMLElement) => card.querySelector('[data-toast-text]')?.textContent?.replace(/\u00a0/g, ' ') ?? null
+
+/** What `prefers-reduced-motion: reduce` answers in this test. */
+let reduceMotion = false
+const savedMatchMedia = globalThis.matchMedia
 
 beforeEach(() => {
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+  reduceMotion = false
+  ;(globalThis as Record<string, unknown>).matchMedia = (query: string) => ({
+    matches: /prefers-reduced-motion/.test(query) && reduceMotion, media: query,
+    addEventListener: () => {}, removeEventListener: () => {},
+  })
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -38,6 +49,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  ;(globalThis as Record<string, unknown>).matchMedia = savedMatchMedia
 })
 
 describe('a toast names where it is from', () => {
@@ -70,6 +82,13 @@ describe('a toast names where it is from', () => {
     expect(style.whiteSpace).toBe('nowrap')
     expect(style.textOverflow).toBe('ellipsis')
     expect(style.overflow).toBe('hidden')
+  })
+
+  it('the source is in the full text colour, with no opacity on it', async () => {
+    await mount([{ id: 'a', source: { project: 'mantel', role: 'Review' }, text: 'x' }])
+    const style = cards()[0].querySelector<HTMLElement>('[data-toast-source]')!.style
+    expect(style.color).toBe('var(--fg)')
+    expect(style.opacity).toBe('')
   })
 
   it('the same sentence from two projects is two cards; from one lane it is one counted card', async () => {
@@ -119,5 +138,84 @@ describe('clicking a toast', () => {
     await mount([{ id: 'a', text: 'one', action: { label: 'Undo', run: () => {} } }])
     await act(async () => { push({ id: 'b', source: { project: 'operator', role: 'Code' }, text: 'two', action: { label: 'Show', run: () => {} } }) })
     expect(cards().map(textOf)).toEqual(['one', 'two'])
+  })
+})
+
+describe('the wrapped text', () => {
+  it('keeps its last two words together, so the last line never holds one word', async () => {
+    await mount([{ id: 'a', source: { project: 'mantel', role: 'Review' }, text: 'Closed Review and released its worktree', action: { label: 'Undo', run: () => {} } }])
+    expect(cards()[0].querySelector('[data-toast-text]')!.textContent).toBe('Closed Review and released its\u00a0worktree')
+  })
+})
+
+describe('where the stack sits', () => {
+  const stack = () => host.querySelector<HTMLElement>('[data-toast-stack]')!
+  const sticky = (id: string, text: string): ToastMessage => ({ id, text, action: { label: 'Show', run: () => {} } })
+
+  it('is fixed to the bottom right, above the footer height it is given', async () => {
+    await mount([sticky('a', 'one')], 74)
+    const s = stack().style
+    expect(s.position).toBe('fixed')
+    expect(s.right).toBe('16px')
+    // 74px of footer and banner, and the 8px gap above them.
+    expect(s.bottom).toBe('82px')
+    expect(s.top).toBe('')
+    expect(s.zIndex).toBe('var(--z-toast)')
+  })
+
+  it('without a footer height it clears the window frame and the footer', async () => {
+    await mount([sticky('a', 'one')])
+    expect(stack().style.bottom).toBe('50px')
+  })
+
+  it('a card is never wider than the window', async () => {
+    await mount([sticky('a', 'one')])
+    expect(cards()[0].style.maxWidth).toBe('min(360px, calc(100vw - 32px))')
+    expect(cards()[0].style.minWidth).toBe('min(260px, calc(100vw - 32px))')
+  })
+
+  it('stacks upward: the newest card is last, nearest the corner, with the earlier count above the cards', async () => {
+    await mount(['one', 'two', 'three', 'four', 'five', 'six'].map((t, i) => sticky(`t${i}`, t)))
+    expect(cards().map(textOf)).toEqual(['three', 'four', 'five', 'six'])
+    const children = [...stack().children] as HTMLElement[]
+    expect(children[0].textContent).toBe('+2 earlier')
+    expect(children[children.length - 1].textContent).toBe('Dismiss all')
+    // A column anchored by its bottom edge grows upward as cards are added.
+    expect(stack().style.flexDirection).toBe('column')
+    await act(async () => { push(sticky('t9', 'seven')) })
+    expect(cards().map(textOf)).toEqual(['four', 'five', 'six', 'seven'])
+    expect(children[0].textContent).toBe('+3 earlier')
+  })
+
+  it('does not take clicks meant for what is under it: only the cards and Dismiss all do', async () => {
+    await mount([sticky('a', 'one'), sticky('b', 'two')])
+    expect(stack().style.pointerEvents).toBe('none')
+    expect(cards()[0].style.pointerEvents).toBe('auto')
+  })
+})
+
+describe('motion', () => {
+  it('a card rises into place from below, and sinks when it leaves', async () => {
+    await mount([{ id: 'a', text: 'one', action: { label: 'Show', run: () => {} } }])
+    await wait(40)
+    const card = cards()[0]
+    expect(card.style.transform).toBe('translateY(0)')
+    expect(card.style.transition).toContain('transform')
+    await act(async () => { card.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click() })
+    expect(card.style.transform).toBe('translateY(8px)')
+    expect(card.style.opacity).toBe('0')
+  })
+
+  it('with reduced motion on, a card only fades: it never moves', async () => {
+    reduceMotion = true
+    await mount([{ id: 'a', text: 'one', action: { label: 'Show', run: () => {} } }])
+    const card = cards()[0]
+    expect(card.style.transform).toBe('translateY(0)')
+    expect(card.style.transition).not.toContain('transform')
+    expect(card.style.transition).toContain('opacity')
+    await wait(40)
+    await act(async () => { card.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click() })
+    expect(card.style.transform).toBe('translateY(0)')
+    expect(card.style.opacity).toBe('0')
   })
 })

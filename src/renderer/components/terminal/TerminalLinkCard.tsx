@@ -88,7 +88,7 @@ function Card({ card }: { card: LinkCard }) {
       // The element touches the link's row and its padding is the gap (CARD_GAP): the pointer goes
       // from the link onto the card without crossing any terminal row.
       style={{
-        position: 'fixed', left: pos?.left ?? 0, top: pos?.top ?? 0, zIndex: 'var(--z-popover)',
+        position: 'fixed', left: pos?.left ?? 0, top: pos?.top ?? 0, zIndex: 'calc(var(--z-toast) + 1)',
         visibility: pos ? 'visible' : 'hidden', padding: `${CARD_GAP}px 0`,
       }}
     >
