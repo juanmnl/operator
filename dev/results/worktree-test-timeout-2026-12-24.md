@@ -90,3 +90,32 @@ In that one full run, **no test was within half of its timeout**. The closest:
 ## Seen on the way, not changed
 
 Two sandboxes of this test file from 23 December are in the temp folder, from runs that did not reach their cleanup. I left them.
+
+# Fixes for Review #5330: T1 and T2
+
+Commit `9dec8d5`, on top of `36e8fbd`. Only `worktree.test.ts` changed.
+
+**T1, the template was copied while git was still working in it (fixed).** My first version added this random failure, and my runs did not show it. The `seed` and `layout` commits in the builders now run with `-c maintenance.auto=false`.
+
+I built the template again for every copy, with the builders taken from the test file, five processes at a time, at a load average of about 30:
+
+| Builders | Calls | Failed | Copies that held a lock file |
+|---|---|---|---|
+| With the option: `scratchRepo` | 300 | 0 | 0 |
+| With the option: `depsRepo` | 120 | 0 | 0 |
+| Without it: `scratchRepo` | 300 | 28 (ENOENT) | 186 |
+| Without it: `depsRepo` | 120 | 12 (ENOENT) | 83 |
+
+A `depsRepo` call also builds and copies a `scratchRepo`, so its failures can come from either copy.
+
+**Other background work in the builders: none found.** I traced the processes each builder command starts. `git commit` starts `git maintenance run --auto --detach`. `init`, `config`, `add -A` and `add -f` start nothing. With the option, `commit` starts nothing either. `gc.auto` needs no option of its own: automatic gc runs as part of that maintenance. No builder runs `fetch`, and this Mac has no gc, maintenance, fsmonitor or fetch setting. Commits that tests make in their own copies still start maintenance, as before this branch; those copies are not copied again.
+
+**T2, a corrupt `.git` file no longer covered (fixed).** "counts uncommitted files and commits…" now has a folder whose `.git` contains `this is not a gitdir line`, and checks that the scan lists it as not valid. With `gatherFacts` made to throw on that file, this test fails; without the defect it passes.
+
+| Check | Result |
+|---|---|
+| Electron typecheck | exit 0 |
+| The file in order, three runs | 72 passed each |
+| Shuffled, seeds 11 and 42, without the describe whose tests are ordered steps | 65 passed each |
+
+The runs were at a load average of about 29. The full suites were not run, as the brief asks. T3 is unchanged: Review asks for no action.
