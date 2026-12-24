@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { sourceLabel } from '../../shared/lane-names'
 
 export interface ToastMessage {
   id: string
+  /** The project, and the lane of it, this toast is from (lib/toast-source). Shown first, above
+   *  the text. Absent for a toast about the app as a whole. */
+  source?: { project: string; role?: string }
   text: string
   kind?: 'info' | 'success' | 'error'
   /** Optional small detail line under the main text. */
@@ -44,7 +48,8 @@ function coalesceKey(m: ToastMessage): string {
   // diff of this component turns into "Bin 6957 -> 15839 bytes". A NUL is still
   // the right separator at runtime — no toast text can contain one, so the fields
   // can't collide the way a space or a pipe would let them.
-  return `${m.kind ?? 'info'}\u0000${m.text}\u0000${m.detail ?? ''}`
+  // The source is part of the key: the same sentence from two projects is two pieces of news.
+  return `${m.kind ?? 'info'}\u0000${m.source ? sourceLabel(m.source) : ''}\u0000${m.text}\u0000${m.detail ?? ''}`
 }
 
 /** Collapse identical toasts, preserving first-seen order. Pure — unit tested. */
@@ -255,8 +260,9 @@ function Toast({ message, count, actionIsLatestOnly, exiting, onDismiss }: {
 
   return (
     <div
+      data-toast
       onClick={() => { message.onClick?.(); beginExit() }}
-      title={message.onClick ? 'Go to session' : undefined}
+      title={message.onClick ? (message.source?.role ? 'Go to this lane' : 'Go to session') : undefined}
       style={{
         pointerEvents: 'auto',
         display: 'flex', alignItems: 'flex-start', gap: 10,
@@ -288,8 +294,19 @@ function Toast({ message, count, actionIsLatestOnly, exiting, onDismiss }: {
       }} />
 
       <div style={{ flex: 1, minWidth: 0 }}>
+        {message.source && (
+          // Project first, role second, then what happened on the line below. One line: a long
+          // project name is cut with an ellipsis instead of wrapping to a line with one word on it.
+          <div data-toast-source style={{
+            fontSize: 11, lineHeight: 1.4, color: 'var(--fg-muted)', marginBottom: 1,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            fontFamily: 'var(--font-mono)',
+          }}>
+            {sourceLabel(message.source)}
+          </div>
+        )}
         <div style={{ fontSize: 13, lineHeight: 1.35, color: 'var(--fg)', fontWeight: 550 }}>
-          {message.text}
+          <span data-toast-text>{message.text}</span>
           {count > 1 && (
             // Transparent chip with a hairline, no fill. An --overlay-subtle wash
             // reads fine on the dark palettes but drags the chip's backdrop toward

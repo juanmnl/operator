@@ -1,5 +1,6 @@
 import type { AgentSession, NarrationEntry, Project, Role } from '../../shared/types'
 import { COORDINATOR_ROLE_IDS } from './dispatch'
+import { projectLabels, worktreeProjectName } from '../../shared/lane-names'
 
 // WHICH LANES NEED THE USER, and when to say so outside the window. Pure: the macOS notification,
 // the Dock badge and the ⌘J jump read these functions, and DashboardView only applies them.
@@ -164,19 +165,23 @@ export interface NeedsYouLane {
 }
 
 /** The tab fields `needsYouLanes` reads. */
-export interface NeedsYouTab { id: string; key: string; projectId?: string; roleId?: string; ended?: boolean }
+export interface NeedsYouTab { id: string; key: string; cwd?: string; projectId?: string; roleId?: string; ended?: boolean }
 
 /** One `NeedsYouLane` per open tab that has a tracked session, in tab order. The role and project
  *  come from the TAB: the tailer's session carries neither. `nameOf` is the app's lane label. */
 export function needsYouLanes(
   tabs: readonly NeedsYouTab[],
   sessions: readonly AgentSession[],
-  projects: readonly Pick<Project, 'id' | 'name' | 'roster'>[],
+  projects: readonly (Pick<Project, 'id' | 'name' | 'roster'> & { path?: string })[],
   nameOf: (session: AgentSession, role: Role | undefined) => string,
   strandedOf: (terminalId: string) => boolean = () => false,
   turnFloorOf: (terminalId: string) => number | undefined = () => undefined,
 ): NeedsYouLane[] {
   const out: NeedsYouLane[] = []
+  // The project's display name, told apart from another project of the same name. A worktree lane
+  // whose tab names no known project is called by its folder's project part, never by the folder
+  // itself (`mantel-7f5340`), which is what the tailer's `projectName` holds for it.
+  const labels = projectLabels(projects)
   for (const tab of tabs) {
     const s = sessions.find((x) => x.terminalId === tab.id)
     if (!s) continue
@@ -186,7 +191,7 @@ export function needsYouLanes(
       terminalId: tab.id,
       laneKey: tab.key,
       projectId: tab.projectId,
-      projectName: project?.name ?? s.projectName,
+      projectName: (project && labels.get(project.id)) ?? worktreeProjectName(tab.cwd) ?? s.projectName,
       laneName: nameOf(s, role),
       roleId: tab.roleId,
       status: tab.ended ? 'ended' : s.status,
