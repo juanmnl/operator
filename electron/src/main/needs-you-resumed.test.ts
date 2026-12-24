@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync, readFile
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Project } from '../../../src/shared/types'
+import type { BusSession } from './session-bus'
 import { createNeedsYouNotifier } from './needs-you-notify'
 import { createNeedsYouWatch, needsYouLanesNow } from './needs-you-watch'
 
@@ -62,7 +63,10 @@ function setUp() {
     tabs.push({ terminalId, key: `k-${terminalId}`, cwd: CWD, projectId: 'p1', roleId })
   }
   const pass = (times = 1) => { for (let i = 0; i < times; i++) { now += 1000; watch.pass() } }
-  const read = () => t.tick({ isAlive: () => true, isActive: () => false })
+  let bus: BusSession[] = []
+  /** The lane's descriptor, as its CLI writes it. */
+  const descriptor = (sessionId: string, o: Partial<BusSession>) => { bus = [{ pid: process.pid, sessionId, socketPath: '/tmp/cc-socks/1.sock', status: 'idle', startedAt: Date.now(), kind: 'interactive', ...o }] }
+  const read = () => t.tick({ isAlive: () => true, isActive: () => false, busDescriptors: async () => bus })
   const phase = (id: string) => t.reportedSessions().find((s) => s.terminalId === id)?.phase
   /** The timers side by side until the lane is reported, then long past the settle time. */
   const settle = async (id: string) => {
@@ -71,7 +75,7 @@ function setUp() {
     for (let i = 0; i < 8; i++) { await read(); pass() }
     return reads
   }
-  return { t, lane, pass, read, phase, settle, shown, badges }
+  return { t, lane, pass, read, phase, settle, descriptor, shown, badges }
 }
 
 describe('a resumed lane', () => {
@@ -154,6 +158,43 @@ describe('a resumed lane', () => {
     appendFileSync(file(id), prompt(later()) + ask(later(), 'New question?'))
     await s.settle('t1')
     expect(s.shown).toEqual(['New question?'])
+    expect(s.badges).toEqual([0, 1])
+  })
+})
+
+// `input needed` reads as `asking` with no question in the transcript when an MCP server asks for input,
+// and a tick before the question's record when the lane asks one (review #5187 J1).
+describe('a resumed lane with an old answered question whose descriptor then says `input needed`', () => {
+  const resumedAtWork = async () => {
+    const s = setUp(); const id = newId()
+    writeFileSync(file(id), prompt(OLD) + ask(OLD, 'Old question?') + result(OLD, 'B') + end(OLD, 'Done.'))
+    s.lane('t1', id)
+    s.pass(); await s.settle('t1')
+    appendFileSync(file(id), prompt(later()))
+    s.descriptor(id, { status: 'busy' })
+    await s.read(); s.pass()
+    expect(s.phase('t1')).toBe('running')
+    s.descriptor(id, { status: 'waiting', waitingFor: 'input needed' })
+    await s.read(); s.pass()
+    expect(s.phase('t1')).toBe('asking')
+    expect(s.shown).toHaveLength(1)
+    expect(s.badges).toEqual([0, 1])
+    return { s, id }
+  }
+
+  it('is announced once when no question is recorded', async () => {
+    const { s } = await resumedAtWork()
+    for (let i = 0; i < 5; i++) { await s.read(); s.pass() }
+    expect(s.shown).toEqual(['Has a question for\u00a0you'])
+    expect(s.badges).toEqual([0, 1])
+  })
+
+  it('and not again when the question is recorded one read later', async () => {
+    const { s, id } = await resumedAtWork()
+    appendFileSync(file(id), ask(later(), 'New question?', 'toolu_2'))
+    for (let i = 0; i < 5; i++) { await s.read(); s.pass() }
+    expect(s.t.askedHere('t1')).toBe(true)
+    expect(s.shown).toHaveLength(1)
     expect(s.badges).toEqual([0, 1])
   })
 })

@@ -1494,11 +1494,13 @@ export class Transcript extends EventEmitter {
     return [...this.tracks.values()].filter((t) => t.lastPhase).map((t) => t.toSession(t.lastPhase))
   }
 
-  /** Did this lane's own process ask the newest question? False for one an earlier process left in a
-   *  resumed transcript; undefined when no question was read, or its record carries no time. */
+  /** Did this lane's own process ask the question that is open? False for one an earlier process left
+   *  in a resumed transcript; undefined when none is open, or its record carries no time. A lane also
+   *  reads `asking` from its descriptor with no question in the transcript (an MCP server's input
+   *  request), and an old answered one says nothing about that (review #5187 J1). */
   askedHere(terminalId: string): boolean | undefined {
     const t = this.tracks.get(terminalId)
-    const at = Date.parse(t?.questionAt ?? '')
+    const at = Date.parse(t?.openQuestions.size ? t.questionAt : '')
     return !t || Number.isNaN(at) ? undefined : at >= t.spawnedAtMs
   }
 
