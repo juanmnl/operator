@@ -11,19 +11,29 @@ let root: Root
 let push: (m: ToastMessage) => void
 let shown: () => ToastMessage[]
 
-function Harness({ first, bottom }: { first: ToastMessage[]; bottom?: number }) {
+/** The open lanes, as DashboardView holds them: a tab's `key` outlives a restart, its `id` does not. */
+interface Tab { id: string; key: string }
+let setTabs: (tabs: Tab[]) => void
+let openedLanes: string[]
+
+function Harness({ first, bottom, tabs: firstTabs = [] }: { first: ToastMessage[]; bottom?: number; tabs?: Tab[] }) {
   const [list, setList] = useState(first)
+  const [tabs, setTabList] = useState(firstTabs)
   push = (m) => setList((prev) => [...prev, m])
   shown = () => list
+  setTabs = setTabList
   return h(Toasts, {
     messages: list,
     bottom,
     onDismiss: (id: string) => setList((prev) => prev.filter((t) => t.id !== id)),
     onDismissAll: (ids: string[]) => setList((prev) => prev.filter((t) => !ids.includes(t.id))),
+    laneOpen: (key: string) => tabs.some((t) => t.key === key),
+    // Opens by the terminal id the key has NOW, as DashboardView does.
+    onOpenLane: (key: string) => { const t = tabs.find((x) => x.key === key); if (t) openedLanes.push(t.id) },
   })
 }
 
-const mount = (first: ToastMessage[], bottom?: number) => act(async () => { root.render(h(Harness, { first, bottom })) })
+const mount = (first: ToastMessage[], bottom?: number, tabs?: Tab[]) => act(async () => { openedLanes = []; root.render(h(Harness, { first, bottom, tabs })) })
 const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 const cards = () => [...host.querySelectorAll<HTMLElement>('[data-toast]')]
 const sourceOf = (card: HTMLElement) => card.querySelector('[data-toast-source]')?.textContent ?? null
@@ -138,6 +148,80 @@ describe('clicking a toast', () => {
     await mount([{ id: 'a', text: 'one', action: { label: 'Undo', run: () => {} } }])
     await act(async () => { push({ id: 'b', source: { project: 'operator', role: 'Code' }, text: 'two', action: { label: 'Show', run: () => {} } }) })
     expect(cards().map(textOf)).toEqual(['one', 'two'])
+  })
+})
+
+describe("a toast about a lane opens it by the tab's key", () => {
+  const sticky = (): ToastMessage => ({ id: 'a', source: { project: 'mantel', role: 'Review' }, text: 'Review did not get its message', laneKey: 'k1', action: { label: 'Show', run: () => {} } })
+
+  it('offers the lane while it is open, and a click opens it', async () => {
+    await mount([sticky()], undefined, [{ id: 't1', key: 'k1' }])
+    expect(cards()[0].title).toBe('Go to this lane')
+    expect(cards()[0].style.cursor).toBe('pointer')
+    await act(async () => { cards()[0].click() })
+    expect(openedLanes).toEqual(['t1'])
+  })
+
+  it('still opens the lane after it was restarted with a new terminal id', async () => {
+    await mount([sticky()], undefined, [{ id: 't1', key: 'k1' }])
+    await act(async () => { setTabs([{ id: 't9', key: 'k1' }]) })
+    expect(cards()[0].title).toBe('Go to this lane')
+    await act(async () => { cards()[0].click() })
+    expect(openedLanes).toEqual(['t9'])
+  })
+
+  it('stops offering the lane once it has closed: no title, no pointer, and a click opens nothing', async () => {
+    await mount([sticky()], undefined, [{ id: 't1', key: 'k1' }])
+    await act(async () => { setTabs([]) })
+    const [card] = cards()
+    expect(card.title).toBe('')
+    expect(card.style.cursor).toBe('default')
+    expect(card.hasAttribute('data-toast-opens')).toBe(false)
+    await act(async () => { card.click() })
+    expect(openedLanes).toEqual([])
+  })
+
+  it("a toast with its own click keeps it, whatever lane it names", async () => {
+    let own = 0
+    await mount([{ ...sticky(), onClick: () => { own += 1 } }], undefined, [{ id: 't1', key: 'k1' }])
+    await act(async () => { cards()[0].click() })
+    expect(own).toBe(1)
+    expect(openedLanes).toEqual([])
+  })
+
+  it('a toast about no lane is not clickable', async () => {
+    await mount([{ id: 'a', text: 'Update ready', action: { label: 'Restart', run: () => {} } }], undefined, [{ id: 't1', key: 'k1' }])
+    expect(cards()[0].title).toBe('')
+    expect(cards()[0].hasAttribute('data-toast-opens')).toBe(false)
+  })
+})
+
+describe('the count after a repeated toast', () => {
+  const repeated = (text: string, n: number): ToastMessage[] => Array.from({ length: n }, (_, i) => ({ id: `r${i}`, text, kind: 'error' as const }))
+
+  it('sits in one unbreakable box with the last word, so it never wraps onto a line alone', async () => {
+    await mount(repeated('Review did not get its message', 3))
+    const [card] = cards()
+    const tail = card.querySelector<HTMLElement>('[data-toast-tail]')!
+    expect(tail.style.whiteSpace).toBe('nowrap')
+    expect(tail.textContent).toBe('message×3')
+    expect(tail.querySelector('[data-toast-count]')?.textContent).toBe('×3')
+    // What comes before the box ends in a non-breaking space: no break between it and the box,
+    // so the last line holds at least two words and the count.
+    expect(card.querySelector('[data-toast-text]')!.firstChild!.textContent).toBe('Review did not get\u00a0its\u00a0')
+  })
+
+  it('a one-word text keeps its count beside it', async () => {
+    await mount(repeated('Failed', 2))
+    const text = cards()[0].querySelector<HTMLElement>('[data-toast-text]')!
+    expect(text.textContent).toBe('Failed×2')
+    expect(text.querySelector<HTMLElement>('[data-toast-tail]')!.style.whiteSpace).toBe('nowrap')
+  })
+
+  it('a toast shown once has no count and no box', async () => {
+    await mount(repeated('Review did not get its message', 1))
+    expect(cards()[0].querySelector('[data-toast-tail]')).toBeNull()
+    expect(cards()[0].querySelector('[data-toast-count]')).toBeNull()
   })
 })
 

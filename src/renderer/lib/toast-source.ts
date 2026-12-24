@@ -1,4 +1,4 @@
-import { projectLabels, worktreeProjectName, type NamedProject } from '../../shared/lane-names'
+import { folderName, projectLabels, worktreeProjectName, type NamedProject } from '../../shared/lane-names'
 
 // WHICH PROJECT AND LANE A TOAST IS FROM. Every toast says what it is about when it is pushed
 // (`ToastAbout`), and the names are resolved here, at that moment, from the open tabs and the
@@ -11,27 +11,34 @@ import { projectLabels, worktreeProjectName, type NamedProject } from '../../sha
 export type ToastAbout = 'app' | { projectId?: string; roleId?: string; terminalId?: string }
 
 export interface ToastSource {
-  /** The project's display name. */
+  /** The project's display name; for a lane in a plain folder with no project, the folder's name. */
   project: string
-  /** The lane's name: its role, or what the rail calls a lane that has none. Absent for a toast
-   *  about the project as a whole. */
+  /** The lane's name as the rail shows it: a custom name, else its role, else what the rail calls a
+   *  lane that has neither. Absent for a toast about the project as a whole. */
   role?: string
 }
 
-export interface SourceTab { id: string; cwd?: string; projectId?: string; roleId?: string }
+export interface SourceTab { id: string; key?: string; cwd?: string; projectId?: string; roleId?: string }
 export interface SourceProject extends NamedProject { roster?: ReadonlyArray<{ id: string; name: string }> }
 
 export interface ResolvedSource {
   source?: ToastSource
-  /** The lane to open when the toast is clicked: only a tab that is still open. */
-  terminalId?: string
+  /** The lane a click opens, by its tab's KEY. The key survives a restart of the lane and the
+   *  terminal id does not, so a toast that stays on screen ("Show", "Let it continue") still finds
+   *  its lane afterwards. Only for a tab that was open when the toast was pushed. */
+  laneKey?: string
 }
 
 /** The source of a toast, and the lane a click on it opens.
  *
- *  A worktree lane is named by its project and role, never by its folder (`mantel-7f5340`): its tab
- *  carries the project id, and when that id matches no project the folder's project part is used.
- *  `laneNameOf` is the rail's name for a lane with no role (a custom name, or "Session"). */
+ *  THE SAME NAMES AS THE NOTIFICATION AND THE MENU BAR MENU (lib/needs-you, tray-menu):
+ *  - the project by its display name, told apart from another of the same name;
+ *  - a worktree lane by its project and role, never by its folder (`mantel-7f5340`): its tab
+ *    carries the project id, and when that id matches no project the folder's project part is used;
+ *  - a lane in a plain folder with no project by that folder's name, so "Restart failed" still
+ *    says where;
+ *  - the lane by the rail's name for it (`laneNameOf`: a custom name first, then the role), so one
+ *    lane is not "mantel · Code" here and "mantel · My name" in a notification. */
 export function resolveToastSource(
   about: ToastAbout,
   tabs: readonly SourceTab[],
@@ -46,11 +53,13 @@ export function resolveToastSource(
   const projectId = tab?.projectId ?? about.projectId
   const roleId = tab?.roleId ?? about.roleId
   const project = projectId ? projects.find((p) => p.id === projectId) : undefined
-  const projectName = project ? projectLabels(projects).get(project.id) : worktreeProjectName(tab?.cwd)
-  // No project to name: say nothing rather than guess.
-  if (!projectName) return { terminalId: tab?.id }
-  const role = roleId
-    ? project?.roster?.find((r) => r.id === roleId)?.name ?? roleId
-    : tab ? laneNameOf(tab.id) : undefined
-  return { source: { project: projectName, ...(role ? { role } : {}) }, terminalId: tab?.id }
+  const projectName = project
+    ? projectLabels(projects).get(project.id)
+    : worktreeProjectName(tab?.cwd) ?? (tab?.cwd ? folderName(tab.cwd) : undefined)
+  const laneKey = tab?.key
+  // Nothing to name (no project, no open tab): say nothing rather than guess.
+  if (!projectName) return { ...(laneKey ? { laneKey } : {}) }
+  const rosterName = roleId ? project?.roster?.find((r) => r.id === roleId)?.name : undefined
+  const role = (tab ? laneNameOf(tab.id) : undefined) || (roleId ? (typeof rosterName === 'string' && rosterName.trim() ? rosterName : roleId) : undefined)
+  return { source: { project: projectName, ...(role ? { role } : {}) }, ...(laneKey ? { laneKey } : {}) }
 }
