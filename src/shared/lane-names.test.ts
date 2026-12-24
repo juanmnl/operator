@@ -54,6 +54,22 @@ describe('projectLabels', () => {
     expect(new Set(labels.values()).size).toBe(4)
   })
 
+  it('projects with the same path, or none, get the first six characters of their id, not the whole id', () => {
+    const labels = projectLabels([
+      { id: 'f3a9c2d17b6e4a0c9d2e', name: 'mantel', path: '/w/mantel' },
+      { id: '7b1e0d44c2a94f6e8a31', name: 'mantel', path: '/w/mantel' },
+      { id: 'c0ffee1234567890abcd', name: 'mantel' },
+    ])
+    expect([...labels.values()]).toEqual(['mantel (f3a9c2)', 'mantel (7b1e0d)', 'mantel (c0ffee)'])
+  })
+
+  it('ids that share their first six characters use their last six; ids that share both are shown whole', () => {
+    expect([...projectLabels([{ id: 'mantel-250c18f0', name: 'mantel' }, { id: 'mantel-59c0e07e', name: 'mantel' }]).values()])
+      .toEqual(['mantel (0c18f0)', 'mantel (c0e07e)'])
+    expect([...projectLabels([{ id: 'mantel-a-000001', name: 'mantel' }, { id: 'mantel-b-000001', name: 'mantel' }]).values()])
+      .toEqual(['mantel (mantel-a-000001)', 'mantel (mantel-b-000001)'])
+  })
+
   it('a name that is not text does not throw: the folder or the id is used', () => {
     const labels = projectLabels([{ id: 'a', name: 42, path: '/w/tools' }, { id: 'b', name: null }] as never)
     expect(labels.get('a')).toBe('tools')

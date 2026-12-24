@@ -43,8 +43,10 @@ export type TrayRow =
   | { kind: 'header'; label: string }
   | TrayLaneRow
   /** Several lanes of one project between turns, as one row. It shows the app on the first of
-   *  them (`laneKey`), where the rail lists the others. `title` is the row's tooltip. */
-  | { kind: 'fold'; label: string; title: string; count: number; terminalId: string; laneKey?: string }
+   *  them that is still open at the click, where the rail lists the others. `laneKeys` are the tab
+   *  keys of ALL of them, in row order: the menu can stay open while the first lane ends, and a
+   *  lane may have no key at all. `title` is the row's tooltip. */
+  | { kind: 'fold'; label: string; title: string; count: number; terminalId: string; laneKeys: string[] }
   | { kind: 'separator' }
   | { kind: 'empty'; label: string }
 
@@ -79,6 +81,18 @@ export const FOLD_MIN = 2
 export const PROJECT_MAX = 32
 export const ROLE_MAX = 24
 
+/** One line, cut to `max` characters IN THE MIDDLE, keeping the start and the end. A project's
+ *  name is cut this way because names of one family differ at the end
+ *  (`customer-portal-redesign-2026-web-app`, `…-web-api`), and a cut at the end gave both the same
+ *  header. */
+export const clipMiddle = (s: unknown, max: number): string => {
+  const chars = [...(typeof s === 'string' ? s : '').replace(/\s+/g, ' ').trim()]
+  if (chars.length <= max) return chars.join('')
+  const tail = Math.floor((max - 1) / 2)
+  const head = max - 1 - tail
+  return `${chars.slice(0, head).join('')}…${chars.slice(chars.length - tail).join('')}`
+}
+
 /** One line, cut to `max` characters. Anything but text (a damaged projects.json can hold a role
  *  with no name) is the empty string, never a throw: this runs on every session update. */
 const clip = (s: unknown, max: number): string => {
@@ -105,9 +119,16 @@ export function trayModel(lanes: readonly TrayLane[], projects: readonly TrayPro
   projects = projects.filter((p) => !!p && typeof p.id === 'string')
   const labels = projectLabelParts(projects)
   const projectIndex = new Map(projects.map((p, i) => [p.id, i]))
+  // A long name is cut in the middle (`clipMiddle`). Two DIFFERENT names can still be cut to the
+  // same text when they differ only in the part that was cut out; those are shown whole.
+  const cutNames = new Map(projects.map((p) => [p.id, clipMiddle(labels.get(p.id)?.name ?? p.name, PROJECT_MAX) || p.id]))
+  const fullNames = new Map(projects.map((p) => [p.id, clip(labels.get(p.id)?.name ?? p.name, Number.MAX_SAFE_INTEGER) || p.id]))
+  const cutUse = new Map<string, Set<string>>()
+  for (const p of projects) cutUse.set(cutNames.get(p.id)!, (cutUse.get(cutNames.get(p.id)!) ?? new Set()).add(fullNames.get(p.id)!))
   const projectLabel = (p: TrayProject): string => {
     const l = labels.get(p.id)
-    const name = clip(l?.name ?? p.name, PROJECT_MAX) || p.id
+    const cut = cutNames.get(p.id)!
+    const name = (cutUse.get(cut)?.size ?? 0) > 1 ? fullNames.get(p.id)! : cut
     return l?.hint ? `${name} (${l.hint})` : name
   }
 
@@ -121,7 +142,7 @@ export function trayModel(lanes: readonly TrayLane[], projects: readonly TrayPro
     return {
       lane,
       groupId: project ? `p:${project.id}` : `f:${folder}`,
-      project: project ? projectLabel(project) : clip(folder, PROJECT_MAX),
+      project: project ? projectLabel(project) : clipMiddle(folder, PROJECT_MAX),
       // A role the roster has no name for is shown by its id.
       role: lane.roleId ? clip(roleIndex >= 0 ? roster[roleIndex].name : '', ROLE_MAX) || clip(lane.roleId, ROLE_MAX) : 'Session',
       // Roster order, then lanes with no role.
@@ -180,7 +201,7 @@ export function trayModel(lanes: readonly TrayLane[], projects: readonly TrayPro
         title: `Show ${members[0].project} in Operator`,
         count: quietOnes.length,
         terminalId: first.terminalId,
-        ...(first.laneKey ? { laneKey: first.laneKey } : {}),
+        laneKeys: quietOnes.flatMap((n) => (n.lane.laneKey ? [n.lane.laneKey] : [])),
       })
     }
   }

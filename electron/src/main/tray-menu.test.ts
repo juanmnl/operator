@@ -17,7 +17,7 @@ const text = (rows: TrayRow[]): string[] => rows.flatMap((r) =>
   r.kind === 'separator' ? ['---']
     : r.kind === 'header' ? [r.label]
     : r.kind === 'empty' ? [`(${r.label})`]
-    : r.kind === 'fold' ? [`  ${r.label} [${r.count} lanes, opens ${r.laneKey}]`]
+    : r.kind === 'fold' ? [`  ${r.label} [${r.count} lanes, opens ${r.laneKeys[0]}]`]
     : [`  ${r.label}`])
 
 describe('trayModel', () => {
@@ -114,7 +114,49 @@ describe('trayModel', () => {
     const name = 'a-project-with-a-very-long-display-name-that-goes-on'
     const two = [{ id: 'a', name, path: `/x/one/${name}` }, { id: 'b', name, path: `/x/two/${name}` }]
     const headers = trayModel([lane('a', undefined, 'idle'), lane('b', undefined, 'idle')], two).rows.filter((r) => r.kind === 'header').map((r) => r.label)
-    expect(headers).toEqual(['a-project-with-a-very-long-disp… (one)', 'a-project-with-a-very-long-disp… (two)'])
+    expect(headers).toEqual(['a-project-with-a…me-that-goes-on (one)', 'a-project-with-a…me-that-goes-on (two)'])
+  })
+
+  it('same-named projects with the same path, or with no path, show a short form of their id', () => {
+    const same = [
+      { id: 'f3a9c2d17b6e4a0c9d2e', name: 'mantel', path: '/w/mantel' },
+      { id: '7b1e0d44c2a94f6e8a31', name: 'mantel', path: '/w/mantel' },
+      { id: 'c0ffee1234567890abcd', name: 'mantel' },
+    ]
+    const headers = trayModel(same.map((p) => lane(p.id, undefined, 'idle')), same).rows.filter((r) => r.kind === 'header').map((r) => r.label)
+    expect(headers).toEqual(['mantel (f3a9c2)', 'mantel (7b1e0d)', 'mantel (c0ffee)'])
+  })
+
+  it("ids that start alike, as Operator's own do, are told apart by their ends", () => {
+    const same = [{ id: 'mantel-250c18f0', name: 'mantel', path: '/w/mantel' }, { id: 'mantel-59c0e07e', name: 'mantel', path: '/w/mantel' }]
+    const headers = trayModel(same.map((p) => lane(p.id, undefined, 'idle')), same).rows.filter((r) => r.kind === 'header').map((r) => r.label)
+    expect(headers).toEqual(['mantel (0c18f0)', 'mantel (c0e07e)'])
+  })
+
+  it('two different long names that share their first 31 characters get different headers', () => {
+    const two = [
+      { id: 'a', name: 'customer-portal-redesign-2026-web-app', path: '/w/a' },
+      { id: 'b', name: 'customer-portal-redesign-2026-web-api', path: '/w/b' },
+    ]
+    const headers = trayModel([lane('a', undefined, 'idle'), lane('b', undefined, 'idle')], two).rows.filter((r) => r.kind === 'header').map((r) => r.label)
+    expect(headers).toEqual(['customer-portal-…gn-2026-web-app', 'customer-portal-…gn-2026-web-api'])
+    for (const h of headers) expect([...h].length).toBe(32)
+  })
+
+  it('two different long names that differ only in the part cut out are shown whole', () => {
+    const two = [
+      { id: 'a', name: 'customer-portal-ONE-redesign-2026-web-app', path: '/w/a' },
+      { id: 'b', name: 'customer-portal-TWO-redesign-2026-web-app', path: '/w/b' },
+    ]
+    const headers = trayModel([lane('a', undefined, 'idle'), lane('b', undefined, 'idle')], two).rows.filter((r) => r.kind === 'header').map((r) => r.label)
+    expect(headers).toEqual(['customer-portal-ONE-redesign-2026-web-app', 'customer-portal-TWO-redesign-2026-web-app'])
+  })
+
+  it('a folded row carries the keys of all its lanes, in row order, without the lanes that have none', () => {
+    n = 400
+    const lanes = [lane('p-op', undefined, 'idle', { laneKey: undefined }), ...Array.from({ length: 11 }, () => lane('p-op', undefined, 'idle'))]
+    const fold = trayModel(lanes, projects).rows.find((r) => r.kind === 'fold')
+    expect(fold).toMatchObject({ count: 12, laneKeys: Array.from({ length: 11 }, (_, i) => `k${402 + i}`) })
   })
 
   it('a role with no name in projects.json is shown by its id, and nothing throws', () => {
@@ -147,7 +189,7 @@ describe('trayModel', () => {
   it('long names are cut to one line with an ellipsis', () => {
     const long = [{ id: 'p', name: 'a-project-with-a-very-long-display-name-that-goes-on', roster: [{ id: 'r', name: 'A role with a long descriptive name' }] }]
     const rows = trayModel([lane('p', 'r', 'waiting')], long).rows
-    expect(text(rows)).toEqual(['a-project-with-a-very-long-disp…', '  A role with a long desc… · your turn'])
+    expect(text(rows)).toEqual(['a-project-with-a…me-that-goes-on', '  A role with a long desc… · your turn'])
     for (const r of rows) if (r.kind === 'header' || r.kind === 'lane') expect(r.label).not.toMatch(/[\r\n]/)
   })
 
@@ -218,7 +260,8 @@ describe('many lanes', () => {
   })
 
   it('no row holds other rows: the model has nothing a submenu could be made from', () => {
-    for (const r of trayModel(many(), projects).rows) for (const v of Object.values(r)) expect(Array.isArray(v)).toBe(false)
+    // The only list a row holds is the tab keys of a folded row: text, not rows.
+    for (const r of trayModel(many(), projects).rows) for (const v of Object.values(r)) if (Array.isArray(v)) expect(v.every((x) => typeof x === 'string')).toBe(true)
   })
 
   it('a project with one lane keeps that lane as a row, however many lanes there are elsewhere', () => {
