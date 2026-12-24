@@ -46,6 +46,7 @@ $ per million tokens, all measured from 2.1.357 except where noted:
 
 - Research's figures were right. They did not include cache writes or the fast price of Fable 5.2.
 - Opus 4.1 and 4.0 could not be measured: 2.1.357 sends requests for them to Opus 5.6. Their price is unchanged from the 2.1.300 catalog.
+- Two older ids also changed, and both were wrong before (found in Review #5115): `claude-opus-4-0` was charged 5/25 and is 15/75, and `claude-3-5-haiku` was charged 1/5 and is 0.80/4.
 - Only Haiku 5.5 has a long-prompt price. `[1m]` has no price of its own.
 - For Sonnet 4.x and 3.x and for Haiku 4.5 and 3.5, fast mode was measured on one model of each price group or not at all; no transcript from the last 8 days uses it.
 - 2.1.358 was installed during this work. It charges the same standard and fast input rates for the six models in use.

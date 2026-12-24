@@ -13,7 +13,7 @@
 import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { open, readdir, stat, mkdir, writeFile, type FileHandle } from 'node:fs/promises'
+import { open, readdir, stat, mkdir, writeFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -22,6 +22,7 @@ import { SentPositions } from './sent-positions'
 import { summarize, firstLine } from './tool-summary'
 import { parseDispatches, parseReplies, directiveId } from './directives'
 import { isApiRequestLine } from './usage'
+import { lineChunks } from './line-chunks'
 import { waitingState, laneDescriptor, pidAlive, KNOWN_WAITING_FOR, type BusSession } from './session-bus'
 
 /** How long after a lane's pty is spawned its missing descriptor is worth a log line. */
@@ -324,27 +325,8 @@ export const UNSENT_MAX_AGE_MS = 30 * 60_000
 /** How many polls an adoption waits for the old file to stop growing (`poll`). Bounded: a file
  *  another process keeps writing must not stall the switch for good (review D1). */
 const ADOPT_DRAIN_POLLS = 5
-/** How much of a transcript one read takes in a piece (`read`). Doubled for a line longer than
- *  this, up to `LINE_MAX_BYTES`. */
-export const READ_CHUNK_BYTES = 8 * 1024 * 1024
 /** How much of a transcript one poll reads at most; the rest waits for the next tick. */
 export const READ_BUDGET_BYTES = 64 * 1024 * 1024
-/** A line longer than this is skipped. Under the longest string V8 can hold (536,870,888
- *  characters), so a line that is read can always be decoded. */
-export const LINE_MAX_BYTES = 256 * 1024 * 1024
-
-/** The offset of the first newline at or after `from`, or -1 when the file has none before `size`. */
-async function nextLineEnd(fh: FileHandle, from: number, size: number): Promise<number> {
-  const buf = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, Math.max(1, size - from)))
-  for (let pos = from; pos < size;) {
-    const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, size - pos), pos)
-    if (bytesRead === 0) return -1
-    const nl = buf.subarray(0, bytesRead).indexOf(0x0a)
-    if (nl >= 0) return pos + nl
-    pos += bytesRead
-  }
-  return -1
-}
 
 /** The user's actual prompt text, or null. An array containing a tool_result is a RESULT turn,
  *  not a prompt — Claude Code uses the same `user` type for both. */
@@ -861,30 +843,11 @@ export class Track {
       // (dev/results/phase-and-announce-fixes-2026-12-17.md). At most `READ_BUDGET_BYTES` per
       // poll: the rest is read on the next ticks, so a long history does not hold main for seconds.
       let processed = false
-      let chunk = READ_CHUNK_BYTES
-      let budget = READ_BUDGET_BYTES
-      while (this.offset < size && budget > 0) {
-        const want = Math.min(size - this.offset, chunk)
-        const buf = Buffer.allocUnsafe(want)
-        const { bytesRead } = await fh.read(buf, 0, want, this.offset)
-        if (bytesRead === 0) break
-        // A partial trailing line is LEFT UNCONSUMED. Claude Code appends a whole JSON object
-        // per line but the write is not atomic, so half a line is normal — parsing it would
-        // drop the turn and advancing past it would lose it for good.
-        const lastNl = buf.lastIndexOf(0x0a, bytesRead - 1)
-        if (lastNl < 0) {
-          // No line ends in this chunk. At the end of the file that is a line still being written.
-          if (this.offset + bytesRead >= size) break
-          // Otherwise the line is longer than the chunk: read more of it, up to `LINE_MAX_BYTES`.
-          if (chunk < LINE_MAX_BYTES) { chunk = Math.min(chunk * 2, LINE_MAX_BYTES); continue }
-          // Longer still: no record that size is one this tailer reads. Skip to the next line end.
-          const end = await nextLineEnd(fh, this.offset + bytesRead, size)
-          if (end < 0) break
-          budget -= end + 1 - this.offset
-          this.offset = end + 1
-          chunk = READ_CHUNK_BYTES
-          continue
-        }
+      //
+      // A partial trailing line is LEFT UNCONSUMED. Claude Code appends a whole JSON object per line
+      // but the write is not atomic, so half a line is normal — parsing it would drop the turn and
+      // advancing past it would lose it for good.
+      for await (const { buf, lastNl, end } of lineChunks(fh, this.offset, size, READ_BUDGET_BYTES)) {
         let start = 0
         while (start <= lastNl) {
           const nl = buf.indexOf(0x0a, start)
@@ -909,9 +872,7 @@ export class Track {
           this.skipping = false
           this.stale = false
         }
-        this.offset += start
-        budget -= start
-        chunk = READ_CHUNK_BYTES
+        this.offset = end
       }
       this.caughtUp = this.offset >= size
       if (processed) this.dirty = true

@@ -102,6 +102,7 @@ export function TuningView({ projects, saved, onOpenRoster, memoryLanes, onSuspe
   const card1 = useMemo(() => biggestChange(lanes, days), [lanes, days])
   const totalTokens = data?.totalTokens ?? 0
   const unpriced = data?.byModel.filter((m) => !m.priceKnown).map((m) => m.model) ?? []
+  const unreadable = data?.unreadable ?? 0
   const maxLane = lanes.reduce((n, l) => Math.max(n, l.tokens), 0)
 
   return (
@@ -134,6 +135,13 @@ export function TuningView({ projects, saved, onOpenRoster, memoryLanes, onSuspe
         <p data-unpriced-models style={{ margin: `-${SECTION_GAP - 8}px 0 ${SECTION_GAP}px`, fontSize: 11, lineHeight: 1.6, color: 'var(--fg-muted)', textWrap: 'pretty' }}>
           Operator has no price for {unpriced.join(', ')}.{' '}
           Costs{'\u00a0'}for {unpriced.length === 1 ? 'it' : 'them'} are estimates at Opus 5.6 rates, which is what Claude Code uses for an unknown model.
+        </p>
+      )}
+
+      {unreadable > 0 && (
+        <p data-unreadable-transcripts style={{ margin: `-${SECTION_GAP - 8}px 0 ${SECTION_GAP}px`, fontSize: 11, lineHeight: 1.6, color: 'var(--fg-muted)', textWrap: 'pretty' }}>
+          Operator could not read {unreadable} transcript {unreadable === 1 ? 'file or folder' : 'files or folders'}.{' '}
+          Usage{'\u00a0'}recorded there is missing from every number on this page.
         </p>
       )}
 

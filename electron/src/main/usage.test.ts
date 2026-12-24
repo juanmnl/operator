@@ -1,7 +1,9 @@
-import { describe, it, expect, afterAll, vi } from 'vitest'
-import { appendFileSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { describe, it, expect, afterAll, afterEach, beforeEach, vi } from 'vitest'
+import { appendFileSync, chmodSync, closeSync, mkdtempSync, mkdirSync, openSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync, writeSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { READ_CHUNK_BYTES } from './line-chunks'
 
 // The aggregator scans $HOME/.claude/projects, so HOME is redirected before the module loads —
 // pointing it at the real one would make the numbers depend on the user's actual history.
@@ -177,9 +179,16 @@ describe('model id matching', () => {
       expect(stats.totalCost, model).toBeCloseTo(5.5, 9)
       expect(stats.byModel[0].priceKnown, model).toBe(true)
     }
-    for (const model of ['claude-opus-5-6-20261201', 'claude-opus-5-6[1m]']) {
+    for (const model of ['claude-opus-5-6-20261201', 'claude-opus-5-6[1m]', 'anthropic/claude-opus-5.6']) {
       const { stats } = await usageOf(turn({ id: model, model, input: M, cacheRead: M }))
       expect(stats.totalCost, model).toBeCloseTo(4.2, 9)
+      expect(stats.byModel[0].priceKnown, model).toBe(true)
+    }
+    // Vertex and Bedrock put the revision before and after the date.
+    for (const model of ['claude-3-5-sonnet-v2@20241022', 'anthropic.claude-3-5-sonnet-20241022-v2:0', 'anthropic/claude-sonnet-4.6']) {
+      const { stats } = await usageOf(turn({ id: model, model, input: M, cacheRead: M }))
+      expect(stats.totalCost, model).toBeCloseTo(3.3, 9)
+      expect(stats.byModel[0].priceKnown, model).toBe(true)
     }
   })
 })
@@ -551,6 +560,18 @@ describe('subagent transcripts', () => {
   })
 })
 
+describe('the unknown-price flag in Tuning', () => {
+  // The page reads `computeTuning`, not `computeUsage`.
+  it('is set per model in byModel', async () => {
+    const file = join(PROJ, 'flag.jsonl')
+    writeFileSync(file, turn({ id: 'k', model: 'claude-opus-5-6', input: 1 }) + turn({ id: 'u', model: 'claude-opus-5-7', input: 1 }))
+    vi.resetModules()
+    const { byModel } = await (await import('./usage')).computeTuning(0, 0)
+    rmSync(file)
+    expect(Object.fromEntries(byModel.map((m) => [m.model, m.priceKnown]))).toEqual({ 'claude-opus-5-6': true, 'claude-opus-5-7': false })
+  })
+})
+
 describe('per-file parse cache', () => {
   // Each transcript is parsed once and reused while its size and mtime are unchanged; the merged
   // result expires after 30 s. Both are exercised by moving the clock past that.
@@ -580,5 +601,112 @@ describe('per-file parse cache', () => {
       vi.restoreAllMocks()
       rmSync(file)
     }
+  })
+})
+
+describe('reading transcripts in chunks', () => {
+  const DIR = join(SANDBOX, '.claude', 'projects', '-Users-dev-chunks')
+  const file = (name: string) => join(DIR, `${name}.jsonl`)
+  /** A record the scan has no use for, `bytes` long with its newline. */
+  const filler = (bytes: number) => `{"type":"user","text":"${'x'.repeat(bytes - 26)}"}\n`
+  const load = async () => { vi.resetModules(); return import('./usage') }
+  beforeEach(() => mkdirSync(DIR, { recursive: true }))
+  afterEach(() => { vi.restoreAllMocks(); rmSync(DIR, { recursive: true, force: true }) })
+
+  /** Runs `change` once, after the first read of the first chunk. */
+  async function duringFirstRead(change: () => void) {
+    const fh = await open(join(SANDBOX, 'probe'), 'w')
+    const proto = Object.getPrototypeOf(fh) as { read: (...a: unknown[]) => Promise<unknown> }
+    await fh.close()
+    const read = proto.read
+    let done = false
+    vi.spyOn(proto, 'read').mockImplementation(async function (this: unknown, ...a: unknown[]) {
+      const r = await read.apply(this, a)
+      if (!done) { done = true; change() }
+      return r
+    })
+    return () => done
+  }
+
+  // 2026-12-24: four sessions of 588 MB to 1.1 GB were missing from the totals.
+  it('counts a transcript longer than the longest string', async () => {
+    const fd = openSync(file('big'), 'w')
+    const block = Buffer.from(filler(1024 * 1024).repeat(8))
+    writeSync(fd, turn({ id: 'first', input: 100 }))
+    for (let i = 0; i < 33; i++) writeSync(fd, block)
+    writeSync(fd, turn({ id: 'middle', input: 20 }))
+    for (let i = 0; i < 33; i++) writeSync(fd, block)
+    writeSync(fd, turn({ id: 'last', input: 3 }))
+    closeSync(fd)
+    expect(statSync(file('big')).size).toBeGreaterThan(536_870_888)
+    const { computeTuning } = await load()
+    expect(await computeTuning(0, 0)).toMatchObject({ totalTokens: 123, unreadable: 0 })
+  }, 60_000)
+
+  it('reads a record that spans two chunks, with a character split between them', async () => {
+    const skill = 'diseño-🙂'
+    const line = turn({ id: 'split', input: 7, skill })
+    const split = Buffer.from(line.slice(0, line.indexOf('🙂'))).length + 2 // 2 of the emoji's 4 bytes
+    writeFileSync(file('split'), filler(READ_CHUNK_BYTES - split) + line + turn({ id: 'after', input: 1, skill }))
+    const { computeInsights } = await load()
+    const insights = await computeInsights(0)
+    expect(insights.totalTokens).toBe(8)
+    expect(insights.skills).toEqual([{ name: skill, pct: 100 }])
+  })
+
+  it('counts a last line with no newline, and half of one only once it is complete', async () => {
+    const half = turn({ id: 'b', input: 5 })
+    writeFileSync(file('whole'), turn({ id: 'a', input: 100 }).trimEnd())
+    writeFileSync(file('half'), turn({ id: 'c', input: 1000 }) + half.slice(0, 60))
+    const mod = await load()
+    expect((await mod.computeUsage(0)).totalTokens).toBe(1100)
+    appendFileSync(file('half'), half.slice(60))
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+    expect((await mod.computeUsage(0)).totalTokens).toBe(1105)
+  })
+
+  it('leaves what is appended during a read for the next load, and counts it once', async () => {
+    writeFileSync(file('grows'), turn({ id: 'a', input: 100 }) + filler(READ_CHUNK_BYTES) + turn({ id: 'b', input: 20 }))
+    const mod = await load()
+    const changed = await duringFirstRead(() => appendFileSync(file('grows'), turn({ id: 'c', input: 3 })))
+    expect(await mod.computeTuning(0, 0)).toMatchObject({ totalTokens: 120, unreadable: 0 })
+    expect(changed()).toBe(true)
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+    expect((await mod.computeUsage(0)).totalTokens).toBe(123)
+  })
+
+  it('reads a file again that was replaced by a shorter one during the read', async () => {
+    writeFileSync(file('shrinks'), turn({ id: 'old', input: 100 }) + filler(READ_CHUNK_BYTES) + turn({ id: 'old2', input: 20 }))
+    const mod = await load()
+    const changed = await duringFirstRead(() => {
+      truncateSync(file('shrinks'), 0)
+      writeFileSync(file('shrinks'), turn({ id: 'new', input: 5 }))
+    })
+    expect(await mod.computeTuning(0, 0)).toMatchObject({ totalTokens: 5, unreadable: 0 })
+    expect(changed()).toBe(true)
+  })
+
+  it('counts a file and a folder it cannot read, and still reads the others', async () => {
+    writeFileSync(file('a-good'), turn({ id: 'a', input: 100 }))
+    writeFileSync(file('b-locked'), turn({ id: 'b', input: 20 }))
+    writeFileSync(file('c-malformed'), 'null\n"usage"\n["usage"]\n{"usage"\n{"message":"usage","x":"\\"usage\\""}\n\u0000\u0000"usage"\n' + turn({ id: 'c', input: 3 }))
+    mkdirSync(join(DIR, 'a-good', 'subagents'), { recursive: true })
+    chmodSync(file('b-locked'), 0)
+    chmodSync(join(DIR, 'a-good', 'subagents'), 0)
+    try {
+      const { computeTuning } = await load()
+      expect(await computeTuning(0, 0)).toMatchObject({ totalTokens: 103, unreadable: 2 })
+    } finally {
+      chmodSync(join(DIR, 'a-good', 'subagents'), 0o700)
+    }
+  })
+
+  it('does not count a transcript that is deleted during the scan as unreadable', async () => {
+    writeFileSync(file('a-first'), turn({ id: 'a', input: 100 }))
+    writeFileSync(file('b-deleted'), turn({ id: 'b', input: 20 }))
+    const { computeTuning } = await load()
+    const changed = await duringFirstRead(() => rmSync(file('b-deleted')))
+    expect(await computeTuning(0, 0)).toMatchObject({ totalTokens: 100, unreadable: 0 })
+    expect(changed()).toBe(true)
   })
 })

@@ -6,9 +6,10 @@
 // `<slug>/<session>/subagents/**/*.jsonl`, which are the only record of what subagents spent.
 // That is thousands of files, so each file's parse is kept until its size or mtime changes, the
 // merged result is cached for 30s, and the aggregation is a single pass.
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { open, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, join, basename } from 'node:path'
+import { lineChunks, LINE_MAX_BYTES } from './line-chunks'
 import type { UsageStats, UsageInsights, TuningData, EffortUsage } from '../../../src/shared/types'
 
 /** $/1M tokens. Cache writes are not listed: they are 1.25x input (5 minutes) and 2x input (1 hour)
@@ -69,12 +70,15 @@ const UNKNOWN_MODEL: ModelRates = usd(4, 20, 0.2)
 
 /** `us.anthropic.claude-opus-5-20260101-v1:0`, `claude-opus-5@20260101` and `claude-opus-5[1m]` are
  *  all `claude-opus-5`. The version is part of the id and stays: `claude-opus-5-6` is another model.
+ *  So are Vertex's `-v2@20241022` and a version written with a dot (`anthropic/claude-opus-4.6`).
  *  No model has a separate price for the 1M context window. */
 const baseModelId = (model: string) => model.toLowerCase()
   .replace(/\[1m\]$/, '')
   .replace(/^.*(?=claude-)/, '')
   .replace(/-v\d+(:\d+)?$/, '')
   .replace(/([-@]\d{8}|-latest)$/, '')
+  .replace(/-v\d+$/, '')
+  .replace(/(\d)\.(?=\d)/g, '$1-')
 
 const priceKnown = (model: string) => RATES.has(baseModelId(model))
 
@@ -125,7 +129,13 @@ function cost(u: UsageRecord): number {
 }
 const tokensOf = (r: UsageRecord) => r.input + r.output + r.cacheRead + r.cache5m + r.cache1h
 
-let cache: { at: number; recs: UsageRecord[]; compactions: CompactionRecord[] } | null = null
+interface Loaded {
+  recs: UsageRecord[]; compactions: CompactionRecord[]
+  /** Transcript files, and folders of them, that exist and could not be read. Their usage is missing
+   *  from `recs`, and the page says so. */
+  unreadable: number
+}
+let cache: ({ at: number } & Loaded) | null = null
 const CACHE_TTL_MS = 30_000
 
 /** Each transcript's parse, kept for the life of the app and reused while the file's size and
@@ -156,32 +166,40 @@ function keep(list: UsageRecord[], index: Map<string, number>, r: UsageRecord): 
   }
 }
 
+/** A file or folder that is gone (a session deleted during the scan, a session with no subagents) is
+ *  not one that could not be read. */
+const isGone = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException)?.code ?? '')
+
 interface TranscriptFile { path: string; slug: string; session: string; subagent: boolean }
 
 /** Every `.jsonl` under a session's `subagents/` directory, at any depth: `agent-<id>.jsonl`
- *  directly, and workflow agents under `workflows/<id>/`. */
-async function subagentFiles(dir: string, slug: string, session: string, out: TranscriptFile[]): Promise<void> {
+ *  directly, and workflow agents under `workflows/<id>/`. Returns how many folders could not be
+ *  read. */
+async function subagentFiles(dir: string, slug: string, session: string, out: TranscriptFile[]): Promise<number> {
   let entries
-  try { entries = await readdir(dir, { withFileTypes: true }) } catch { return }
+  try { entries = await readdir(dir, { withFileTypes: true }) } catch (e) { return isGone(e) ? 0 : 1 }
+  let unreadable = 0
   for (const e of entries) {
     const path = join(dir, e.name)
-    if (e.isDirectory()) await subagentFiles(path, slug, session, out)
+    if (e.isDirectory()) unreadable += await subagentFiles(path, slug, session, out)
     else if (extname(e.name) === '.jsonl') out.push({ path, slug, session, subagent: true })
   }
+  return unreadable
 }
 
-async function load(): Promise<{ recs: UsageRecord[]; compactions: CompactionRecord[] }> {
+async function load(): Promise<Loaded> {
   if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache
   const projectsDir = join(homedir(), '.claude', 'projects')
 
   let dirs
-  try { dirs = await readdir(projectsDir, { withFileTypes: true }) } catch { return { recs: [], compactions: [] } }
+  try { dirs = await readdir(projectsDir, { withFileTypes: true }) } catch (e) { return { recs: [], compactions: [], unreadable: isGone(e) ? 0 : 1 } }
+  let unreadable = 0
   const files: TranscriptFile[] = []
   for (const dir of dirs) {
     if (!dir.isDirectory()) continue
     const slug = dir.name
     let entries
-    try { entries = await readdir(join(projectsDir, slug), { withFileTypes: true }) } catch { continue }
+    try { entries = await readdir(join(projectsDir, slug), { withFileTypes: true }) } catch (e) { if (!isGone(e)) unreadable++; continue }
     // Parent transcripts first, so that on an equal-usage repeat (a fork replaying its parent's
     // turns) the parent's copy is the one kept.
     for (const e of entries) {
@@ -190,7 +208,7 @@ async function load(): Promise<{ recs: UsageRecord[]; compactions: CompactionRec
     // Only `<session>/subagents/` is walked; a session directory also holds tool-result folders
     // and other files that are not transcripts. Subagent records belong to the parent session.
     for (const e of entries) {
-      if (e.isDirectory()) await subagentFiles(join(projectsDir, slug, e.name, 'subagents'), slug, e.name, files)
+      if (e.isDirectory()) unreadable += await subagentFiles(join(projectsDir, slug, e.name, 'subagents'), slug, e.name, files)
     }
   }
 
@@ -201,13 +219,12 @@ async function load(): Promise<{ recs: UsageRecord[]; compactions: CompactionRec
   const live = new Set<string>()
   for (const f of files) {
     let st
-    try { st = await stat(f.path) } catch { continue }
+    try { st = await stat(f.path) } catch (e) { if (!isGone(e)) unreadable++; continue }
     live.add(f.path)
     let p = parsed.get(f.path)
     if (!p || p.size !== st.size || p.mtimeMs !== st.mtimeMs) {
-      let raw: string
-      try { raw = await readFile(f.path, 'utf8') } catch { continue }
-      p = { size: st.size, mtimeMs: st.mtimeMs, ...parseTranscript(raw, f) }
+      // One file that cannot be read costs only its own records, and is counted.
+      try { p = await readTranscript(f) } catch (e) { if (!isGone(e)) unreadable++; continue }
       parsed.set(f.path, p)
     }
     for (const r of p.recs) keep(out, index, r)
@@ -216,31 +233,71 @@ async function load(): Promise<{ recs: UsageRecord[]; compactions: CompactionRec
   // A deleted transcript must not keep its parse alive for the rest of the run.
   for (const path of parsed.keys()) if (!live.has(path)) parsed.delete(path)
 
-  cache = { at: Date.now(), recs: out, compactions }
+  cache = { at: Date.now(), recs: out, compactions, unreadable }
   return cache
 }
 
-/** One transcript's usage records (already de-duplicated within the file) and compaction
- *  boundaries. */
-function parseTranscript(raw: string, f: TranscriptFile): { recs: UsageRecord[]; compactions: CompactionRecord[] } {
+/** Only usage records and compaction boundaries are read. Every other line is skipped on its bytes,
+ *  before it is decoded and parsed, which is most of the cost of a scan. */
+const USAGE_BYTES = Buffer.from('"usage"'), COMPACT_BYTES = Buffer.from('compact_boundary')
+const mayCount = (line: Buffer) => line.includes(USAGE_BYTES) || line.includes(COMPACT_BYTES)
+
+/** One transcript, read in chunks (`lineChunks`). It used to be read into one string, which throws on
+ *  a file over about 512 MB, and the error was dropped: four sessions were missing from the totals
+ *  (dev/results/usage-large-transcripts-2026-12-24.md).
+ *
+ *  Each chunk is a separate read, so the main process can do other work between chunks.
+ *
+ *  Reads up to the size the file had when opened. What is appended after that changes its size, so
+ *  the next load reads it again. A file that became shorter while it was read may have been read
+ *  half old and half new, so it is read once more. */
+async function readTranscript(f: TranscriptFile): Promise<ParsedFile> {
+  const fh = await open(f.path, 'r')
+  try {
+    for (let again = false; ; again = true) {
+      const { size, mtimeMs } = await fh.stat()
+      const p = transcriptParser(f)
+      let offset = 0
+      for await (const { buf, lastNl, end } of lineChunks(fh, 0, size)) {
+        for (let start = 0; start <= lastNl;) {
+          const nl = buf.indexOf(0x0a, start)
+          if (mayCount(buf.subarray(start, nl))) p.line(buf.toString('utf8', start, nl))
+          start = nl + 1
+        }
+        offset = end
+      }
+      // The last line may have no newline. A complete record counts; half of one does not parse, and
+      // is read with the rest of it on a later load.
+      const rest = size - offset
+      if (rest > 0 && rest <= LINE_MAX_BYTES) {
+        const { buffer, bytesRead } = await fh.read(Buffer.allocUnsafe(rest), 0, rest, offset)
+        if (mayCount(buffer.subarray(0, bytesRead))) p.line(buffer.toString('utf8', 0, bytesRead))
+      }
+      if (again || (await fh.stat()).size >= size) return { size, mtimeMs, recs: p.recs, compactions: p.compactions }
+    }
+  } finally {
+    await fh.close().catch(() => {})
+  }
+}
+
+/** Collects one transcript's usage records (already de-duplicated within the file) and compaction
+ *  boundaries, a line at a time. */
+function transcriptParser(f: TranscriptFile): { line: (line: string) => void; recs: UsageRecord[]; compactions: CompactionRecord[] } {
   const { slug, session } = f
   const recs: UsageRecord[] = []
   const index = new Map<string, number>()
   const compactions: CompactionRecord[] = []
-  for (const line of raw.split('\n')) {
-    if (!line || isApiRequestLine(line)) continue
-    // Only usage records and compaction boundaries are read; every other line is skipped before
-    // `JSON.parse`, which is most of the cost of a scan.
-    if (!line.includes('"usage"') && !line.includes('compact_boundary')) continue
+  const line = (line: string): void => {
+    if (!line || isApiRequestLine(line)) return
     let obj: RawLine
-    try { obj = JSON.parse(line) } catch { continue }
+    try { obj = JSON.parse(line) } catch { return }
     // COMPACTION BOUNDARIES ride the same pass. They carry no `usage`, so the guard below
     // would drop them — and a second walk over every transcript to find them would double
     // the cost of the most expensive thing this module does.
     if (obj.type === 'system' && obj.subtype === 'compact_boundary') {
       // A subagent compacting its own context is not the lane compacting. None of the subagent
       // transcripts on disk had one on 2026-10-14.
-      if (f.subagent) continue
+      if (f.subagent) return
       const cm = obj.compactMetadata
       const cts = typeof obj.timestamp === 'string' ? obj.timestamp : ''
       compactions.push({
@@ -249,13 +306,13 @@ function parseTranscript(raw: string, f: TranscriptFile): { recs: UsageRecord[];
         preTokens: typeof cm?.preTokens === 'number' ? cm.preTokens : 0,
         postTokens: typeof cm?.postTokens === 'number' ? cm.postTokens : 0,
       })
-      continue
+      return
     }
     const msg = obj.message
     const usage = msg?.usage
-    if (!msg || !usage) continue
+    if (!msg || !usage) return
     const model = typeof msg.model === 'string' ? msg.model : ''
-    if (!model || model === '<synthetic>') continue
+    if (!model || model === '<synthetic>') return
     const g = (o: Record<string, unknown> | undefined, k: string) => (typeof o?.[k] === 'number' ? (o[k] as number) : 0)
     const ccTotal = g(usage, 'cache_creation_input_tokens')
     const cc = usage.cache_creation as Record<string, unknown> | undefined
@@ -283,7 +340,7 @@ function parseTranscript(raw: string, f: TranscriptFile): { recs: UsageRecord[];
       key: typeof msg.id === 'string' ? `${msg.id}:${typeof obj.requestId === 'string' ? obj.requestId : ''}` : undefined,
     })
   }
-  return { recs, compactions }
+  return { line, recs, compactions }
 }
 
 /** Back-compat for the two existing callers, which only ever wanted the usage records. */
@@ -439,7 +496,7 @@ export async function computeTuning(days: number, sinceMs?: number): Promise<Omi
   const cutoffDay = sinceMs !== undefined
     ? new Date(sinceMs).toISOString().slice(0, 10)
     : cutoffFor(days).cutoffDay
-  const { recs, compactions } = await load()
+  const { recs, compactions, unreadable } = await load()
 
   interface SessAcc {
     slug: string; model: string; effort?: string
@@ -517,7 +574,7 @@ export async function computeTuning(days: number, sinceMs?: number): Promise<Omi
   }
 
   return {
-    days, totalTokens, totalCost, generatedAt,
+    days, totalTokens, totalCost, unreadable, generatedAt,
     bySession: [...bySession].map(([session, a]) => ({
       session, slug: a.slug, model: a.model, effort: a.effort,
       tokens: a.tokens, cost: a.cost, turns: a.turns,

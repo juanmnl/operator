@@ -1271,6 +1271,8 @@ export interface TuningData {
   byProject: ProjectUsage[]
   byModel: ModelUsage[]
   toolOutput: ToolOutputStats[]
+  /** Transcript files, and folders of them, that could not be read. Their usage is in no total here. */
+  unreadable: number
   generatedAt: string
 }
 
