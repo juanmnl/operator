@@ -12,9 +12,9 @@ const lane = (terminalId: string, phase: string, extra: Partial<NeedsYouLane> = 
 })
 const coord = (terminalId: string, phase: string, extra: Partial<NeedsYouLane> = {}) => lane(terminalId, phase, { roleId: 'operator', laneName: 'Operator', ...extra })
 
-/** Run `notifyStep` over a sequence of (lanes, now, focused) and collect what it said. Main shows
- *  each notice unless the step says `shown: false`, and the badge is then re-read, as DashboardView
- *  does when main answers. */
+/** Run `notifyStep` over a sequence of (lanes, now, focused) and collect what it said. Each
+ *  notice is shown unless the step says `shown: false`, and the badge is then re-read, as main's
+ *  needs-you-watch does. */
 function run(steps: Array<{ lanes: NeedsYouLane[]; now: number; focused?: boolean; enabled?: boolean; shown?: boolean }>) {
   let book: NotifyBook = emptyNotifyBook()
   const out: Array<{ notices: string[]; badge: number }> = []

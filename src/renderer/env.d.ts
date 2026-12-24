@@ -149,11 +149,12 @@ declare global {
       revealPath: (path: string) => Promise<void>
       /** Swap the live macOS dock icon between the 'light' and 'dark' variants. */
       setDockIcon: (variant: 'light' | 'dark') => void
-      /** Show a macOS notification for a lane that needs the user (lib/needs-you). Main shows
-       *  nothing while the window has focus. Electron only. */
-      needsYouNotify?: (notice: { laneKey: string; title: string; body: string }) => Promise<boolean>
-      /** The Dock badge: lanes that need the user and were notified while unfocused. Electron only. */
-      needsYouBadge?: (count: number) => void
+      /** What main needs from the renderer to announce a lane that needs the user (main's
+       *  needs-you-watch decides and shows). Sent when it changes. Electron only. */
+      needsYouContext?: (context: import('../shared/types').NeedsYouContext) => void
+      /** Main's turn floors by terminal id (lib/needs-you `turnEndQuestion`), for the needs-you jump.
+       *  Electron only. */
+      needsYouTurnFloors?: () => Promise<Record<string, number>>
       /** A needs-you notification was clicked: main has focused the window; open this lane. */
       onNeedsYouOpen?: (callback: (laneKey: string) => void) => () => void
       /** A local image's name and size, for a terminal link (lib/terminal-links). Main answers only

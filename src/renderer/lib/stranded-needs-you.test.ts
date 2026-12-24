@@ -59,14 +59,22 @@ describe('wiring', () => {
   const view = (import.meta.glob('../views/DashboardView.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../views/DashboardView.tsx']
   const item = (import.meta.glob('../components/sidebar/SessionItem.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../components/sidebar/SessionItem.tsx']
 
-  it('the notifier and ⌘J both read the flag', () => {
-    expect(view.match(/needsYouLanes\([^;]*\(id\) => !!strandedSubmission\(id\),/g)).toHaveLength(2)
+  // The notifier is main's (electron/src/main/needs-you-watch.ts); it hears about the flag from here.
+  it('⌘J reads the flag, and main is told which lanes have it', () => {
+    expect(view.match(/needsYouLanes\([^;]*\(id\) => !!strandedSubmission\(id\),/g)).toHaveLength(1)
+    expect(view).toMatch(/stranded: terminalsRef\.current\.filter\(\(t\) => strandedSubmission\(t\.id\)\)\.map\(\(t\) => t\.id\),/)
   })
 
-  // Notify on decision (2026-12-11): both callers pass the turn floor, so a coordinator's stale
-  // question from an earlier turn reads the same in the notifier and in ⌘J.
-  it('the notifier and ⌘J both pass the turn floor from the notify book', () => {
-    expect(view.match(/needsYouLanes\([^;]*\(id\) => notifyBookRef\.current\.turnFloor\?\.\[id\]\)/g)).toHaveLength(2)
+  // Notify on decision (2026-12-11): ⌘J reads the turn floors from main's book, so a coordinator's
+  // stale question from an earlier turn reads the same in the notifier and in ⌘J.
+  it('⌘J passes the turn floors main keeps', () => {
+    expect(view).toMatch(/const floors = await Promise\.resolve\(window\.operator\.needsYouTurnFloors\?\.\(\)\)/)
+    expect(view.match(/needsYouLanes\([^;]*\(id\) => floors\?\.\[id\]\)/g)).toHaveLength(1)
+  })
+
+  it('the renderer decides nothing about notifications or the badge', () => {
+    expect(view).not.toMatch(/notifyStep|badgeOf|needsYouNotify|needsYouBadge/)
+    expect(view).not.toMatch(/document\.hasFocus\(\)/)
   })
 
   it('the rail row shows it as a needs-you word', () => {

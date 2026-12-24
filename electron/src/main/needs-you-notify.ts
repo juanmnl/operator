@@ -1,9 +1,8 @@
-// The macOS notification and the Dock badge for a lane that needs the user (renderer lib/needs-you
+// The macOS notification and the Dock badge for a lane that needs the user (needs-you-watch.ts
 // decides which lanes and when; this only shows what it is handed).
 //
-// WINDOW FOCUS IS CHECKED HERE TOO. The renderer sends a notice only while it reads the window as
-// unfocused, but its reading can lag a click by one tick, and a notification for a window the user
-// is already looking at is the one thing this must never do.
+// WHETHER THE USER IS LOOKING IS CHECKED HERE TOO, with the function the watch uses: a notification
+// for a window the user is already looking at is the one thing this must never do.
 //
 // ELECTRON IS INJECTED so the tests never construct a real `Notification`: the first one shown by
 // an app asks macOS for permission, and a test run must not put that prompt on screen.
@@ -20,15 +19,24 @@ interface NotificationLike {
   close(): void
 }
 
-interface WindowLike {
+export interface WindowLike {
   isDestroyed(): boolean
   isFocused(): boolean
+  isVisible(): boolean
+  isMinimized(): boolean
 }
+
+/** Is the user looking at Operator? The one answer the needs-you pass, the notification and the badge
+ *  all use. Focus alone is not enough: a hidden or minimized window must never read as looked at. A
+ *  closed window is null. `isFocused` is the whole window's, so focus inside the Preview counts. */
+export const userIsLooking = (win: WindowLike | null): boolean =>
+  !!win && !win.isDestroyed() && win.isFocused() && win.isVisible() && !win.isMinimized()
 
 export interface NotifierDeps {
   isSupported: () => boolean
   create: (opts: { title: string; body: string }) => NotificationLike
-  getWindow: () => WindowLike | null
+  /** Is the user looking at the window? The same answer the watch decides by. */
+  looking: () => boolean
   /** Show and focus the main window (index.ts `showWindow`). True when it had to create the window:
    *  its renderer is not listening yet. */
   showWindow: () => boolean | void
@@ -96,8 +104,7 @@ export function createNeedsYouNotifier(d: NotifierDeps) {
     open,
     notify(n: NeedsYouNotice): boolean {
       if (!n || typeof n.laneKey !== 'string' || !n.laneKey) return false
-      const win = d.getWindow()
-      if (win && !win.isDestroyed() && win.isFocused()) return false
+      if (d.looking()) return false
       if (!d.isSupported()) return false
       // The body can wrap in Notification Center: its last two words are kept together, so the
       // last line never holds one word.
@@ -114,12 +121,10 @@ export function createNeedsYouNotifier(d: NotifierDeps) {
       note.show()
       return true
     },
-    /** Zero while the window has focus, whatever the renderer counted: the badge is for an app in
-     *  the background, and the renderer cannot see focus inside the Preview's native view. */
+    /** Zero while the user is looking, whatever was counted: the badge is for an app in the
+     *  background. */
     badge(count: number): void {
-      const win = d.getWindow()
-      const focused = !!win && !win.isDestroyed() && win.isFocused()
-      const n = !focused && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+      const n = !d.looking() && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
       if (n === lastBadge) return
       lastBadge = n
       d.setBadge(n)
@@ -129,12 +134,6 @@ export function createNeedsYouNotifier(d: NotifierDeps) {
       const p = pendingOpen
       pendingOpen = null
       if (p && now() - p.at <= OPEN_MAX_AGE_MS) d.opened(p.id)
-    },
-    /** The window closed. No renderer is left to update the badge, so it goes to zero rather than
-     *  keeping its last count until a window opens. */
-    windowGone(): void {
-      lastBadge = 0
-      d.setBadge(0)
     },
     /** For the tests: notifications still held. */
     held: () => live.size,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createNeedsYouNotifier, plainText, LIVE_MAX, OPEN_MAX_AGE_MS, type NotifierDeps } from './needs-you-notify'
+import { createNeedsYouNotifier, plainText, userIsLooking, LIVE_MAX, OPEN_MAX_AGE_MS, type NotifierDeps } from './needs-you-notify'
 
 // Fakes only: a real Electron Notification would ask macOS for permission on first show.
 function setup(over: Partial<NotifierDeps> & { focused?: boolean } = {}) {
@@ -16,7 +16,7 @@ function setup(over: Partial<NotifierDeps> & { focused?: boolean } = {}) {
         close: () => { entry.closed += 1; handlers.close?.() },
       }
     },
-    getWindow: () => ({ isDestroyed: () => false, isFocused: () => !!over.focused }),
+    looking: () => !!over.focused,
     showWindow: () => { calls.showWindow += 1 },
     rendererListening: () => true,
     opened: (id) => { calls.opened.push(id) },
@@ -135,16 +135,6 @@ describe('needs-you notifier', () => {
     expect(calls.opened).toEqual([])
   })
 
-  it('the badge goes to zero when the window closes', () => {
-    const { notifier, calls } = setup()
-    notifier.badge(2)
-    notifier.windowGone()
-    expect(calls.badges).toEqual([2, 0])
-    // A later count from a new renderer is set again.
-    notifier.badge(2)
-    expect(calls.badges).toEqual([2, 0, 2])
-  })
-
   it('sets the badge only when the count changes, and never below zero', () => {
     const { notifier, calls } = setup()
     notifier.badge(2)
@@ -159,6 +149,23 @@ describe('needs-you notifier', () => {
     const { notifier, calls } = setup({ focused: true })
     notifier.badge(3)
     expect(calls.badges).toEqual([0])
+  })
+})
+
+describe('userIsLooking', () => {
+  const win = (over: Partial<Record<'isDestroyed' | 'isFocused' | 'isVisible' | 'isMinimized', boolean>> = {}) => {
+    const v = { isDestroyed: false, isFocused: true, isVisible: true, isMinimized: false, ...over }
+    return { isDestroyed: () => v.isDestroyed, isFocused: () => v.isFocused, isVisible: () => v.isVisible, isMinimized: () => v.isMinimized }
+  }
+  it('is true only for a focused window that is on screen', () => {
+    expect(userIsLooking(win())).toBe(true)
+    expect(userIsLooking(win({ isFocused: false }))).toBe(false)
+    expect(userIsLooking(null)).toBe(false)
+    expect(userIsLooking(win({ isDestroyed: true }))).toBe(false)
+  })
+  it('a hidden or minimized window is not looked at, whatever its focus says', () => {
+    expect(userIsLooking(win({ isVisible: false }))).toBe(false)
+    expect(userIsLooking(win({ isMinimized: true }))).toBe(false)
   })
 })
 
