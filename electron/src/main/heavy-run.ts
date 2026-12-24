@@ -24,8 +24,10 @@ const STAYING_NAME = /(^|[#:_-])(watch\w*|dev|serve|start|preview|ui|up)($|[:_-]
 
 /** A word that makes a program keep running, as a subcommand or a flag: `serve`, `up`, `--watch=x`. */
 const STAYING_WORD = /^-{0,2}(watch[\w-]*|watchAll|dev|develop|serve|servedir|server|preview|start|up|ui|nodemon)([:=].*)?$/
-/** `-w`, alone or anywhere among other short flags (`-cw`, `-wc`), is "watch" in every program this is asked
- *  about. A longer word with one dash that contains a `w` is caught too, and then takes no slot. */
+/** `-w`, alone or anywhere among other short flags (`-cw`, `-wc`). It is taken for "watch" in every program
+ *  this is asked about, although it means something else in some (`--write` in prettier, `--which-module` in
+ *  electron-rebuild). Such a run takes no slot, and neither does one with a longer word with one dash that
+ *  contains a `w`. */
 const WATCH_FLAG = /^-[a-zA-Z]*w[a-zA-Z]*$/
 const stays = (arg: string): boolean => STAYING_WORD.test(arg) || WATCH_FLAG.test(arg)
 
@@ -54,8 +56,9 @@ export const HEAVY_TOOLS: Readonly<Record<string, Tool>> = {
   // `-t` stays a full run: Vitest still loads every test file to find the names.
   vitest: { sub: ['', 'run'], not: /^(-[a-zA-Z]*w[a-zA-Z]*|--watch|--ui|--changed|--standalone|--inspect.*|--help|-h|--version|-v)$/, filesNarrow: true },
   jest: { sub: [''], not: /^(--watch|--watchAll|-o|--onlyChanged|--findRelatedTests|--listTests|--init|--help|-h|--version|-v)$/, filesNarrow: true },
-  tsc: { sub: [''], not: /^(-[a-zA-Z]*w|--watch|--init|--showConfig|--listFilesOnly|--help|-h|--all|--version|-v)$/, filesNarrow: true },
-  'vue-tsc': { sub: [''], not: /^(-[a-zA-Z]*w|--watch|--init|--showConfig|--help|-h|--version|-v)$/, filesNarrow: true },
+  // TypeScript accepts its long options with one dash too: `-watch`.
+  tsc: { sub: [''], not: /^(-[a-zA-Z]*w|--?watch|--init|--showConfig|--listFilesOnly|--help|-h|--all|--version|-v)$/, filesNarrow: true },
+  'vue-tsc': { sub: [''], not: /^(-[a-zA-Z]*w|--?watch|--init|--showConfig|--help|-h|--version|-v)$/, filesNarrow: true },
   playwright: { sub: ['test'], not: /^(--ui|--ui-.*|--debug|--list|--help|-h)$/, filesNarrow: false },
   vite: { sub: ['build'], not: /^(-[a-zA-Z]*w[a-zA-Z]*|--watch|--help|-h)$/, filesNarrow: false },
   next: { sub: ['build'], not: /^(--help|-h)$/, filesNarrow: false },
