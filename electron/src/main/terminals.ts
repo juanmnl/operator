@@ -286,8 +286,9 @@ export class TerminalManager {
     //
     // The fallback to the inline form is deliberate: an unwritable settings directory must cost
     // a lane its env block, never its launch.
-    // The hook that limits heavy runs across lanes (heavy-slots.ts). Left out when its bundle is missing.
-    const heavyEntry = join(app.getAppPath(), 'out', 'main', 'heavy-run-hook.cjs')
+    // The hook that limits heavy runs across lanes (heavy-slots.ts). Its bundle is written next to this one
+    // (scripts/build-main.mjs), packaged or not. Left out when it is missing.
+    const heavyEntry = join(__dirname, 'heavy-run-hook.cjs')
     const hooks = existsSync(heavyEntry) ? prepareHeavySlots(process.execPath, heavyEntry) : null
     const settingsPath = writeSessionSettings(o.sessionId, {
       tui: o.tuiMode,

@@ -18,7 +18,8 @@
 // already allowed would start asking (measured on 2.1.357 and 2.1.358). There the hook does nothing.
 //
 // EVERY FAILURE LETS THE COMMAND RUN. The hook prints nothing and exits 0; `wait.sh` gives up on any error
-// and after WAIT_MAX_SECONDS.
+// and after WAIT_MAX_SECONDS. The one case where it ends the shell instead is a lane that was killed while
+// its command waited: Claude Code leaves that shell running, and the run would start for nobody.
 //
 // The files live under this instance's OPERATOR_DIR. A development instance therefore has its own slots
 // and its own setting, and cannot hold up lanes of the installed app.
@@ -73,13 +74,15 @@ function writeWhole(path: string, text: string, mode = 0o600): void {
  *  Code runs Bash commands with. Its variables are unset at the end; descriptor 9 is what it leaves. */
 export function waitScript(dir: string, waitMax = WAIT_MAX_SECONDS, pollSeconds = 1): string {
   return `# Written by Operator (electron/src/main/heavy-slots.ts); changes are overwritten.
-# Waits for one of the test/build slots, then lets the command that follows run. Never fails.
+# Waits for one of the test/build slots, then lets the command that follows run.
 __op_dir=${shellQuote(dir)}
 __op_n=0
 if [ -x /usr/bin/lockf ] && [ -r "$__op_dir/limit" ]; then IFS= read -r __op_n < "$__op_dir/limit"; fi
 case "$__op_n" in ''|*[!0-9]*) __op_n=0 ;; esac
 __op_start=$SECONDS
 __op_state=off
+__op_parent=$PPID
+kill -0 "$__op_parent" 2>/dev/null || __op_parent=
 while [ "$__op_n" -gt 0 ]; do
   __op_state=error
   __op_i=1
@@ -98,6 +101,8 @@ while [ "$__op_n" -gt 0 ]; do
   [ "$__op_state" = busy ] || break
   if [ $((SECONDS - __op_start)) -ge ${waitMax} ]; then __op_state=late; break; fi
   /bin/sleep ${pollSeconds}
+  # The lane was killed while this waited: nothing is left to read the result, so do not start the run.
+  if [ -n "$__op_parent" ] && ! kill -0 "$__op_parent" 2>/dev/null; then exit 1; fi
 done
 __op_start=$((SECONDS - __op_start))
 if [ "$__op_state" = late ]; then
@@ -105,7 +110,7 @@ if [ "$__op_state" = late ]; then
 elif [ "$__op_state" = held ] && [ "$__op_start" -gt 0 ]; then
   echo "[Operator] Waited \${__op_start}s for a test/build slot (limit $__op_n at once)." >&2
 fi
-unset __op_dir __op_n __op_start __op_state __op_i
+unset __op_dir __op_n __op_start __op_state __op_i __op_parent
 :
 `
 }

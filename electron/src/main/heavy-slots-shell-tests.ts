@@ -48,7 +48,7 @@ const suite = (shell: string) => describe.runIf(canLock && existsSync(shell))(`w
       `(cd / && pwd) && cat <<'EOF' | head -2\nit's $x "q"\n  two\nthree\nEOF`,
       `echo "$# [$1] $0"; set -- a b; echo $#`,
       `true && { echo x; } || echo y; exit 3`,
-      `echo "\${__op_dir-unset} \${__op_n-unset} \${__op_state-unset} \${__op_i-unset} \${__op_start-unset}"`,
+      `echo "\${__op_dir-unset} \${__op_n-unset} \${__op_state-unset} \${__op_i-unset} \${__op_start-unset} \${__op_parent-unset}"`,
     ]
     for (const command of cases) {
       const plain = spawnSync(shell, ['-c', `eval ${shellQuote(command)}`], { encoding: 'utf8', cwd: root })
@@ -82,6 +82,21 @@ const suite = (shell: string) => describe.runIf(canLock && existsSync(shell))(`w
     children.push(waiter)
     await new Promise((r) => setTimeout(r, 500))
     process.kill(-waiter.pid!, 'SIGKILL')
+    process.kill(-holder.pid!, 'SIGKILL')
+    await until(() => free() === 1)
+    expect(existsSync(join(root, 'ran'))).toBe(false)
+  })
+
+  it('does not start the run when the lane that asked for it was killed while it waited', async () => {
+    writeHeavyRunLimit(1, dir)
+    const holder = await hold()
+    const waits = `${shell} -c ${shellQuote(argv('echo RAN > ran')[1])} & echo $!; wait`
+    const lane = spawn('/bin/sh', ['-c', waits], { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    children.push(lane)
+    const waiter = Number(await new Promise<Buffer>((r) => lane.stdout!.once('data', r)))
+    await new Promise((r) => setTimeout(r, 400))
+    lane.kill('SIGKILL') // the lane's process only; its shell is left behind
+    await until(() => { try { process.kill(waiter, 0); return false } catch { return true } })
     process.kill(-holder.pid!, 'SIGKILL')
     await until(() => free() === 1)
     expect(existsSync(join(root, 'ran'))).toBe(false)
