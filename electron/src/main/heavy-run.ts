@@ -19,18 +19,23 @@
  *  enough: every program in the script's text has to be one that ends by itself. */
 export const HEAVY_SCRIPT = /^(test|tests|typecheck|type-check|check-types|check:types|tsc|build|e2e)(:[\w:-]+)?$/
 
-/** A script with one of these words in its name keeps running, whatever its text looks like. */
-const STAYING_NAME = /(^|[:_-])(watch|dev|serve|start|preview|ui|up)($|[:_-])/
+/** A script, or a task of a runner such as turbo (`web#build:watch`), with one of these words in its name keeps running, whatever its text looks like. */
+const STAYING_NAME = /(^|[#:_-])(watch\w*|dev|serve|start|preview|ui|up)($|[:_-])/
 
 /** A word that makes a program keep running, as a subcommand or a flag: `serve`, `up`, `--watch=x`. */
 const STAYING_WORD = /^-{0,2}(watch[\w-]*|watchAll|dev|develop|serve|servedir|server|preview|start|up|ui|nodemon)([:=].*)?$/
-/** `-w`, alone or with other short flags (`-cw`), is "watch" in every program this is asked about. */
-const WATCH_FLAG = /^-[a-zA-Z]*w$/
+/** `-w`, alone or anywhere among other short flags (`-cw`, `-wc`), is "watch" in every program this is asked
+ *  about. A longer word with one dash that contains a `w` is caught too, and then takes no slot. */
+const WATCH_FLAG = /^-[a-zA-Z]*w[a-zA-Z]*$/
 const stays = (arg: string): boolean => STAYING_WORD.test(arg) || WATCH_FLAG.test(arg)
 
 /** Build and test programs that end by themselves unless an argument `stays`. Accepted inside a script with a
  *  `HEAVY_SCRIPT` name; on a line of their own they are not taken for a full run. */
 const ONE_SHOT = new Set(['webpack', 'rollup', 'esbuild', 'tsup', 'tailwindcss', 'postcss', 'sass', 'swc', 'babel', 'mocha', 'ava', 'jasmine', 'turbo', 'electron-rebuild'])
+/** webpack's short names for `watch` and `serve` (or `server`). */
+const WEBPACK_STAYS = /^(w|s)$/
+/** File helpers from npm that end by themselves; `rm`, `cp` and the like are in `QUICK`. */
+const FILE_HELPERS = new Set(['rimraf', 'mkdirp', 'copyfiles'])
 /** Checks that end by themselves and are not heavy enough to wait for. */
 const LINTERS = new Set(['eslint', 'prettier', 'biome', 'oxlint', 'stylelint'])
 /** A script file named for one of these does that and ends (`run-tests.ts`, `build-main.mjs`). */
@@ -47,15 +52,15 @@ interface Tool {
 
 export const HEAVY_TOOLS: Readonly<Record<string, Tool>> = {
   // `-t` stays a full run: Vitest still loads every test file to find the names.
-  vitest: { sub: ['', 'run'], not: /^(-w|--watch|--ui|--changed|--standalone|--inspect.*|--help|-h|--version|-v)$/, filesNarrow: true },
+  vitest: { sub: ['', 'run'], not: /^(-[a-zA-Z]*w[a-zA-Z]*|--watch|--ui|--changed|--standalone|--inspect.*|--help|-h|--version|-v)$/, filesNarrow: true },
   jest: { sub: [''], not: /^(--watch|--watchAll|-o|--onlyChanged|--findRelatedTests|--listTests|--init|--help|-h|--version|-v)$/, filesNarrow: true },
   tsc: { sub: [''], not: /^(-[a-zA-Z]*w|--watch|--init|--showConfig|--listFilesOnly|--help|-h|--all|--version|-v)$/, filesNarrow: true },
   'vue-tsc': { sub: [''], not: /^(-[a-zA-Z]*w|--watch|--init|--showConfig|--help|-h|--version|-v)$/, filesNarrow: true },
   playwright: { sub: ['test'], not: /^(--ui|--ui-.*|--debug|--list|--help|-h)$/, filesNarrow: false },
-  vite: { sub: ['build'], not: /^(-w|--watch|--help|-h)$/, filesNarrow: false },
+  vite: { sub: ['build'], not: /^(-[a-zA-Z]*w[a-zA-Z]*|--watch|--help|-h)$/, filesNarrow: false },
   next: { sub: ['build'], not: /^(--help|-h)$/, filesNarrow: false },
   astro: { sub: ['build', 'check'], not: /^(--watch|--help|-h)$/, filesNarrow: false },
-  'electron-vite': { sub: ['build'], not: /^(-w|--watch|--help|-h)$/, filesNarrow: false },
+  'electron-vite': { sub: ['build'], not: /^(-[a-zA-Z]*w[a-zA-Z]*|--watch|--help|-h)$/, filesNarrow: false },
   'electron-builder': { sub: ['', 'build'], not: /^(--help|-h|--version)$/, filesNarrow: false },
 }
 
@@ -377,7 +382,11 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
     // The program may be given by path (`node_modules/.bin/vitest`, `$R/node_modules/.bin/vite`).
     const base = argv[0]?.split('/').pop() ?? ''
     if (LINTERS.has(base)) return argv.some((a) => a !== null && a.startsWith('-') && stays(a)) ? 'stays' : 'quick'
-    if (ONE_SHOT.has(base)) return ctx.named && !ctx.background && !argv.slice(1).some((a) => a === null || stays(a)) ? 'quick' : 'other'
+    if (FILE_HELPERS.has(base)) return 'quick'
+    if (ONE_SHOT.has(base)) {
+      const keepsRunning = (a: string | null): boolean => a === null || stays(a) || (!a.startsWith('-') && STAYING_NAME.test(a)) || (base === 'webpack' && WEBPACK_STAYS.test(a))
+      return ctx.named && !ctx.background && !argv.slice(1).some(keepsRunning) ? 'quick' : 'other'
+    }
     if (!Object.prototype.hasOwnProperty.call(HEAVY_TOOLS, base)) return scriptFile(argv)
     const t = HEAVY_TOOLS[base]
     const args = argv.slice(1)
@@ -443,15 +452,24 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
     const body = pkg && Object.prototype.hasOwnProperty.call(pkg.scripts, script) ? pkg.scripts[script] : null
     if (body === null) return pkg && pm !== 'npm' ? tool([script, ...rest]) : 'stays'
     if (STAYING_NAME.test(script)) return 'stays'
-    let inner: Verdict
     const named = ctx.named || HEAVY_SCRIPT.test(script)
-    try { inner = classify(body, at, vars, { ...ctx, depth: depth + 1, named }) } catch { inner = 'stays' }
+    const judge = (src: string): Verdict => { try { return classify(src, at, vars, { ...ctx, depth: depth + 1, named }) } catch { return 'stays' } }
+    // `pre<name>` and `post<name>` run with it, so they have to end too. They get none of its arguments.
+    let around: Verdict = 'quick'
+    for (const other of [`pre${script}`, `post${script}`]) {
+      if (!pkg || !Object.prototype.hasOwnProperty.call(pkg.scripts, other)) continue
+      const v = judge(pkg.scripts[other])
+      if (v !== 'heavy' && v !== 'quick') return 'stays'
+      if (v === 'heavy') around = 'heavy'
+    }
+    let inner = judge(body)
     // Everything in it ends by itself, and its name says that it is a full run (`build: node scripts/build.mjs`).
     if (inner === 'quick' && HEAVY_SCRIPT.test(script)) inner = 'heavy'
-    if (inner !== 'heavy') return inner === 'quick' ? 'quick' : 'stays'
+    if (inner !== 'heavy') return inner === 'quick' ? around : 'stays'
     if (rest.some((a) => a !== null && stays(a))) return 'stays'
     // Arguments passed on to it can narrow it, or turn it into a watcher.
-    return narrowed(rest, { not: /^(--debug|--help|-h|--list|--changed)$/, filesNarrow: true })
+    const own = narrowed(rest, { not: /^(--debug|--help|-h|--list|--changed)$/, filesNarrow: true })
+    return own === 'quick' ? around : own
   }
 
   for (const t of tokens) {

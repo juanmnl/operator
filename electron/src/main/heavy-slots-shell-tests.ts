@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { prepareHeavySlots, readHeavyRunLimit, WAIT_MAX_SECONDS, waitScript, writeHeavyRunLimit } from './heavy-slots'
+import { MAX_SLOTS, prepareHeavySlots, readHeavyRunLimit, WAIT_MAX_SECONDS, waitScript, writeHeavyRunLimit } from './heavy-slots'
 import { shellQuote } from './shell-quote'
 
 /** Why the real locks cannot be tested here, or null. */
@@ -116,7 +116,8 @@ const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in $
       }
       rmSync(join(dir, 'slot-1'))
       expect(runSync('echo ran; exit 4', opts)).toMatchObject({ status: 4, stdout: 'ran\n', stderr: '' })
-      // Always locked, with one slot file left, so one attempt per round. The limit of one second has to end the wait, after more than one round.
+      // Always locked, with one slot file left, so one attempt per round. The limit of one second has to end
+      // the wait, after more than one round.
       stub(`echo x >> ${shellQuote(join(root, 'attempts'))}; exit 75`, 1)
       const r = runSync('echo ran; exit 4', { ...opts, timeout: 30_000 })
       expect([r.status, r.stdout]).toEqual([4, 'ran\n'])
@@ -126,6 +127,44 @@ const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in $
       if (text.includes('force_float')) expect(attempts).toBe(1)
       else expect(attempts).toBeGreaterThan(1)
     }, 60_000)
+    // Review #5128, F1. In these shells an error in a special builtin (`exec`, `.`) ends the shell.
+    const posix = shell.endsWith('zsh')
+      ? ['setopt posix_builtins', 'emulate sh', 'emulate ksh', 'setopt posix_builtins err_exit no_unset', 'emulate sh; set -eu']
+      : ['set -o posix', 'set -o posix; set -eu']
+    const broken: Array<[string, () => void]> = [
+      ['as they should be', () => {}],
+      ['deleted slot files', () => slots((p) => rmSync(p))],
+      ['unreadable slot files', () => slots((p) => chmodSync(p, 0))],
+      ['the first slot file deleted', () => rmSync(join(dir, 'slot-1'))],
+      ['a deleted limit file', () => rmSync(join(dir, 'limit'))],
+      ['an unreadable limit file', () => chmodSync(join(dir, 'limit'), 0)],
+      ['an empty limit file', () => writeFileSync(join(dir, 'limit'), '')],
+      ['an odd limit file', () => writeFileSync(join(dir, 'limit'), 'x y\n')],
+    ]
+    const slots = (f: (path: string) => void) => { for (let i = 1; i <= MAX_SLOTS; i++) f(join(dir, `slot-${i}`)) }
+    it.each([...posix, ...options])('%s: the command runs whatever is wrong with the files', (text) => {
+      const opts = startup(text)
+      for (const [what, damage] of broken) {
+        rmSync(dir, { recursive: true, force: true })
+        prepareHeavySlots('/x', '/y', dir)
+        stub('exit 0')
+        damage()
+        const r = runSync('echo ran; exit 4', opts)
+        expect([r.status, r.stdout, r.stderr], what).toEqual([4, 'ran\n', ''])
+      }
+    }, 60_000)
+    it.each(posix)('%s: the longest wait ends and the command runs', (text) => {
+      stub('exit 75', 1)
+      const r = runSync('echo ran; exit 4', { ...startup(text), timeout: 30_000 })
+      expect([r.status, r.stdout]).toEqual([4, 'ran\n'])
+      expect(r.stderr).toMatch(/^\[Operator\] No test\/build slot was free after \d+s .*running anyway\.\n$/)
+    }, 60_000)
+    it('really makes a failed special builtin end the shell', () => {
+      for (const text of posix) {
+        const r = spawnSync(shell, ['-c', '. ./none || :; echo survived'], { encoding: 'utf8', cwd: root, ...startup(text) })
+        expect([text, r.stdout]).toEqual([text, ''])
+      }
+    })
     it('really applies them', () => {
       const r = runSync('false; echo no', startup(shell.endsWith('zsh') ? 'setopt err_exit' : 'set -e'))
       expect([r.status, r.stdout]).toEqual([1, ''])
