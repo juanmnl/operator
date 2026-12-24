@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   needsYouKind, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, noticeFor, emptyNotifyBook, notificationsEnabledFrom,
+  notificationsEnabled, setNotificationsEnabled, onNotificationsChange,
   markShown, badgeOf, endsWithQuestion, endingQuestion, turnEndQuestion, NEEDS_YOU_ORDER, NOTIFYING_KINDS,
   CLOSING_PARAGRAPH_MAX, QUESTION_WINDOW, questionLine,
   COORDINATOR_SETTLE_MS, type NeedsYouLane, type NotifyBook,
@@ -232,6 +233,47 @@ describe('the setting', () => {
     expect(notificationsEnabledFrom(null)).toBe(true)
     expect(notificationsEnabledFrom('1')).toBe(true)
     expect(notificationsEnabledFrom('0')).toBe(false)
+  })
+
+  // The view sends main the new value from this call, before the window can be closed (#5182 H2).
+  it('says so at once when it is switched, with the new value already in place', () => {
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v) } })
+    const seen: boolean[] = []
+    const off = onNotificationsChange(() => { seen.push(notificationsEnabled()) })
+    setNotificationsEnabled(false)
+    setNotificationsEnabled(true)
+    expect(seen).toEqual([false, true])
+    off()
+    setNotificationsEnabled(false)
+    expect(seen).toHaveLength(2)
+    vi.unstubAllGlobals()
+  })
+})
+
+// Main says whose question it is (review #5182 H1). Without it, a lane first seen asking is not news.
+describe('whose question it is', () => {
+  const step = (book: NotifyBook, l: NeedsYouLane, now: number) => notifyStep(book, [l], now, false, true)
+  it('the lane\'s own question is news in its first report, once', () => {
+    let r = step(emptyNotifyBook(), lane('a', 'asking', { question: 'Q?', askedHere: true }), 0)
+    expect(r.notices).toHaveLength(1)
+    r = step(r.book, lane('a', 'asking', { question: 'Q?', askedHere: true }), 1000)
+    expect(r.notices).toEqual([])
+  })
+  it('an earlier process\'s question is not, even after another phase', () => {
+    let r = step(emptyNotifyBook(), lane('a', 'waiting'), 0)
+    r = step(r.book, lane('a', 'asking', { question: 'Q?', askedHere: false }), 1000)
+    expect(r.notices).toEqual([])
+    expect(step(r.book, lane('a', 'asking', { question: 'Q?', askedHere: false }), 9000).notices).toEqual([])
+  })
+  it('a question of unknown time follows the phase, as before', () => {
+    expect(step(emptyNotifyBook(), lane('a', 'asking'), 0).notices).toEqual([])
+    const r = step(emptyNotifyBook(), lane('a', 'running'), 0)
+    expect(step(r.book, lane('a', 'asking'), 1000).notices).toHaveLength(1)
+  })
+  it('an approval is not a question: an old question does not silence it', () => {
+    const r = step(emptyNotifyBook(), lane('a', 'running'), 0)
+    expect(step(r.book, lane('a', 'approval', { askedHere: false }), 1000).notices).toHaveLength(1)
   })
 })
 

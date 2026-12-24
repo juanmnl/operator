@@ -72,6 +72,10 @@ describe('wiring', () => {
     expect(view.match(/needsYouLanes\([^;]*\(id\) => floors\?\.\[id\]\)/g)).toHaveLength(1)
   })
 
+  it('main is told of a switched setting at once, not on the next second (review #5182 H2)', () => {
+    expect(view).toMatch(/const off = onNotificationsChange\(tell\)\s+return \(\) => \{ clearInterval\(t\); off\(\) \}/)
+  })
+
   it('the renderer decides nothing about notifications or the badge', () => {
     expect(view).not.toMatch(/notifyStep|badgeOf|needsYouNotify|needsYouBadge/)
     expect(view).not.toMatch(/document\.hasFocus\(\)/)

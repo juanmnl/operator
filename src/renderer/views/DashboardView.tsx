@@ -90,7 +90,7 @@ import { resolveToastSource, type ToastAbout } from '../lib/toast-source'
 import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities } from '../themes'
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
-import { needsYouLanes, needsYouQueue, nextNeedsYou, notificationsEnabled } from '../lib/needs-you'
+import { needsYouLanes, needsYouQueue, nextNeedsYou, notificationsEnabled, onNotificationsChange } from '../lib/needs-you'
 import { alertLine, alertStillTrue, askingDue, stallKindOf, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, reportQueryFor, stillOwed, taskStateWords, type AlertLane, type AskingBook, type LaneAlert, type ReportQuery } from '../lib/lane-alerts'
 import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
@@ -6134,7 +6134,8 @@ export function DashboardView() {
   // A LANE THAT NEEDS YOU is announced by main (electron/src/main/needs-you-watch.ts): a macOS
   // notification and the Dock badge while the user is not looking at the window. Main has the
   // window's real state and keeps running with the window closed. This sends it what only the renderer
-  // knows, when that changes; the setting and the stranded flags are read every second.
+  // knows, when that changes. Read every second, and the setting also at once when it is switched: the
+  // window can be closed within that second, and main would keep the old one (review #5182 H2).
   useEffect(() => {
     let sent = ''
     const tell = () => {
@@ -6150,7 +6151,8 @@ export function DashboardView() {
     }
     tell()
     const t = window.setInterval(tell, 1000)
-    return () => clearInterval(t)
+    const off = onNotificationsChange(tell)
+    return () => { clearInterval(t); off() }
   }, [])
   // A needs-you notification was clicked: main has shown and focused the window; open the lane. By its
   // KEY: a lane resumed in place since the notice (an idle coordinator, most often) has a new id.

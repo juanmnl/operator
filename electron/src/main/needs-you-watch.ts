@@ -43,13 +43,16 @@ export function parseContext(raw: unknown): NeedsYouContext | null {
   }
 }
 
-/** The lanes from main's own tables: the ptys that are running (terminals `liveLanes`), the tailer's
- *  sessions and the saved projects, named as the renderer names them. */
+/** The lanes from main's own tables: the ptys that are running (terminals `liveLanes`), the sessions
+ *  the tailer has reported (transcript `reportedSessions`) and the saved projects, named as the
+ *  renderer names them. A lane not reported yet is not in the list; the others are. */
 export function needsYouLanesNow(
   from: {
     tabs: ReadonlyArray<{ terminalId: string; key: string; cwd: string; projectId?: string; roleId?: string }>
     sessions: readonly AgentSession[]
     projects: readonly Project[]
+    /** Was the lane's question asked by its own process (transcript `askedHere`)? */
+    askedHere?: (terminalId: string) => boolean | undefined
   },
   context: NeedsYouContext,
   turnFloorOf: (terminalId: string) => number | undefined,
@@ -58,6 +61,7 @@ export function needsYouLanesNow(
   return needsYouLanes(from.tabs.map((t) => ({ ...t, id: t.terminalId })), from.sessions, from.projects,
     (session, role) => sessionLabel({ session, role, customName: context.names[session.id] }),
     (id) => stranded.has(id), turnFloorOf)
+    .map((l) => ({ ...l, askedHere: from.askedHere?.(l.terminalId) }))
 }
 
 export function createNeedsYouWatch(d: WatchDeps) {

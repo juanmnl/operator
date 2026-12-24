@@ -552,7 +552,8 @@ function boot(): void {
   })
   needsYouWatch = createNeedsYouWatch({
     lanes: (context, turnFloorOf) => needsYouLanesNow({
-      tabs: terminals?.liveLanes() ?? [], sessions: transcript?.sessions() ?? [], projects: trayProjects as Project[],
+      tabs: terminals?.liveLanes() ?? [], sessions: transcript?.reportedSessions() ?? [], projects: trayProjects as Project[],
+      askedHere: (id) => transcript?.askedHere(id),
     }, context, turnFloorOf),
     looking,
     notifier: needsYou,

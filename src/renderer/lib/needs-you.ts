@@ -162,6 +162,9 @@ export interface NeedsYouLane {
   stranded?: boolean
   /** A coordinator's turn ended on this question to the person (`turnEndQuestion`): the line that asks. */
   decision?: string
+  /** Was the open question asked by the lane's own process, rather than left in the transcript by an
+   *  earlier one? Known to main only (transcript `askedHere`); absent when it cannot be told. */
+  askedHere?: boolean
 }
 
 /** The tab fields `needsYouLanes` reads. */
@@ -286,8 +289,13 @@ const turnEndKind = (kind: NeedsYouKind) => kind === 'decision' || kind === 'coo
 /** Is this a stall the user has not seen begin? Only a transition counts: a lane already asking or
  *  waiting the first time Operator sees it (a launch, a reload) is not news. A coordinator counts
  *  only when a turn ends; a question answered with Esc, or a prompt denied, that drops it straight
- *  to waiting was the user's own doing. */
-function fresh(kind: NeedsYouKind, prev: string | undefined): boolean {
+ *  to waiting was the user's own doing.
+ *  A QUESTION'S OWN TIME DECIDES FIRST, when main knows it (`askedHere`): one the lane's process asked
+ *  is news even in the lane's first report, and one from before that process never is
+ *  (review #5182 H1). */
+function fresh(kind: NeedsYouKind, prev: string | undefined, askedHere: boolean | undefined): boolean {
+  if (kind === 'asking' && askedHere === false) return false
+  if (kind === 'asking' && askedHere && prev === undefined) return true
   if (prev === undefined) return false
   return turnEndKind(kind) ? BUSY.has(prev) : prev !== kind
 }
@@ -381,7 +389,7 @@ export function notifyStep(
       const turnEnd = !!old.turnEnd && !(old.kind === 'decision' && old.decided)
       s = { kind, since: old.since, decided: !turnEnd, notified: false, acknowledged: false, turnEnd }
     } else {
-      const isNew = fresh(kind, prev)
+      const isNew = fresh(kind, prev, lane.askedHere)
       s = { kind, since: now, decided: !isNew, notified: false, acknowledged: false, ...(turnEndKind(kind) ? { turnEnd: isNew } : {}) }
     }
     // A plain turn end never notifies, so it never reaches the badge either.
@@ -408,4 +416,11 @@ export function notificationsEnabled(): boolean {
 }
 export function setNotificationsEnabled(on: boolean): void {
   try { localStorage.setItem(NOTIFICATIONS_KEY, on ? '1' : '0') } catch { /* quota */ }
+  for (const fn of settingListeners) { try { fn() } catch { /* a listener must never break the switch */ } }
+}
+const settingListeners = new Set<() => void>()
+/** Called after the setting is switched. Returns the unsubscribe. */
+export function onNotificationsChange(fn: () => void): () => void {
+  settingListeners.add(fn)
+  return () => { settingListeners.delete(fn) }
 }
