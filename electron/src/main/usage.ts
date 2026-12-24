@@ -142,11 +142,15 @@ const CACHE_TTL_MS = 30_000
  *  mtime are unchanged. A finished session or subagent file never changes again, so after the
  *  first scan only the files being written are read. */
 interface ParsedFile { size: number; mtimeMs: number; recs: UsageRecord[]; compactions: CompactionRecord[] }
-const parsed = new Map<string, ParsedFile>()
+let parsed = new Map<string, ParsedFile>()
+/** The scan in progress, if there is one. See `load`. */
+let running: Promise<Loaded> | null = null
 
 /** Drop the cache. For tests, which write transcripts into a sandbox between calls and would
- *  otherwise read the previous test's answer for 30 seconds. */
-export function resetUsageCache(): void { cache = null; parsed.clear() }
+ *  otherwise read the previous test's answer for 30 seconds. A scan in progress still answers the
+ *  calls that are waiting for it, but the next call starts its own, and the older scan writes to
+ *  neither cache. */
+export function resetUsageCache(): void { cache = null; running = null; parsed = new Map() }
 
 /** Add `r` to `list` unless a record with its key is already there.
  *
@@ -187,8 +191,24 @@ async function subagentFiles(dir: string, slug: string, session: string, out: Tr
   return unreadable
 }
 
+/** Every transcript's records, whatever range the caller wants: `computeUsage`, `computeInsights`
+ *  and `computeTuning` each apply their own cutoff to the result.
+ *
+ *  ONE SCAN AT A TIME. A call made during a scan waits for that scan, so it gets complete data.
+ *  What was written to a file after the scan read it is missing until the next scan, as it is for a
+ *  call answered from the 30 s cache. No caller can ask for a newer scan than the one running. If
+ *  the scan fails, every waiting call fails with it, and the next call starts a new one. */
 async function load(): Promise<Loaded> {
   if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache
+  if (running) return running
+  const own = scan().finally(() => { if (running === own) running = null })
+  running = own
+  return own
+}
+
+async function scan(): Promise<Loaded> {
+  // Replaced by `resetUsageCache`, so a scan that began before a reset can tell.
+  const known = parsed
   const projectsDir = join(homedir(), '.claude', 'projects')
 
   let dirs
@@ -220,21 +240,24 @@ async function load(): Promise<Loaded> {
   for (const f of files) {
     let st
     try { st = await stat(f.path) } catch (e) { if (!isGone(e)) unreadable++; continue }
+    // A folder can have any name, and a link can lead to one.
+    if (st.isDirectory()) continue
     live.add(f.path)
-    let p = parsed.get(f.path)
+    let p = known.get(f.path)
     if (!p || p.size !== st.size || p.mtimeMs !== st.mtimeMs) {
       // One file that cannot be read costs only its own records, and is counted.
       try { p = await readTranscript(f) } catch (e) { if (!isGone(e)) unreadable++; continue }
-      parsed.set(f.path, p)
+      known.set(f.path, p)
     }
     for (const r of p.recs) keep(out, index, r)
     compactions.push(...p.compactions)
   }
   // A deleted transcript must not keep its parse alive for the rest of the run.
-  for (const path of parsed.keys()) if (!live.has(path)) parsed.delete(path)
+  for (const path of known.keys()) if (!live.has(path)) known.delete(path)
 
-  cache = { at: Date.now(), recs: out, compactions, unreadable }
-  return cache
+  const loaded = { at: Date.now(), recs: out, compactions, unreadable }
+  if (parsed === known) cache = loaded
+  return loaded
 }
 
 /** Only usage records and compaction boundaries are read. Every other line is skipped on its bytes,
@@ -248,9 +271,12 @@ const mayCount = (line: Buffer) => line.includes(USAGE_BYTES) || line.includes(C
  *
  *  Each chunk is a separate read, so the main process can do other work between chunks.
  *
- *  Reads up to the size the file had when opened. What is appended after that changes its size, so
- *  the next load reads it again. A file that became shorter while it was read may have been read
- *  half old and half new, so it is read once more. */
+ *  Reads up to the size the file had when the read began. If the file changed in the meantime it is
+ *  read once more, because it may have been rewritten and the records read may be half old and half
+ *  new. A file that only grew is read again too: the two cannot be told apart by size and time. Once
+ *  only, since a running lane may append during every read. What the second read misses changes the
+ *  modification time, so the next load reads the file again. A file replaced by renaming another
+ *  over it needs nothing here: the handle keeps reading the old one to its end. */
 async function readTranscript(f: TranscriptFile): Promise<ParsedFile> {
   const fh = await open(f.path, 'r')
   try {
@@ -273,7 +299,8 @@ async function readTranscript(f: TranscriptFile): Promise<ParsedFile> {
         const { buffer, bytesRead } = await fh.read(Buffer.allocUnsafe(rest), 0, rest, offset)
         if (mayCount(buffer.subarray(0, bytesRead))) p.line(buffer.toString('utf8', 0, bytesRead))
       }
-      if (again || (await fh.stat()).size >= size) return { size, mtimeMs, recs: p.recs, compactions: p.compactions }
+      const now = again ? null : await fh.stat()
+      if (!now || (now.size === size && now.mtimeMs === mtimeMs)) return { size, mtimeMs, recs: p.recs, compactions: p.compactions }
     }
   } finally {
     await fh.close().catch(() => {})
