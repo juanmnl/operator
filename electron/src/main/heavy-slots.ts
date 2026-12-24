@@ -81,6 +81,7 @@ if [ -x /usr/bin/lockf ] && [ -r "$__op_dir/limit" ]; then IFS= read -r __op_n <
 case "$__op_n" in ''|*[!0-9]*) __op_n=0 ;; esac
 __op_start=$SECONDS
 __op_state=off
+__op_waited=
 __op_parent=$PPID
 kill -0 "$__op_parent" 2>/dev/null || __op_parent=
 while [ "$__op_n" -gt 0 ]; do
@@ -100,6 +101,7 @@ while [ "$__op_n" -gt 0 ]; do
   done
   [ "$__op_state" = busy ] || break
   if [ $((SECONDS - __op_start)) -ge ${waitMax} ]; then __op_state=late; break; fi
+  __op_waited=1
   /bin/sleep ${pollSeconds}
   # The lane was killed while this waited: nothing is left to read the result, so do not start the run.
   if [ -n "$__op_parent" ] && ! kill -0 "$__op_parent" 2>/dev/null; then exit 1; fi
@@ -107,10 +109,10 @@ done
 __op_start=$((SECONDS - __op_start))
 if [ "$__op_state" = late ]; then
   echo "[Operator] No test/build slot was free after \${__op_start}s (limit $__op_n at once); running anyway." >&2
-elif [ "$__op_state" = held ] && [ "$__op_start" -gt 0 ]; then
+elif [ "$__op_state" = held ] && [ -n "$__op_waited" ]; then
   echo "[Operator] Waited \${__op_start}s for a test/build slot (limit $__op_n at once)." >&2
 fi
-unset __op_dir __op_n __op_start __op_state __op_i __op_parent
+unset __op_dir __op_n __op_start __op_state __op_i __op_parent __op_waited
 :
 `
 }

@@ -48,13 +48,21 @@ const suite = (shell: string) => describe.runIf(canLock && existsSync(shell))(`w
       `(cd / && pwd) && cat <<'EOF' | head -2\nit's $x "q"\n  two\nthree\nEOF`,
       `echo "$# [$1] $0"; set -- a b; echo $#`,
       `true && { echo x; } || echo y; exit 3`,
-      `echo "\${__op_dir-unset} \${__op_n-unset} \${__op_state-unset} \${__op_i-unset} \${__op_start-unset} \${__op_parent-unset}"`,
+      `echo "\${__op_dir-unset} \${__op_n-unset} \${__op_state-unset} \${__op_i-unset} \${__op_start-unset} \${__op_parent-unset} \${__op_waited-unset}"`,
     ]
     for (const command of cases) {
       const plain = spawnSync(shell, ['-c', `eval ${shellQuote(command)}`], { encoding: 'utf8', cwd: root })
       const got = runSync(command)
       expect([got.status, got.stdout, got.stderr], command).toEqual([plain.status, plain.stdout, plain.stderr])
     }
+  })
+
+  it('does not claim a wait when only the clock moved', () => {
+    // A slow machine: the first attempt itself takes over a second.
+    const script = waitScript(dir, WAIT_MAX_SECONDS, 0.1).replace('/usr/bin/lockf -s', '/bin/sleep 1.1; /usr/bin/lockf -s')
+    writeFileSync(join(dir, 'wait.sh'), script)
+    const r = runSync('echo ran')
+    expect([r.stdout, r.stderr]).toEqual(['ran\n', ''])
   })
 
   it('takes both slots, makes the third wait, and says for how long', async () => {
