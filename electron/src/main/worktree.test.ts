@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, renameSync, realpathSync, symlinkSync, lstatSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, renameSync, realpathSync, symlinkSync, lstatSync, cpSync, constants } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -14,8 +14,21 @@ const wt = await import('./worktree')
 
 const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 
-function scratchRepo(): string {
-  const dir = mkdtempSync(join(SANDBOX, 'repo-'))
+/** A builder whose repository is made once and copied for each caller: a copy costs no git process,
+ *  a build costs six or more. Every test still has a repository of its own, so one that changes it
+ *  cannot affect another. The template itself is never handed out. All of it is under SANDBOX. */
+function copiedFrom(build: () => string): () => string {
+  let template: string | undefined
+  return () => {
+    template ??= build()
+    const dir = mkdtempSync(join(SANDBOX, 'repo-'))
+    cpSync(template, dir, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE })
+    return dir
+  }
+}
+
+const scratchRepo = copiedFrom(() => {
+  const dir = mkdtempSync(join(SANDBOX, 'template-'))
   git(dir, ['init', '-b', 'main'])
   git(dir, ['config', 'user.email', 't@t'])
   git(dir, ['config', 'user.name', 't'])
@@ -23,6 +36,16 @@ function scratchRepo(): string {
   git(dir, ['add', '-A'])
   git(dir, ['commit', '-m', 'seed'])
   return dir
+})
+
+/** An OPERATOR_DIR of its own for each test in the describe that calls this. FOR TESTS THAT SCAN THE
+ *  WORKTREE ROOT: `gatherFacts` runs six or more git processes for every worktree there, and the
+ *  worktrees of all earlier tests in this file were still in the shared one, about 800 processes for
+ *  one test. Under load that passed the 30 s timeout (dev/results/worktree-test-timeout-2026-12-24.md). */
+function ownOperatorDir(): void {
+  const shared = process.env.OPERATOR_DIR
+  beforeEach(() => { process.env.OPERATOR_DIR = join(mkdtempSync(join(SANDBOX, 'home-')), 'operator-home') })
+  afterEach(() => { process.env.OPERATOR_DIR = shared })
 }
 
 afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
@@ -565,11 +588,15 @@ describe('removal through the trash', () => {
 
 // The facts the unsaved-work check and the backfill read, against real git (inside SANDBOX).
 describe('gathered facts and provenance backfill, end to end', () => {
+  ownOperatorDir()
+
   it('counts uncommitted files and commits that exist on no other branch', async () => {
     const reap = await import('./worktree-reap')
     const repo = scratchRepo()
     const lane = await wt.createWorktree(repo)
-    const factsOf = async () => (await reap.gatherFacts()).find((f) => f.path === lane.path)!
+    const sibling = await wt.createWorktree(repo)
+    const of = (path: string, all: Awaited<ReturnType<typeof reap.gatherFacts>>) => all.find((f) => f.path === path)!
+    const factsOf = async () => of(lane.path, await reap.gatherFacts())
 
     let f = await factsOf()
     expect(f.uncommittedCount).toBe(0)
@@ -579,9 +606,12 @@ describe('gathered facts and provenance backfill, end to end', () => {
     git(lane.path, ['add', '-A'])
     git(lane.path, ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'lane work'])
     writeFileSync(join(lane.path, 'u.txt'), 'y')
-    f = await factsOf()
+    const all = await reap.gatherFacts()
+    f = of(lane.path, all)
     expect(f.uncommittedCount).toBe(1)
     expect(f.unsavedCommits).toBe(1)
+    // The scan covers every worktree, and one lane's work is not counted on another.
+    expect(of(sibling.path, all)).toMatchObject({ uncommittedCount: 0, unsavedCommits: 0 })
 
     // Once another branch holds the commit, it is no longer unsaved.
     git(repo, ['branch', 'keep', lane.branch])
@@ -610,6 +640,8 @@ describe('gathered facts and provenance backfill, end to end', () => {
 
 // The boot and quit triggers call `reap({ dryRun })` with no sizes. Inside SANDBOX, never ~/.operator.
 describe('boot/quit plan without sizes', () => {
+  ownOperatorDir()
+
   it('measures debris candidates itself: a dead-repo folder over 2 MB is not debris and not auto', async () => {
     const reap = await import('./worktree-reap')
     const root = join(process.env.OPERATOR_DIR!, 'worktrees')
@@ -697,6 +729,8 @@ describe('removal and reattach touch only their own git record', () => {
 })
 
 describe('removal paths re-check live claims and pending records', () => {
+  ownOperatorDir()
+
   it('Settings removal refuses a folder a pty is running in, whatever sessions.json says (M4)', async () => {
     const reap = await import('./worktree-reap')
     const repo = scratchRepo()
@@ -747,6 +781,9 @@ describe('removal paths re-check live claims and pending records', () => {
     const reap = await import('./worktree-reap')
     const repo = scratchRepo()
     const lane = await wt.createWorktree(repo)
+    const unconfirmed = await wt.createWorktree(repo)
+    const tier = (await reap.reap({ dryRun: true })).plan.auto.map((e) => e.path)
+    expect(tier.sort()).toEqual([lane.path, unconfirmed.path].sort())
     const nothing = await reap.reap({ dryRun: false, confirmedPaths: [] })
     expect(nothing.removed).toEqual([])
     expect(existsSync(lane.path)).toBe(true)
@@ -754,6 +791,7 @@ describe('removal paths re-check live claims and pending records', () => {
     const r = await reap.reap({ dryRun: false, confirmedPaths: [lane.path, '/not/in/the/tier'] })
     expect(r.removed).toEqual([lane.path])
     expect(existsSync(lane.path)).toBe(false)
+    expect(existsSync(unconfirmed.path)).toBe(true)
   })
 })
 
@@ -813,7 +851,7 @@ describe('a registered project path is never removed', () => {
 describe('node_modules cloned into a new worktree', () => {
   /** A repo with a root and a nested ignored node_modules, a tracked one, one inside ignored build
    *  output, and a symlink named node_modules. */
-  function depsRepo(): string {
+  const depsRepo = copiedFrom(() => {
     const repo = scratchRepo()
     writeFileSync(join(repo, '.gitignore'), 'node_modules\nbuild/\n')
     mkdirSync(join(repo, 'electron'), { recursive: true })
@@ -835,7 +873,7 @@ describe('node_modules cloned into a new worktree', () => {
     mkdirSync(join(repo, 'linked'), { recursive: true })
     symlinkSync(elsewhere, join(repo, 'linked', 'node_modules'))
     return repo
-  }
+  })
 
   it('finds the root and nested ignored node_modules only: not tracked, not inside ignored build output, not a symlink', async () => {
     const repo = depsRepo()
