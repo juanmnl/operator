@@ -1,5 +1,5 @@
 import { describe, it, expect, afterAll, afterEach, beforeEach, vi } from 'vitest'
-import { appendFileSync, chmodSync, closeSync, mkdtempSync, mkdirSync, openSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync, writeSync } from 'node:fs'
+import { appendFileSync, chmodSync, closeSync, mkdtempSync, mkdirSync, openSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -613,19 +613,25 @@ describe('reading transcripts in chunks', () => {
   beforeEach(() => mkdirSync(DIR, { recursive: true }))
   afterEach(() => { vi.restoreAllMocks(); rmSync(DIR, { recursive: true, force: true }) })
 
-  /** Runs `change` once, after the first read of the first chunk. */
-  async function duringFirstRead(change: () => void) {
+  /** Runs `change` after each read of a transcript; the read ends when `change` has. */
+  async function duringEveryRead(change: () => void | Promise<void>) {
     const fh = await open(join(SANDBOX, 'probe'), 'w')
     const proto = Object.getPrototypeOf(fh) as { read: (...a: unknown[]) => Promise<unknown> }
     await fh.close()
     const read = proto.read
-    let done = false
-    vi.spyOn(proto, 'read').mockImplementation(async function (this: unknown, ...a: unknown[]) {
+    const spy = vi.spyOn(proto, 'read').mockImplementation(async function (this: unknown, ...a: unknown[]) {
       const r = await read.apply(this, a)
-      if (!done) { done = true; change() }
+      await change()
       return r
     })
-    return () => done
+    return { reads: () => spy.mock.calls.length }
+  }
+
+  /** Runs `change` once, after the first read. The result says whether it ran. */
+  async function duringFirstRead(change: () => void | Promise<void>) {
+    let done = false
+    const { reads } = await duringEveryRead(async () => { if (!done) { done = true; await change() } })
+    return Object.assign(() => done, { reads })
   }
 
   // 2026-12-24: four sessions of 588 MB to 1.1 GB were missing from the totals.
@@ -665,14 +671,26 @@ describe('reading transcripts in chunks', () => {
     expect((await mod.computeUsage(0)).totalTokens).toBe(1105)
   })
 
-  it('leaves what is appended during a read for the next load, and counts it once', async () => {
+  it('reads a file that grew during the read again, and counts the new record once', async () => {
     writeFileSync(file('grows'), turn({ id: 'a', input: 100 }) + filler(READ_CHUNK_BYTES) + turn({ id: 'b', input: 20 }))
     const mod = await load()
     const changed = await duringFirstRead(() => appendFileSync(file('grows'), turn({ id: 'c', input: 3 })))
-    expect(await mod.computeTuning(0, 0)).toMatchObject({ totalTokens: 120, unreadable: 0 })
+    expect(await mod.computeTuning(0, 0)).toMatchObject({ totalTokens: 123, unreadable: 0 })
     expect(changed()).toBe(true)
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
     expect((await mod.computeUsage(0)).totalTokens).toBe(123)
+  })
+
+  it('reads a file at most twice when it grows during every read, and has the rest on the next load', async () => {
+    writeFileSync(file('busy'), turn({ id: 'a', input: 100 }))
+    const mod = await load()
+    let n = 0
+    const during = await duringEveryRead(() => { if (n < 5) appendFileSync(file('busy'), turn({ id: `n${n++}`, input: 1 })) })
+    expect((await mod.computeUsage(0)).totalTokens).toBe(101)
+    expect(during.reads()).toBe(2)
+    n = 5
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+    expect((await mod.computeUsage(0)).totalTokens).toBe(102)
   })
 
   it('reads a file again that was replaced by a shorter one during the read', async () => {
@@ -708,5 +726,90 @@ describe('reading transcripts in chunks', () => {
     const changed = await duringFirstRead(() => rmSync(file('b-deleted')))
     expect(await computeTuning(0, 0)).toMatchObject({ totalTokens: 100, unreadable: 0 })
     expect(changed()).toBe(true)
+  })
+  it('does not mix old and new records of a file rewritten to the same size or more during the read', async () => {
+    for (const extra of [0, 1000]) {
+      const body = (first: string, second: string, bytes: number) => first + filler(READ_CHUNK_BYTES) + second + filler(bytes - first.length - second.length)
+      const before = body(turn({ id: 'old', input: 100 }), turn({ id: 'old2', input: 20 }), 3000)
+      const after = body(turn({ id: 'new', input: 5 }), turn({ id: 'new2', input: 2 }), 3000 + extra)
+      expect(after.length).toBe(before.length + extra)
+      writeFileSync(file('rewritten'), before)
+      const mod = await load()
+      const changed = await duringFirstRead(() => writeFileSync(file('rewritten'), after))
+      expect(await mod.computeTuning(0, 0), `extra ${extra}`).toMatchObject({ totalTokens: 7, unreadable: 0 })
+      expect(changed()).toBe(true)
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('does not report a folder whose name ends in .jsonl as an unreadable transcript', async () => {
+    writeFileSync(file('real'), turn({ id: 'a', input: 100 }))
+    mkdirSync(file('folder'))
+    symlinkSync(file('folder'), file('link-to-folder'))
+    symlinkSync(file('real'), file('link-to-file'))
+    const { computeTuning } = await load()
+    expect(await computeTuning(0, 0)).toMatchObject({ totalTokens: 100, unreadable: 0 })
+  })
+
+  describe('calls made while a scan is running', () => {
+    const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString()
+    const recs = () => {
+      writeFileSync(file('a'), turn({ id: 'a', input: 100, ts: daysAgo(0) }))
+      writeFileSync(file('b'), turn({ id: 'b', input: 20, ts: daysAgo(10) }))
+      writeFileSync(file('c'), turn({ id: 'c', input: 3, ts: daysAgo(100) }))
+    }
+
+    it('share it, and each gets complete figures for its own range', async () => {
+      recs()
+      const mod = await load()
+      const late: Promise<{ totalTokens: number }>[] = []
+      const during = await duringFirstRead(() => { late.push(mod.computeTuning(30), mod.computeUsage(0), mod.computeInsights(30), mod.computeTuning(7)) })
+      expect((await mod.computeTuning(7)).totalTokens).toBe(100)
+      expect((await Promise.all(late)).map((r) => r.totalTokens)).toEqual([120, 123, 120, 100])
+      expect(during.reads()).toBe(3) // each file once
+    })
+
+    it('leave the per-file cache right: only a file that changed is read again', async () => {
+      recs()
+      const mod = await load()
+      let late: Promise<unknown> | undefined
+      const during = await duringFirstRead(() => { late = mod.computeUsage(0) })
+      await mod.computeUsage(0); await late
+      const reads = during.reads()
+      appendFileSync(file('b'), turn({ id: 'b2', input: 4, ts: daysAgo(0) }))
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+      expect((await Promise.all([mod.computeUsage(0), mod.computeUsage(0)])).map((r) => r.totalTokens)).toEqual([127, 127])
+      expect(during.reads()).toBe(reads + 1)
+    })
+
+    it('all fail when it fails, and the next call scans again', async () => {
+      recs()
+      const mod = await load()
+      const late: Promise<unknown>[] = []
+      const failed = (p: Promise<unknown>) => p.then(() => 'ok', (e: Error) => e.message)
+      await duringFirstRead(() => {
+        late.push(failed(mod.computeUsage(0)), failed(mod.computeInsights(0)))
+        // Every file's errors are handled one by one; the clock, read at the end, is not.
+        vi.spyOn(Date, 'now').mockImplementation(() => { throw new Error('scan failed') })
+      })
+      expect(await failed(mod.computeUsage(0))).toBe('scan failed')
+      expect(await Promise.all(late)).toEqual(['scan failed', 'scan failed'])
+      vi.restoreAllMocks()
+      expect((await mod.computeUsage(0)).totalTokens).toBe(123)
+    })
+
+    it('get a new scan after a reset, and the older scan does not replace its result', async () => {
+      recs()
+      const mod = await load()
+      let fresh = 0
+      await duringFirstRead(async () => {
+        writeFileSync(file('d'), turn({ id: 'd', input: 7 }))
+        mod.resetUsageCache()
+        fresh = (await mod.computeUsage(0)).totalTokens
+      })
+      expect((await mod.computeUsage(0)).totalTokens).toBe(123) // began before `d` existed
+      expect(fresh).toBe(130)
+      expect((await mod.computeUsage(0)).totalTokens).toBe(130)
+    })
   })
 })
