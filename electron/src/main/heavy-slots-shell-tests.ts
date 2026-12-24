@@ -1,6 +1,9 @@
 // `wait.sh` in real shells with real locks, shared by one test file per shell so that the two run side by
-// side. macOS only: `lockf` on a descriptor is what the script uses. The scripts here poll faster than the
-// shipped one and are otherwise the same text.
+// side. The scripts here poll faster than the shipped one and are otherwise the same text.
+//
+// The real locks need a `lockf` that takes a descriptor, which not every macOS has. Where it is missing those
+// tests are skipped and the title says why; the app then runs every command without a limit. The tests with
+// a stand-in for `lockf` need no lock and always run.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,9 +12,16 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { prepareHeavySlots, readHeavyRunLimit, WAIT_MAX_SECONDS, waitScript, writeHeavyRunLimit } from './heavy-slots'
 import { shellQuote } from './shell-quote'
 
-const canLock = process.platform === 'darwin' && existsSync('/usr/bin/lockf')
-const suite = (shell: string) => describe.runIf(canLock && existsSync(shell))(`wait.sh in ${shell}`, () => {
-  const wait = (max: number) => writeFileSync(join(dir, 'wait.sh'), waitScript(dir, max, 0.1))
+/** Why the real locks cannot be tested here, or null. */
+const noLock = ((): string | null => {
+  if (!existsSync('/usr/bin/lockf')) return 'no /usr/bin/lockf'
+  const r = spawnSync('/bin/sh', ['-c', 'exec 9< /dev/null && /usr/bin/lockf -s -t 0 9'], { encoding: 'utf8' })
+  // `/dev/null` cannot be locked everywhere, so only the usage error (64) counts as "no such form".
+  return r.status === 64 ? 'this lockf does not take a descriptor' : null
+})()
+
+const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in ${shell}`, () => {
+  const wait = (waitMax: number, lockf?: string) => writeFileSync(join(dir, 'wait.sh'), waitScript(dir, { waitMax, pollSeconds: 0.1, lockf }))
   const prefix = () => `. ${shellQuote(join(dir, 'wait.sh'))}\n`
   let root: string
   let dir: string
@@ -41,6 +51,14 @@ const suite = (shell: string) => describe.runIf(canLock && existsSync(shell))(`w
   const free = () => [1, 2, 3].slice(0, readHeavyRunLimit(dir)).filter((i) => spawnSync('/usr/bin/lockf', ['-k', '-s', '-t', '0', join(dir, `slot-${i}`), '/usr/bin/true']).status === 0).length
   const until = async (ok: () => boolean) => { for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 50)); expect(ok()).toBe(true) }
 
+  /** A stand-in for `lockf`. 75 is "locked by someone else". */
+  const stub = (body: string, max = WAIT_MAX_SECONDS) => {
+    const path = join(root, 'lockf')
+    writeFileSync(path, `#!/bin/sh\n${body}\n`)
+    chmodSync(path, 0o755)
+    wait(max, path)
+  }
+
   it('leaves the command as it was: output, exit code, cwd, variables and quoting', () => {
     const cases = [
       `echo "a  b" 'c $HOME' \\"d\\" | tr a-z A-Z; (exit 7)`,
@@ -59,89 +77,151 @@ const suite = (shell: string) => describe.runIf(canLock && existsSync(shell))(`w
 
   it('does not claim a wait when only the clock moved', () => {
     // A slow machine: the first attempt itself takes over a second.
-    const script = waitScript(dir, WAIT_MAX_SECONDS, 0.1).replace('/usr/bin/lockf -s', '/bin/sleep 1.1; /usr/bin/lockf -s')
-    writeFileSync(join(dir, 'wait.sh'), script)
+    stub('/bin/sleep 1.1; exit 0')
     const r = runSync('echo ran')
     expect([r.stdout, r.stderr]).toEqual(['ran\n', ''])
   })
 
-  it('takes both slots, makes the third wait, and says for how long', async () => {
-    const [a] = [await hold(), await hold()]
-    expect(free()).toBe(0)
-    const third = start('echo HELD third')
-    await new Promise((r) => setTimeout(r, 1300))
-    process.kill(-a.pid!, 'SIGKILL')
-    expect((await third).text()).toMatch(/^\[Operator\] Waited \d+s for a test\/build slot \(limit 2 at once\)\.\nHELD third/)
+  it.each([
+    ['is missing', () => wait(WAIT_MAX_SECONDS, '/nonexistent/lockf')],
+    ['does not take a descriptor', () => stub('echo "usage: lockf" >&2; exit 64')],
+    ['is killed', () => stub('kill -9 $$')],
+  ])('runs the command at once when lockf %s', (_n, prepare) => {
+    prepare()
+    const t = Date.now()
+    const r = runSync('echo ran; exit 5')
+    expect([r.status, r.stdout]).toEqual([5, 'ran\n'])
+    expect(r.stderr).not.toContain('[Operator]')
+    expect(Date.now() - t).toBeLessThan(10_000)
   })
 
-  it('gives one slot to one of several that start together', async () => {
-    writeHeavyRunLimit(1, dir)
-    const log = join(root, 'log')
-    // Each writes its start and end. Overlapping runs would write two starts in a row.
-    const all = Array.from({ length: 4 }, () => start(`echo S >> log; /bin/sleep 0.15; echo E >> log; echo HELD`))
-    await Promise.all(all)
-    expect(readFileSync(log, 'utf8')).toBe('S\nE\n'.repeat(4))
-  }, 30_000)
-
-  it('frees the slot when the holder is killed, and a killed waiter takes nothing', async () => {
-    writeHeavyRunLimit(1, dir)
-    const holder = await hold()
-    const waiter = spawn(shell, argv('echo RAN > ran'), { cwd: root, detached: true, stdio: 'ignore' })
-    children.push(waiter)
-    await new Promise((r) => setTimeout(r, 500))
-    process.kill(-waiter.pid!, 'SIGKILL')
-    process.kill(-holder.pid!, 'SIGKILL')
-    await until(() => free() === 1)
-    expect(existsSync(join(root, 'ran'))).toBe(false)
+  // Review #5122, L2. `~/.zshenv` is read by every zsh, so Claude Code's shell has whatever it sets.
+  describe('with unusual startup files', () => {
+    /** The environment that makes this shell read `text` at its start, from a directory of the test's own. */
+    const startup = (text: string) => {
+      writeFileSync(join(root, '.zshenv'), `${text}\n`)
+      return { env: { ...process.env, ZDOTDIR: root, BASH_ENV: join(root, '.zshenv') } }
+    }
+    const options = shell.endsWith('zsh')
+      ? ['setopt err_exit', 'setopt err_return', 'typeset -F SECONDS', 'setopt err_exit no_unset; typeset -F SECONDS', 'setopt force_float', 'setopt no_clobber ksh_arrays sh_word_split']
+      : ['set -e', 'set -eu', 'set -o pipefail; set -eu', 'set -o noclobber']
+    it.each(options)('%s: a free slot, no lock, and the longest wait', (text) => {
+      const opts = startup(text)
+      const plain = spawnSync(shell, ['-c', 'echo ran; exit 4'], { encoding: 'utf8', cwd: root, ...opts })
+      expect([plain.status, plain.stdout]).toEqual([4, 'ran\n'])
+      for (const code of [0, 64]) {
+        stub(`exit ${code}`)
+        const r = runSync('echo ran; exit 4', opts)
+        expect([r.status, r.stdout, r.stderr]).toEqual([4, 'ran\n', ''])
+      }
+      rmSync(join(dir, 'slot-1'))
+      expect(runSync('echo ran; exit 4', opts)).toMatchObject({ status: 4, stdout: 'ran\n', stderr: '' })
+      // Always locked, with one slot file left, so one attempt per round. The limit of one second has to end the wait, after more than one round.
+      stub(`echo x >> ${shellQuote(join(root, 'attempts'))}; exit 75`, 1)
+      const r = runSync('echo ran; exit 4', { ...opts, timeout: 30_000 })
+      expect([r.status, r.stdout]).toEqual([4, 'ran\n'])
+      expect(r.stderr).toMatch(/^\[Operator\] No test\/build slot was free after \S+ \(limit 2 at once\); running anyway\.\n$/)
+      const attempts = readFileSync(join(root, 'attempts'), 'utf8').length / 2
+      // `force_float` makes the comparison fail, which ends the wait at once instead of never.
+      if (text.includes('force_float')) expect(attempts).toBe(1)
+      else expect(attempts).toBeGreaterThan(1)
+    }, 60_000)
+    it('really applies them', () => {
+      const r = runSync('false; echo no', startup(shell.endsWith('zsh') ? 'setopt err_exit' : 'set -e'))
+      expect([r.status, r.stdout]).toEqual([1, ''])
+    })
   })
 
-  it('does not start the run when the lane that asked for it was killed while it waited', async () => {
-    writeHeavyRunLimit(1, dir)
-    const holder = await hold()
-    const waits = `${shell} -c ${shellQuote(argv('echo RAN > ran')[1])} & echo $!; wait`
-    const lane = spawn('/bin/sh', ['-c', waits], { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
-    children.push(lane)
-    const waiter = Number(await new Promise<Buffer>((r) => lane.stdout!.once('data', r)))
-    await new Promise((r) => setTimeout(r, 400))
-    lane.kill('SIGKILL') // the lane's process only; its shell is left behind
-    await until(() => { try { process.kill(waiter, 0); return false } catch { return true } })
-    process.kill(-holder.pid!, 'SIGKILL')
-    await until(() => free() === 1)
-    expect(existsSync(join(root, 'ran'))).toBe(false)
-  })
+  describe.skipIf(noLock)(`with real locks${noLock ? ` (skipped: ${noLock})` : ''}`, () => {
+    it('takes both slots, makes the third wait, and says for how long', async () => {
+      const [a] = [await hold(), await hold()]
+      expect(free()).toBe(0)
+      const third = start('echo HELD third')
+      await new Promise((r) => setTimeout(r, 1300))
+      process.kill(-a.pid!, 'SIGKILL')
+      expect((await third).text()).toMatch(/^\[Operator\] Waited \d+s for a test\/build slot \(limit 2 at once\)\.\nHELD third/)
+    })
 
-  it('keeps the slot while a child it left behind still runs', async () => {
-    writeHeavyRunLimit(1, dir)
-    const c = await start('/bin/sleep 1 & echo HELD')
-    await new Promise((r) => { if (c.exitCode !== null) r(null); else c.on('exit', r) })
-    expect(free()).toBe(0)
-    await until(() => free() === 1)
-  })
+    it('gives one slot to one of several that start together', async () => {
+      writeHeavyRunLimit(1, dir)
+      const log = join(root, 'log')
+      // Each writes its start and end. Overlapping runs would write two starts in a row.
+      const all = Array.from({ length: 4 }, () => start(`echo S >> log; /bin/sleep 0.15; echo E >> log; echo HELD`))
+      await Promise.all(all)
+      expect(readFileSync(log, 'utf8')).toBe('S\nE\n'.repeat(4))
+    }, 30_000)
 
-  it('runs anyway after the longest wait', async () => {
-    wait(1)
-    writeHeavyRunLimit(1, dir)
-    await hold()
-    const r = runSync('echo ran; exit 4')
-    expect([r.status, r.stdout]).toEqual([4, 'ran\n'])
-    expect(r.stderr).toMatch(/^\[Operator\] No test\/build slot was free after \d+s \(limit 1 at once\); running anyway\.\n$/)
-  })
+    it('frees the slot when the holder is killed, and a killed waiter takes nothing', async () => {
+      writeHeavyRunLimit(1, dir)
+      const holder = await hold()
+      const waiter = spawn(shell, argv('echo RAN > ran'), { cwd: root, detached: true, stdio: 'ignore' })
+      children.push(waiter)
+      await new Promise((r) => setTimeout(r, 500))
+      process.kill(-waiter.pid!, 'SIGKILL')
+      process.kill(-holder.pid!, 'SIGKILL')
+      await until(() => free() === 1)
+      expect(existsSync(join(root, 'ran'))).toBe(false)
+    })
 
-  it('runs the command at once when the limit is off, the files are gone or cannot be read', async () => {
-    writeHeavyRunLimit(1, dir)
-    await hold()
-    const quick = () => { const r = runSync('echo ran; exit 5'); expect([r.status, r.stdout]).toEqual([5, 'ran\n']); return r.stderr }
-    writeHeavyRunLimit(0, dir)
-    expect(quick()).toBe('')
-    writeFileSync(join(dir, 'limit'), 'x\n')
-    expect(quick()).toBe('')
-    writeHeavyRunLimit(2, dir)
-    chmodSync(join(dir, 'slot-1'), 0); chmodSync(join(dir, 'slot-2'), 0)
-    expect(quick()).toBe('')
-    rmSync(join(dir, 'limit'))
-    expect(quick()).toBe('')
-    rmSync(join(dir, 'wait.sh'))
-    quick()
+    it('does not start the run when the lane that asked for it was killed while it waited', async () => {
+      writeHeavyRunLimit(1, dir)
+      const holder = await hold()
+      const waits = `${shell} -c ${shellQuote(argv('echo RAN > ran')[1])} & echo $!; wait`
+      const lane = spawn('/bin/sh', ['-c', waits], { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+      children.push(lane)
+      const waiter = Number(await new Promise<Buffer>((r) => lane.stdout!.once('data', r)))
+      await new Promise((r) => setTimeout(r, 400))
+      lane.kill('SIGKILL') // the lane's process only; its shell is left behind
+      await until(() => { try { process.kill(waiter, 0); return false } catch { return true } })
+      process.kill(-holder.pid!, 'SIGKILL')
+      await until(() => free() === 1)
+      expect(existsSync(join(root, 'ran'))).toBe(false)
+    })
+
+    it('keeps the slot while a child it left behind still runs', async () => {
+      writeHeavyRunLimit(1, dir)
+      const c = await start('/bin/sleep 1 & echo HELD')
+      await new Promise((r) => { if (c.exitCode !== null) r(null); else c.on('exit', r) })
+      expect(free()).toBe(0)
+      await until(() => free() === 1)
+    })
+
+    it('runs anyway after the longest wait', async () => {
+      wait(1)
+      writeHeavyRunLimit(1, dir)
+      await hold()
+      const r = runSync('echo ran; exit 4')
+      expect([r.status, r.stdout]).toEqual([4, 'ran\n'])
+      expect(r.stderr).toMatch(/^\[Operator\] No test\/build slot was free after \d+s \(limit 1 at once\); running anyway\.\n$/)
+    })
+
+    it.each([[0, /^\[Operator\] Waited \d+s for a test\/build slot; the limit is now off\.\nHELD/], [2, /^\[Operator\] Waited \d+s for a test\/build slot \(limit 2 at once\)\.\nHELD/]])('lets a waiting command go when the setting changes to %d', async (next, said) => {
+      writeHeavyRunLimit(1, dir)
+      await hold()
+      let done = false
+      const waiting = start('echo HELD').then((c) => { done = true; return c })
+      await new Promise((r) => setTimeout(r, 600))
+      expect(done).toBe(false)
+      writeHeavyRunLimit(next, dir)
+      expect((await waiting).text()).toMatch(said)
+    })
+
+    it('runs the command at once when the limit is off, the files are gone or cannot be read', async () => {
+      writeHeavyRunLimit(1, dir)
+      await hold()
+      const quick = () => { const r = runSync('echo ran; exit 5'); expect([r.status, r.stdout]).toEqual([5, 'ran\n']); return r.stderr }
+      writeHeavyRunLimit(0, dir)
+      expect(quick()).toBe('')
+      writeFileSync(join(dir, 'limit'), 'x\n')
+      expect(quick()).toBe('')
+      writeHeavyRunLimit(2, dir)
+      chmodSync(join(dir, 'slot-1'), 0); chmodSync(join(dir, 'slot-2'), 0)
+      expect(quick()).toBe('')
+      rmSync(join(dir, 'limit'))
+      expect(quick()).toBe('')
+      rmSync(join(dir, 'wait.sh'))
+      quick()
+    })
   })
 })
 

@@ -15,12 +15,26 @@
 
 // ---- The patterns. This is the only place they are listed. ------------------------------------
 
-/** package.json script names that are a full test, typecheck, build or end-to-end run. The script's own
- *  text is read as well: one that starts a watcher or a server does not match whatever it is called. */
+/** package.json script names that are a full test, typecheck, build or end-to-end run. The name alone is not
+ *  enough: every program in the script's text has to be one that ends by itself. */
 export const HEAVY_SCRIPT = /^(test|tests|typecheck|type-check|check-types|check:types|tsc|build|e2e)(:[\w:-]+)?$/
 
-/** A word in a script's name or text that means it keeps running. */
-export const LONG_RUNNING = /(^|[\s:/=-])(watch|watchAll|dev|develop|serve|server|preview|start|ui|debug|open|nodemon|forever|pm2|http-server|live-server|storybook)(?=$|[\s:.=])/
+/** A script with one of these words in its name keeps running, whatever its text looks like. */
+const STAYING_NAME = /(^|[:_-])(watch|dev|serve|start|preview|ui|up)($|[:_-])/
+
+/** A word that makes a program keep running, as a subcommand or a flag: `serve`, `up`, `--watch=x`. */
+const STAYING_WORD = /^-{0,2}(watch[\w-]*|watchAll|dev|develop|serve|servedir|server|preview|start|up|ui|nodemon)([:=].*)?$/
+/** `-w`, alone or with other short flags (`-cw`), is "watch" in every program this is asked about. */
+const WATCH_FLAG = /^-[a-zA-Z]*w$/
+const stays = (arg: string): boolean => STAYING_WORD.test(arg) || WATCH_FLAG.test(arg)
+
+/** Build and test programs that end by themselves unless an argument `stays`. Accepted inside a script with a
+ *  `HEAVY_SCRIPT` name; on a line of their own they are not taken for a full run. */
+const ONE_SHOT = new Set(['webpack', 'rollup', 'esbuild', 'tsup', 'tailwindcss', 'postcss', 'sass', 'swc', 'babel', 'mocha', 'ava', 'jasmine', 'turbo', 'electron-rebuild'])
+/** Checks that end by themselves and are not heavy enough to wait for. */
+const LINTERS = new Set(['eslint', 'prettier', 'biome', 'oxlint', 'stylelint'])
+/** A script file named for one of these does that and ends (`run-tests.ts`, `build-main.mjs`). */
+const ONE_SHOT_FILE = /^(tests?|spec|e2e|build|bundle|compile|check|typecheck|lint|generate|codegen)$/
 
 interface Tool {
   /** Subcommands that are the heavy run. '' is the tool with no subcommand. */
@@ -35,8 +49,8 @@ export const HEAVY_TOOLS: Readonly<Record<string, Tool>> = {
   // `-t` stays a full run: Vitest still loads every test file to find the names.
   vitest: { sub: ['', 'run'], not: /^(-w|--watch|--ui|--changed|--standalone|--inspect.*|--help|-h|--version|-v)$/, filesNarrow: true },
   jest: { sub: [''], not: /^(--watch|--watchAll|-o|--onlyChanged|--findRelatedTests|--listTests|--init|--help|-h|--version|-v)$/, filesNarrow: true },
-  tsc: { sub: [''], not: /^(-w|--watch|--init|--showConfig|--listFilesOnly|--help|-h|--all|--version|-v)$/, filesNarrow: true },
-  'vue-tsc': { sub: [''], not: /^(-w|--watch|--init|--showConfig|--help|-h|--version|-v)$/, filesNarrow: true },
+  tsc: { sub: [''], not: /^(-[a-zA-Z]*w|--watch|--init|--showConfig|--listFilesOnly|--help|-h|--all|--version|-v)$/, filesNarrow: true },
+  'vue-tsc': { sub: [''], not: /^(-[a-zA-Z]*w|--watch|--init|--showConfig|--help|-h|--version|-v)$/, filesNarrow: true },
   playwright: { sub: ['test'], not: /^(--ui|--ui-.*|--debug|--list|--help|-h)$/, filesNarrow: false },
   vite: { sub: ['build'], not: /^(-w|--watch|--help|-h)$/, filesNarrow: false },
   next: { sub: ['build'], not: /^(--help|-h)$/, filesNarrow: false },
@@ -96,13 +110,13 @@ function tokenize(src: string, nested: string[]): Token[] {
       i = close + 2; (parts ??= []).push(null); return
     }
     if (rest.startsWith('$(')) {
-      const close = matchParen(src, i + 1)
+      const close = matchClose(src, i + 1, '(', ')')
       nested.push(src.slice(i + 2, close))
       i = close + 1; (parts ??= []).push(null); return
     }
     if (rest.startsWith('${')) {
-      const close = src.indexOf('}', i)
-      if (close < 0 || /[`$]/.test(src.slice(i + 2, close))) throw new Unreadable()
+      const close = matchClose(src, i + 1, '{', '}')
+      if (/[`$]/.test(src.slice(i + 2, close))) throw new Unreadable()
       i = close + 1; (parts ??= []).push(null); return
     }
     if (/^\$[?!#@*$\-0-9]/.test(rest)) { (parts ??= []).push(null); i += 2; return }
@@ -188,8 +202,8 @@ function descriptorOf(parts: Part[] | null): string | null {
   return only && 'lit' in only && /^\d+$/.test(only.lit) ? only.lit : null
 }
 
-/** Index of the `)` that closes the `(` at `open`, skipping quoted text. */
-function matchParen(src: string, open: number): number {
+/** Index of the bracket that closes the one at `open`, skipping quoted text. */
+function matchClose(src: string, open: number, opening: string, closing: string): number {
   let depth = 0
   for (let i = open; i < src.length; i++) {
     const c = src[i]
@@ -199,8 +213,8 @@ function matchParen(src: string, open: number): number {
       for (i++; i < src.length && src[i] !== '"'; i++) if (src[i] === '\\') i++
       continue
     }
-    if (c === '(') depth++
-    if (c === ')' && --depth === 0) return i
+    if (c === opening) depth++
+    if (c === closing && --depth === 0) return i
   }
   throw new Unreadable()
 }
@@ -220,13 +234,25 @@ export interface HeavyDeps {
 type Verdict = 'heavy' | 'quick' | 'other' | 'stays'
 const MAX_DEPTH = 6
 
-/** Does this Bash command contain a full test, typecheck, build or Playwright run, and nothing that may
- *  keep running? Never throws. */
-export function isHeavyCommand(command: string, cwd: string, deps: HeavyDeps): boolean {
-  try { return classify(command, cwd, new Map(), deps, 0) === 'heavy' } catch { return false }
+interface Context {
+  deps: HeavyDeps
+  depth: number
+  /** Inside a script with a `HEAVY_SCRIPT` name, or one that such a script calls. */
+  named: boolean
+  /** Started with `run_in_background`. Nobody waits for it, so one that never ends would keep its slot until
+   *  the lane closes. Only programs known to end are accepted then: nothing on the strength of a script's or
+   *  a file's name, and `vitest` only as `vitest run`. */
+  background: boolean
 }
 
-function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, deps: HeavyDeps, depth: number): Verdict {
+/** Does this Bash command contain a full test, typecheck, build or Playwright run, and nothing that may
+ *  keep running? Never throws. */
+export function isHeavyCommand(command: string, cwd: string, deps: HeavyDeps, background = false): boolean {
+  try { return classify(command, cwd, new Map(), { deps, depth: 0, named: false, background }) === 'heavy' } catch { return false }
+}
+
+function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, ctx: Context): Verdict {
+  const { deps, depth } = ctx
   if (depth > MAX_DEPTH) return 'stays'
   const nested: string[] = []
   const tokens = tokenize(src, nested)
@@ -293,7 +319,7 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
       return 'quick'
     }
     // Programs that only run another one.
-    if (name === 'env' || name === 'nice' || name === 'caffeinate' || name === 'command' || name === 'timeout' || name === 'gtimeout') {
+    if (name === 'env' || name === 'cross-env' || name === 'nice' || name === 'caffeinate' || name === 'command' || name === 'timeout' || name === 'gtimeout') {
       let k = 0
       while (k < args.length) {
         const a = args[k]
@@ -307,9 +333,10 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
     }
     if (name === 'git') return args[0] === 'daemon' || args[0] === 'gui' || args[0] === 'instaweb' ? 'other' : 'quick'
     if (name === 'tail') return args.some((a) => a === null || /^(-\w*[fF]\w*|--follow.*|--retry)$/.test(a)) ? 'other' : 'quick'
-    if (name === 'node' || name === 'tsx') return inlineOrTest(args)
+    if (name === 'node' || name === 'tsx') return nodeRun(args)
+    if (name === 'bash' || name === 'sh' || name === 'zsh') return scriptFile(args)
     // Inline code and code on stdin. A script file could be a server (`-m http.server` is one).
-    if (name === 'python3' || name === 'python') return ['-c', '-'].includes(args.find((a) => a !== '-I' && a !== '-u') ?? '') ? 'quick' : 'other'
+    if (name === 'python3' || name === 'python') return ['-c', '-'].includes(args.find((a) => a !== '-I' && a !== '-u') ?? '') ? 'quick' : scriptFile(args)
     if (name === 'perl') return args.some((a) => a !== null && /^-\w*e$/.test(a)) ? 'quick' : 'other'
     if (name === 'curl') return args.some((a) => a !== null && /^(-\w*m|--max-time)$/.test(a)) ? 'quick' : 'other'
     if (name === 'sleep') return Number(args[0]) <= 60 ? 'quick' : 'other'
@@ -323,21 +350,42 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
     }
     return tool(argv)
   }
-  /** Node or tsx: inline code, a syntax check, or a `--test` run, which ends by itself. */
-  const inlineOrTest = (args: Array<string | null>): Verdict => {
+  /** Node or tsx: inline code, a syntax check, a `--test` run, which ends by itself, or a script file. */
+  const nodeRun = (args: Array<string | null>): Verdict => {
     if (args.some((a) => a !== null && /^--watch/.test(a))) return 'other'
-    return args.includes('--test') || /^(-e|-p|-pe|--eval|--print|--check|-c|-v|--version|-)$/.test(args[0] ?? '') ? 'quick' : 'other'
+    if (/^(-e|-p|-pe|--eval|--print|--check|-c|-v|--version|-)$/.test(args[0] ?? '')) return 'quick'
+    let k = 0
+    while (k < args.length && args[k]?.startsWith('-')) {
+      // Only before the file name: in `node app.js --test` the flag belongs to app.js.
+      if (args[k] === '--test') return 'quick'
+      k += /^(-r|--require|--import|--loader|--env-file)$/.test(args[k] ?? '') ? 2 : 1
+    }
+    return scriptFile(args.slice(k))
+  }
+  /** A script file with its arguments. Its text is not read, so it counts only inside a script whose name says
+   *  what it is for, and only when the file is a helper in `scripts/` or is named for a build, test or check.
+   *  `node app.js` is neither, and could be a server. */
+  const scriptFile = (argv: Array<string | null>): Verdict => {
+    const [file, ...args] = argv
+    if (!ctx.named || ctx.background || typeof file !== 'string' || file.startsWith('-')) return 'other'
+    const words = (file.split('/').pop() ?? '').split(/[^A-Za-z0-9]+/).filter(Boolean)
+    if (words.some(stays) || args.some((a) => a === null || stays(a))) return 'other'
+    return /(^|\/)scripts?\//.test(file) || words.some((w) => ONE_SHOT_FILE.test(w)) ? 'quick' : 'other'
   }
   const tool = (argv: Array<string | null>): Verdict => {
-    if (argv[0] === 'tsx') return inlineOrTest(argv.slice(1))
+    if (argv[0] === 'tsx') return nodeRun(argv.slice(1))
     // The program may be given by path (`node_modules/.bin/vitest`, `$R/node_modules/.bin/vite`).
     const base = argv[0]?.split('/').pop() ?? ''
-    if (!Object.prototype.hasOwnProperty.call(HEAVY_TOOLS, base)) return 'other'
+    if (LINTERS.has(base)) return argv.some((a) => a !== null && a.startsWith('-') && stays(a)) ? 'stays' : 'quick'
+    if (ONE_SHOT.has(base)) return ctx.named && !ctx.background && !argv.slice(1).some((a) => a === null || stays(a)) ? 'quick' : 'other'
+    if (!Object.prototype.hasOwnProperty.call(HEAVY_TOOLS, base)) return scriptFile(argv)
     const t = HEAVY_TOOLS[base]
     const args = argv.slice(1)
     const first = args[0]
     const hasSub = typeof first === 'string' && first !== '' && !first.startsWith('-') && t.sub.includes(first)
     if (!hasSub && !t.sub.includes('')) return 'other'
+    // Without `run`, a project's own configuration can make Vitest watch.
+    if (ctx.background && base === 'vitest' && !hasSub) return 'other'
     return narrowed(hasSub ? args.slice(1) : args, t)
   }
   /** The run's own arguments: is it still the full run? A run over some files ends soon, so it neither
@@ -349,7 +397,8 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
       if (a === null) { files = true; continue }
       if (t.not.test(a.split('=')[0]) && !/=false$/.test(a)) return /^(--changed|-o|--onlyChanged|--findRelatedTests|--list|--listTests|--listFilesOnly|--showConfig|--help|-h|--version|-v)$/.test(a.split('=')[0]) ? 'quick' : 'stays'
       if (VALUE_FLAG.test(a)) { k++; continue }
-      if (!a.startsWith('-')) files = true
+      // `.` is everything, and `--pretty false` is a flag's value.
+      if (!a.startsWith('-') && !['.', './', 'true', 'false'].includes(a)) files = true
     }
     if (!files || !t.filesNarrow) return 'heavy'
     // `vitest watch`, `vitest dev` and the like read as a file name here.
@@ -393,15 +442,16 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
     const pkg = at === null ? null : deps.readPackage(at)
     const body = pkg && Object.prototype.hasOwnProperty.call(pkg.scripts, script) ? pkg.scripts[script] : null
     if (body === null) return pkg && pm !== 'npm' ? tool([script, ...rest]) : 'stays'
-    if (LONG_RUNNING.test(script)) return 'stays'
+    if (STAYING_NAME.test(script)) return 'stays'
     let inner: Verdict
-    try { inner = classify(body, at, vars, deps, depth + 1) } catch { inner = 'other' }
-    // The script's name says it is a full run although its text is a program not known here
-    // (`build: node scripts/build.mjs`), unless a word in the text says that it stays.
-    if (inner !== 'heavy' && inner !== 'stays' && HEAVY_SCRIPT.test(script) && !LONG_RUNNING.test(body) && !/&(?!&|>)/.test(body.replace(/&&|[<>]&/g, ''))) inner = 'heavy'
+    const named = ctx.named || HEAVY_SCRIPT.test(script)
+    try { inner = classify(body, at, vars, { ...ctx, depth: depth + 1, named }) } catch { inner = 'stays' }
+    // Everything in it ends by itself, and its name says that it is a full run (`build: node scripts/build.mjs`).
+    if (inner === 'quick' && HEAVY_SCRIPT.test(script)) inner = 'heavy'
     if (inner !== 'heavy') return inner === 'quick' ? 'quick' : 'stays'
+    if (rest.some((a) => a !== null && stays(a))) return 'stays'
     // Arguments passed on to it can narrow it, or turn it into a watcher.
-    return narrowed(rest, { not: /^(-w|--watch|--watchAll|--ui|--debug|--serve|--help|-h|--list|--changed)$/, filesNarrow: true })
+    return narrowed(rest, { not: /^(--debug|--help|-h|--list|--changed)$/, filesNarrow: true })
   }
 
   for (const t of tokens) {
@@ -429,7 +479,7 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
   if (!flush()) return 'stays'
   if (dirs.length) return 'other'
   for (const n of nested) {
-    if (!note(classify(n, dir, vars, deps, depth + 1))) return 'stays'
+    if (!note(classify(n, dir, vars, { ...ctx, depth: depth + 1 }))) return 'stays'
   }
   if (unknown) return 'other'
   return heavy ? 'heavy' : 'quick'

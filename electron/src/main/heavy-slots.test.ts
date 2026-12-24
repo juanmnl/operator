@@ -50,6 +50,11 @@ describe('the hook answer', () => {
     expect(rewrite('npm test', {}, { timeout: 900_000 }).updatedInput.timeout).toBe(900_000)
     expect(rewrite('npm test', {}, { run_in_background: true }).updatedInput).not.toHaveProperty('timeout')
   })
+  it('takes a background command only when it is known to end', () => {
+    expect(rewrite('npx vitest run', {}, { run_in_background: true })).not.toBeNull()
+    expect(rewrite('npx vitest')).not.toBeNull()
+    expect(rewrite('npx vitest', {}, { run_in_background: true })).toBeNull()
+  })
   it('answers for a subagent the same way', () => {
     expect(rewrite('npm test', { agent_id: 'a1', agent_type: 'general-purpose' })).not.toBeNull()
   })
@@ -70,7 +75,10 @@ describe('the setting', () => {
     expect(readHeavyRunLimit(dir)).toBe(3)
     expect(writeHeavyRunLimit(0, dir)).toBe(0)
     expect(readHeavyRunLimit(dir)).toBe(0)
+    expect(MAX_SLOTS).toBe(4) // what Preferences offers
     expect(writeHeavyRunLimit(99, dir)).toBe(MAX_SLOTS)
+    writeFileSync(join(dir, 'limit'), '6\n')
+    expect(readHeavyRunLimit(dir)).toBe(MAX_SLOTS)
     expect(writeHeavyRunLimit(NaN, dir)).toBe(DEFAULT_SLOTS)
     writeFileSync(join(dir, 'limit'), 'nonsense')
     expect(readHeavyRunLimit(dir)).toBe(DEFAULT_SLOTS)
