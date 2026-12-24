@@ -1,11 +1,12 @@
 // Measures the rates an installed Claude Code applies, for the table in electron/src/main/usage.ts.
 // A local stand-in for /v1/messages returns the token counts named in the prompt, and the CLI reports
-// what it charges for them. Dummy key, temporary config directory: no account and no real usage.
+// what it charges for them. Dummy key, temporary home and config: no account and no real usage.
 //
 //   V=2.1.357 node dev/measure-claude-rates.mjs claude-opus-5-6 'claude-opus-5-6[1m]' claude-unknown-1
 //
 // V: the version under ~/.local/share/claude/versions (required). PORT: default 1433. TURNS: a
-// comma-separated subset of the names below. Prints $ per million tokens, except `longout`, which is
+// comma-separated subset of the names below (`edge` and `long` are 100,000 and 100,001 input tokens,
+// either side of Haiku 5.5's long-prompt price). Prints $ per million tokens, except `longout`, which is
 // the total for 150k cache reads plus 10k output. "Prompt is too long" on a 200k model: use a subset.
 import http from 'node:http'
 import { spawn } from 'node:child_process'
@@ -22,7 +23,7 @@ const N = 10_000
 const TURNS = {
   in: { input_tokens: N }, out: { output_tokens: N }, read: { cache_read_input_tokens: N },
   w5: { cc: [N, 0] }, w1: { cc: [0, N] },
-  long: { input_tokens: 100_001 }, longread: { cache_read_input_tokens: 150_000 }, read300: { cache_read_input_tokens: 300_000 },
+  edge: { input_tokens: 100_000 }, long: { input_tokens: 100_001 }, longread: { cache_read_input_tokens: 150_000 }, read300: { cache_read_input_tokens: 300_000 },
   longw5: { cc: [150_000, 0] }, longw1: { cc: [0, 150_000] }, longout: { cache_read_input_tokens: 150_000, output_tokens: N },
   Fin: { input_tokens: N, speed: 'fast' }, Fout: { output_tokens: N, speed: 'fast' }, Fread: { cache_read_input_tokens: N, speed: 'fast' },
   Fw5: { cc: [N, 0], speed: 'fast' }, Fw1: { cc: [0, N], speed: 'fast' },
@@ -62,7 +63,7 @@ await new Promise((r) => server.listen(PORT, '127.0.0.1', r))
 async function run(model) {
   const dir = mkdtempSync(join(tmpdir(), 'claude-rates-')); const cwd = join(dir, 'cwd'); mkdirSync(cwd)
   writeFileSync(join(dir, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark' }))
-  const env = { HOME: homedir(), PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, USER: process.env.USER, SHELL: '/bin/zsh',
+  const env = { HOME: dir, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, USER: process.env.USER, SHELL: '/bin/zsh',
     CLAUDE_CONFIG_DIR: dir, ANTHROPIC_API_KEY: 'sk-ant-dummy-000000000000000000000000', ANTHROPIC_BASE_URL: `http://127.0.0.1:${PORT}`,
     DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_COMPACT: '1', DISABLE_TELEMETRY: '1' }
   const args = ['--bare', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--tools', '', '--system-prompt', 'x', ...(model === 'default' ? [] : ['--model', model])]
@@ -93,7 +94,7 @@ const results = []
 const q = [...models]
 await Promise.all([0, 1, 2].map(async () => { while (q.length) results.push(await run(q.shift())) }))
 results.sort((a, b) => models.indexOf(a.model) - models.indexOf(b.model))
-const size = { long: 100_001, longread: 150_000, read300: 300_000, longw5: 150_000, longw1: 150_000 }
+const size = { edge: 100_000, long: 100_001, longread: 150_000, read300: 300_000, longw5: 150_000, longw1: 150_000 }
 for (const r of results) {
   console.log(`\n${r.model}  init=${r.init} keys=${r.out.keys}${r.err ? ' stderr=' + r.err : ''}`)
   console.log('  ' + ask.map((a) => `${a}=${a === 'longout' ? r.out[a]?.total.toFixed(6) : per(r.out[a], size[a] ?? N)}`).join(' '))

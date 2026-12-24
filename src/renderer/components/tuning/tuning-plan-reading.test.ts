@@ -22,7 +22,7 @@ const kept = (minutes: number, over: Partial<PlanLimits> = {}): PlanLimits => ({
   weekPct: 31, weekResets: 'Dec 29 at 1am (America/Guayaquil)', ...over,
 })
 const data = {
-  days: 7, totalTokens: 1000, totalCost: 1, byEffort: [], byModel: [], toolOutput: [], generatedAt: iso(NOW),
+  days: 7, totalTokens: 1000, totalCost: 1, byEffort: [], byModel: [], toolOutput: [], unreadable: 0, generatedAt: iso(NOW),
   bySession: [{ sessionId: 's1', slug: 'a', name: 'a', tokens: 1000, cost: 1, turns: 3 }],
   byProject: [{ slug: 'a', name: 'a', tokens: 1000, cost: 1 }],
 } as unknown as TuningData
@@ -95,5 +95,25 @@ describe('a model with no price on the Tuning page', () => {
 
   it('is not mentioned when every price is known', async () => {
     expect(await page([row('claude-opus-5-6', true)])).toBeUndefined()
+  })
+})
+
+describe('transcripts that could not be read, on the Tuning page', () => {
+  const page = async (unreadable: number) => {
+    w.operator = { planLimits: async () => kept(1), getTuning: async () => ({ ...data, unreadable }) }
+    await act(async () => { root.render(h(TuningView, { projects: [], saved: [] })) })
+    return host.querySelector('[data-unreadable-transcripts]')?.textContent?.replace(/\u00a0/g, ' ')
+  }
+
+  it('are counted, and the page says their usage is missing', async () => {
+    expect(await page(1)).toBe('Operator could not read 1 transcript file or folder. Usage recorded there is missing from every number on this page.')
+  })
+
+  it('takes the plural', async () => {
+    expect(await page(3)).toMatch(/^Operator could not read 3 transcript files or folders\./)
+  })
+
+  it('are not mentioned when every file was read', async () => {
+    expect(await page(0)).toBeUndefined()
   })
 })

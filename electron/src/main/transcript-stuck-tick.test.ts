@@ -20,7 +20,8 @@ import type { AgentSession } from '../../../src/shared/types'
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-stuck-tick-test-'))
 process.env.HOME = SANDBOX
 process.env.OPERATOR_DIR = join(SANDBOX, 'operator-home')
-const { Transcript, Track, READ_CHUNK_BYTES, READ_BUDGET_BYTES, TICK_STUCK_MS } = await import('./transcript')
+const { Transcript, Track, READ_BUDGET_BYTES, TICK_STUCK_MS } = await import('./transcript')
+const { READ_CHUNK_BYTES } = await import('./line-chunks')
 
 const COORD = '75ff90e0-0000-4000-8000-000000000001'
 const WOKEN = '90342050-0000-4000-8000-000000000002'
