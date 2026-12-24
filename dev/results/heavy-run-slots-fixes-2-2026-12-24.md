@@ -68,3 +68,16 @@ is still left alone.
 - Someone should confirm in the real app that an `auto` lane accepts several rewritten commands.
 - As before, a watcher set only in a configuration file, or a server in `scripts/` under a neutral name, can
   take a slot in the foreground.
+
+## Limits accepted in Review #5140
+
+- **A strict shell that cannot read `wait.sh` does not run the command (G2).** This needs `errexit` or a POSIX
+  setup (`posix_builtins`, `emulate sh`, `emulate ksh`, bash POSIX mode, `/bin/sh`). It also needs one of two
+  file problems: a restriction that applies only to the lane's shell, such as a sandbox, which the hook cannot
+  see, or `wait.sh` deleted between the hook and the command. An error line names the file. With normal shell
+  options the command runs and keeps its exit code.
+- **Some full runs take no slot because `-w` or a name means something else (G3).** In
+  `npx prettier -w . && npm test`, `-w` is `--write`. In `npx jest -w 4` and `npm test -- -w 4` with Jest, it is
+  `--maxWorkers`. In `electron-rebuild -f -w node-pty && vite build`, it is `--which-module`. In
+  `turbo run build --filter design-ui` and `npm run test:watcher`, a name contains a word that is read as
+  long-running. These runs start without waiting, which is the safe direction.

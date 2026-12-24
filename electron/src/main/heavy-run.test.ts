@@ -19,6 +19,7 @@ const PACKAGES: Record<string, PackageInfo> = {
       'build:then': 'vite build && node app.js', 'build:calls': 'npm run companion', 'build:json': "CFG=${CFG:-'{\"a\":[]}'} node server.js", 'build:unread': 'node scripts/a.mjs `date`',
       // The same programs, ending by themselves.
       'build:css1': 'tailwindcss -i a.css -o b.css --minify', 'build:lib1': 'rollup -c', 'build:w1': 'cross-env NODE_ENV=production webpack --config webpack.dev.js', 'test:mocha1': 'mocha',
+      'build:tscwatch': 'tsc -watch -p ./', 'build:vuewatch': 'vue-tsc -watch -p ./',
       // Review #5128, F2. `pre` and `post` scripts run with the one between them.
       'build:wc': 'rollup -wc', 'build:wp': 'webpack w', 'build:wps': 'webpack s', 'build:turbo': 'turbo run build:watch', 'build:turbo2': 'turbo run web#dev', 'build:turbo3': 'turbo run build-watch lint',
       'test:srv': 'vitest run', 'posttest:srv': 'node server.js', 'build:pre': 'vite build', 'prebuild:pre': 'npm run dev', 'test:prew': 'vitest run', 'pretest:prew': 'webpack -w',
@@ -96,6 +97,16 @@ describe('never matched', () => {
   it.each([
     'node src/a.test.ts', 'cat src/a.test.ts', 'npx eslint src/a.test.ts', 'npm run lint -- src/a.test.ts', 'node --test src/a.test.ts', 'npx vitest run src/a.test.ts --pretty false', 'git diff -- src/build.test.ts',
   ])('a file name with .test. is not a full run: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+
+  // Review #5140, G1. TypeScript accepts its long options with one dash.
+  it.each([false, true])('tsc and vue-tsc with -watch never match, and full runs still do (background: %s)', (background) => {
+    const match = (cmd: string) => isHeavyCommand(cmd, '/app', deps, background)
+    for (const t of ['tsc', 'vue-tsc']) {
+      for (const args of ['-watch', '--watch', '-b -watch', '-watch -p ./']) expect([t, args, match(`npx ${t} ${args}`)]).toEqual([t, args, false])
+      for (const args of ['--noEmit', '-b']) expect([t, args, match(`npx ${t} ${args}`)]).toEqual([t, args, true])
+    }
+    for (const script of ['build:tscwatch', 'build:vuewatch']) expect([script, match(`npm run ${script}`)]).toEqual([script, false])
+  })
 
   it('in the background, matches only what is known to end', () => {
     const bg = (cmd: string) => isHeavyCommand(cmd, '/app', deps, true)
