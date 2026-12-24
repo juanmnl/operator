@@ -599,14 +599,27 @@ function showWindow(): boolean {
 function refreshTray(): void {
   if (!tray || !transcript || !terminals) return
   const lanes = transcript.liveLanes((id) => terminals!.isAlive(id))
-  // The tailer knows each lane's phase; the terminal table knows its tab key, project and role.
-  const tabs = new Map(terminals.liveLanes().map((l) => [l.terminalId, l]))
-  tray.refresh(lanes.map((l) => {
-    const tab = tabs.get(l.terminalId)
-    return { terminalId: l.terminalId, laneKey: tab?.key, projectId: tab?.projectId ?? (l.projectId || undefined), roleId: tab?.roleId, cwd: tab?.cwd ?? l.project, phase: l.phase }
-  }), trayProjects)
+  // The icon first: it does not depend on the menu, and must keep its state if the menu fails.
   trayPhase = aggregateState(lanes)
+  // This runs on every session update. A throw here (one entry of projects.json the menu cannot
+  // read) would be thrown into the tailer's `sessions` event on every update, so it is caught: the
+  // menu keeps its last rows and the reason is logged once per distinct message.
+  try {
+    // The tailer knows each lane's phase; the terminal table knows its tab key, project and role.
+    const tabs = new Map(terminals.liveLanes().map((l) => [l.terminalId, l]))
+    tray.refresh(lanes.map((l) => {
+      const tab = tabs.get(l.terminalId)
+      return { terminalId: l.terminalId, laneKey: tab?.key, projectId: tab?.projectId ?? (l.projectId || undefined), roleId: tab?.roleId, cwd: tab?.cwd ?? l.project, phase: l.phase }
+    }), trayProjects)
+    trayRefreshError = ''
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e)
+    if (message !== trayRefreshError) console.error('[shell] menu bar menu not updated:', e)
+    trayRefreshError = message
+  }
 }
+/** The last failure of `refreshTray`, so the same one is not logged several times a second. */
+let trayRefreshError = ''
 
 if (process.argv.includes('--mcp-serve')) {
   // Never open a window, take a lock, or touch the dock on this path.

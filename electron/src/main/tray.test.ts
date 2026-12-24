@@ -26,13 +26,15 @@ let destroyed: boolean
 let shown: number
 let opened: string[]
 let quits: number
+let errors: unknown[]
+/** Set by a test: the next this-many menu builds throw. */
+let failBuilds: number
 let tray: OperatorTray
 
 const labels = (m: FakeMenu): string[] => m.template.map((i) => (i.type === 'separator' ? '---' : String(i.label)))
 const current = (): FakeMenu => set[set.length - 1]
 const item = (m: FakeMenu, label: string): MenuItemConstructorOptions => {
-  const all = m.template.flatMap((i) => [i, ...((i.submenu as MenuItemConstructorOptions[] | undefined) ?? [])])
-  const found = all.find((i) => i.label === label)
+  const found = m.template.find((i) => i.label === label)
   if (!found) throw new Error(`no item "${label}" in ${JSON.stringify(labels(m))}`)
   return found
 }
@@ -40,7 +42,7 @@ const click = (m: FakeMenu, label: string) => (item(m, label).click as () => voi
 const tick = () => new Promise<void>((r) => setImmediate(r))
 
 beforeEach(() => {
-  menus = []; set = []; titles = []; destroyed = false; shown = 0; opened = []; quits = 0
+  menus = []; set = []; titles = []; destroyed = false; shown = 0; opened = []; quits = 0; errors = []; failBuilds = 0
   const fakeTray: TrayLike = {
     setToolTip: () => {},
     setContextMenu: (m) => { set.push(m as unknown as FakeMenu) },
@@ -54,9 +56,11 @@ beforeEach(() => {
     showWindow: () => { shown += 1 },
     openLane: (key) => { opened.push(key) },
     quit: () => { quits += 1 },
+    onError: (e) => { errors.push(e) },
     newTray: () => fakeTray,
     image: () => ({}) as Electron.NativeImage,
     buildMenu: (template) => {
+      if (failBuilds > 0) { failBuilds -= 1; throw new Error('menu could not be built') }
       const handlers: Record<string, Array<() => void>> = {}
       const menu: FakeMenu = {
         template,
@@ -94,14 +98,31 @@ describe('the menu it draws', () => {
     for (const header of ['Needs you', 'mantel', 'operator']) expect(item(current(), header).enabled).toBe(false)
   })
 
-  it('uses only plain native items: labels, separators and submenus, no role and no icon', () => {
-    const many = Array.from({ length: 12 }, (_, i): TrayLane => ({ terminalId: `t${i}`, laneKey: `k${i}`, projectId: 'p-op', roleId: undefined, cwd: '/x', phase: 'idle' }))
-    const template = trayTemplate(trayModel(many, projects), { showWindow: () => {}, openLane: () => {}, quit: () => {} })
-    const all = template.flatMap((i) => [i, ...((i.submenu as MenuItemConstructorOptions[] | undefined) ?? [])])
-    expect(all.some((i) => Array.isArray(i.submenu))).toBe(true)
-    for (const i of all) expect(Object.keys(i).filter((k) => !['label', 'enabled', 'click', 'type', 'submenu'].includes(k))).toEqual([])
-    // `role: 'quit'` would end the process without `before-quit`, where the quit guard asks.
-    expect(all.find((i) => i.label === 'Quit Operator')?.role).toBeUndefined()
+  it('uses only plain native items, and no item has a submenu, with few lanes or many', () => {
+    const deps = { showWindow: () => {}, openLane: () => {}, quit: () => {} }
+    const twelve = Array.from({ length: 12 }, (_, i): TrayLane => ({ terminalId: `t${i}`, laneKey: `k${i}`, projectId: i % 2 ? 'p-op' : 'p-mantel', roleId: undefined, cwd: '/x', phase: i % 5 ? 'idle' : 'running' }))
+    for (const fleet of [[], lanes(), twelve, twelve.map((l) => ({ ...l, phase: 'asking' }))]) {
+      for (const i of trayTemplate(trayModel(fleet, projects), deps)) {
+        // A submenu's close is reported as the menu's own (see tray.ts), so there must be none.
+        expect(i.submenu).toBeUndefined()
+        expect(i.type === undefined || i.type === 'separator').toBe(true)
+        expect(Object.keys(i).filter((k) => !['label', 'enabled', 'click', 'type', 'toolTip'].includes(k))).toEqual([])
+        // `role: 'quit'` would end the process without `before-quit`, where the quit guard asks.
+        expect(i.role).toBeUndefined()
+      }
+    }
+    // The twelve do fold: the check above saw the folded rows.
+    expect(trayTemplate(trayModel(twelve, projects), deps).map((i) => i.label)).toContain('5 idle')
+  })
+
+  it('the menus the real tray sets have no submenu either, across a stream of updates', () => {
+    const fleet = Array.from({ length: 14 }, (_, i): TrayLane => ({ terminalId: `t${i}`, laneKey: `k${i}`, projectId: i % 2 ? 'p-op' : 'p-mantel', roleId: undefined, cwd: '/x', phase: 'idle' }))
+    for (let i = 0; i < fleet.length; i++) {
+      fleet[i] = { ...fleet[i], phase: ['running', 'waiting', 'asking', 'idle'][i % 4] }
+      tray.refresh(fleet.map((l) => ({ ...l })), projects)
+    }
+    expect(set.length).toBeGreaterThan(10)
+    for (const m of set) for (const i of m.template) expect(i.submenu).toBeUndefined()
   })
 })
 
@@ -150,6 +171,64 @@ describe('rebuilding', () => {
     expect(labels(current())).toEqual(['mantel', 'Operator · your turn', 'Review · running', '---', 'Show Operator', 'Quit Operator'])
   })
 
+  it('with more than ten lanes, a change while the menu is open is applied only after it closes', async () => {
+    // The case Review #5146 broke: past ten lanes the menu had a submenu, and its close was taken
+    // for the menu's. There is no submenu now, so the only close is the menu's own.
+    const fleet = (): TrayLane[] => Array.from({ length: 12 }, (_, i): TrayLane => ({ terminalId: `t${i}`, laneKey: `k${i}`, projectId: 'p-op', roleId: undefined, cwd: '/x', phase: 'idle' }))
+    tray.refresh(fleet(), projects)
+    const openMenu = current()
+    expect(labels(openMenu)).toEqual(['operator', '12 idle', '---', 'Show Operator', 'Quit Operator'])
+    const built = menus.length
+    openMenu.fire('menu-will-show')
+    const changed = fleet(); changed[3].phase = 'asking'
+    tray.refresh(changed, projects)
+    await tick()
+    // Still the menu the person is looking at, and its row still answers.
+    expect(current()).toBe(openMenu)
+    expect(menus.length).toBe(built)
+    click(openMenu, '12 idle')
+    expect(opened).toEqual(['k0'])
+    openMenu.fire('menu-will-close')
+    await tick()
+    expect(menus.length).toBe(built + 1)
+    expect(labels(current()).slice(0, 4)).toEqual(['Needs you', 'operator · Session 6 · asking you', '---', 'operator'])
+  })
+
+  it('a close followed at once by another update leaves the newer menu on the tray', async () => {
+    tray.refresh(lanes(), projects)
+    const openMenu = current()
+    openMenu.fire('menu-will-show')
+    const older = lanes(); older[0].phase = 'asking'
+    tray.refresh(older, projects)
+    openMenu.fire('menu-will-close')
+    // Before the held update is drawn, a newer one arrives.
+    const newer = lanes(); newer[0].phase = 'running'
+    tray.refresh(newer, projects)
+    const afterNewer = menus.length
+    await tick()
+    // The older one is never drawn after it.
+    expect(menus.length).toBe(afterNewer)
+    expect(labels(current())).toContain('Operator · running')
+    expect(menus.flatMap(labels)).not.toContain('mantel · Operator · asking you')
+  })
+
+  it('a menu opened again before the held update is drawn keeps waiting for the next close', async () => {
+    tray.refresh(lanes(), projects)
+    const openMenu = current()
+    const built = menus.length
+    openMenu.fire('menu-will-show')
+    const a = lanes(); a[0].phase = 'asking'
+    tray.refresh(a, projects)
+    openMenu.fire('menu-will-close')
+    openMenu.fire('menu-will-show')
+    await tick()
+    expect(menus.length).toBe(built)
+    openMenu.fire('menu-will-close')
+    await tick()
+    expect(menus.length).toBe(built + 1)
+    expect(labels(current())).toContain('mantel · Operator · asking you')
+  })
+
   it('a menu closed with nothing changed is left as it is', async () => {
     tray.refresh(lanes(), projects)
     const built = menus.length
@@ -173,6 +252,67 @@ describe('rebuilding', () => {
   })
 })
 
+describe('a menu that cannot be built', () => {
+  it('is tried again on the next update with the same rows, and the failure reaches the caller', () => {
+    const built = menus.length
+    failBuilds = 1
+    expect(() => tray.refresh(lanes(), projects)).toThrow('menu could not be built')
+    expect(menus.length).toBe(built)
+    // The same rows again: not skipped as already shown.
+    tray.refresh(lanes(), projects)
+    expect(menus.length).toBe(built + 1)
+    expect(labels(current())).toContain('Review · running')
+  })
+
+  it('a menu that cannot be set is tried again too', () => {
+    const before = set.length
+    failBuilds = 0
+    const realSet = set.push.bind(set)
+    let fail = true
+    set.push = (...m) => { if (fail) { fail = false; throw new Error('tray is gone for a moment') } return realSet(...m) }
+    expect(() => tray.refresh(lanes(), projects)).toThrow('tray is gone for a moment')
+    tray.refresh(lanes(), projects)
+    expect(set.length).toBe(before + 1)
+  })
+
+  it('after a held update, a failed build throws nothing, is reported, and is retried', async () => {
+    tray.refresh(lanes(), projects)
+    const openMenu = current()
+    const built = menus.length
+    openMenu.fire('menu-will-show')
+    const a = lanes(); a[0].phase = 'asking'
+    tray.refresh(a, projects)
+    failBuilds = 1
+    openMenu.fire('menu-will-close')
+    // The draw runs on its own turn of the event loop: a throw there would be uncaught.
+    await tick()
+    expect(errors.map((e) => (e as Error).message)).toEqual(['menu could not be built'])
+    expect(menus.length).toBe(built)
+    // The next update with the same rows draws them.
+    tray.refresh(a, projects)
+    expect(menus.length).toBe(built + 1)
+    expect(labels(current())).toContain('mantel · Operator · asking you')
+    expect(errors).toHaveLength(1)
+  })
+
+  it('after a failed held draw, the next close alone retries it', async () => {
+    tray.refresh(lanes(), projects)
+    const openMenu = current()
+    const built = menus.length
+    openMenu.fire('menu-will-show')
+    const a = lanes(); a[0].phase = 'asking'
+    tray.refresh(a, projects)
+    failBuilds = 1
+    openMenu.fire('menu-will-close')
+    await tick()
+    openMenu.fire('menu-will-show')
+    openMenu.fire('menu-will-close')
+    await tick()
+    expect(menus.length).toBe(built + 1)
+    expect(labels(current())).toContain('mantel · Operator · asking you')
+  })
+})
+
 describe('the icon', () => {
   it('gets no number or title beside it, whatever needs the person', () => {
     const a = lanes(); a[0].phase = 'asking'; a[2].phase = 'approval'
@@ -190,11 +330,54 @@ describe('clicks', () => {
     expect(shown).toBe(0)
   })
 
-  it('a lane folded into a submenu opens the same way', () => {
+  it("the row for a project's folded lanes shows the app on the first of them", () => {
     const many = Array.from({ length: 12 }, (_, i): TrayLane => ({ terminalId: `t${i}`, laneKey: `k${i}`, projectId: 'p-op', roleId: undefined, cwd: '/x', phase: 'idle' }))
     tray.refresh(many, projects)
-    click(current(), 'Session 3 · idle')
+    expect(item(current(), '12 idle').toolTip).toBe('Show operator in Operator')
+    click(current(), '12 idle')
+    expect(opened).toEqual(['k0'])
+    expect(shown).toBe(0)
+  })
+
+  it('if the first folded lane ends while the menu is open, the row opens the next one that is still open', async () => {
+    const fleet = (): TrayLane[] => Array.from({ length: 12 }, (_, i): TrayLane => ({ terminalId: `t${i}`, laneKey: `k${i}`, projectId: 'p-op', roleId: undefined, cwd: '/x', phase: 'idle' }))
+    tray.refresh(fleet(), projects)
+    const openMenu = current()
+    openMenu.fire('menu-will-show')
+    // The first two lanes (in row order: t0, t1) end. The open menu is not redrawn.
+    tray.refresh(fleet().slice(2), projects)
+    expect(current()).toBe(openMenu)
+    click(openMenu, '12 idle')
+    // Row order is by terminal id as text: t0, t1, t10, t11, t2, …
     expect(opened).toEqual(['k10'])
+    expect(shown).toBe(0)
+  })
+
+  it('if every folded lane has ended by the click, the row shows the app and opens no lane', () => {
+    const fleet = Array.from({ length: 12 }, (_, i): TrayLane => ({ terminalId: `t${i}`, laneKey: `k${i}`, projectId: 'p-op', roleId: undefined, cwd: '/x', phase: 'idle' }))
+    tray.refresh(fleet, projects)
+    const openMenu = current()
+    openMenu.fire('menu-will-show')
+    tray.refresh([], projects)
+    click(openMenu, '12 idle')
+    expect(opened).toEqual([])
+    expect(shown).toBe(1)
+  })
+
+  it('a folded row whose first lane has no tab key opens the first lane that has one', () => {
+    const fleet = Array.from({ length: 12 }, (_, i): TrayLane => ({ terminalId: `t${i}`, ...(i === 0 ? {} : { laneKey: `k${i}` }), projectId: 'p-op', roleId: undefined, cwd: '/x', phase: 'idle' }))
+    tray.refresh(fleet, projects)
+    click(current(), '12 idle')
+    expect(opened).toEqual(['k1'])
+    expect(shown).toBe(0)
+  })
+
+  it('folded lanes with no tab key show the app and open no lane', () => {
+    const many = Array.from({ length: 12 }, (_, i): TrayLane => ({ terminalId: `t${i}`, projectId: 'p-op', roleId: undefined, cwd: '/x', phase: 'idle' }))
+    tray.refresh(many, projects)
+    click(current(), '12 idle')
+    expect(opened).toEqual([])
+    expect(shown).toBe(1)
   })
 
   it('a row for a lane that has just ended still only asks for that lane: nothing else is opened', () => {

@@ -15,6 +15,10 @@ export interface ToastMessage {
   action?: { label: string; run: () => void }
   /** Clicking the toast body runs this (then dismisses) — e.g. focus the session it's about. */
   onClick?: () => void
+  /** The lane this toast is about, by its tab's key (lib/toast-source). A click on the card opens
+   *  it, for as long as that lane is open: the key outlives a restart of the lane, and a card whose
+   *  lane has closed offers nothing. `onClick`, when given, is used instead. */
+  laneKey?: string
 }
 
 /**
@@ -28,7 +32,8 @@ export interface ToastGroup {
   id: string
   /** Every occurrence this card stands for, oldest first. Dismissing clears them all. */
   ids: string[]
-  /** The NEWEST occurrence: its `action`/`onClick` are the ones the card offers. */
+  /** The NEWEST occurrence that offers something to do (`canAct`): its button, click or lane are
+   *  the ones the card offers. */
   message: ToastMessage
   count: number
   /** True when 2+ occurrences carried an action, so the card's button reaches only
@@ -53,6 +58,11 @@ function coalesceKey(m: ToastMessage): string {
   return `${m.kind ?? 'info'}\u0000${m.source ? sourceLabel(m.source) : ''}\u0000${m.text}\u0000${m.detail ?? ''}`
 }
 
+/** Whether a toast offers anything to do: a button, its own click, or a lane to open. THE ONE
+ *  PLACE that lists them, so a new way to act cannot be left out of the grouping again (a lane
+ *  toast moved from `onClick` to `laneKey` and the group kept the oldest lane). */
+export const canAct = (m: ToastMessage): boolean => !!(m.action || m.onClick || m.laneKey)
+
 /** Collapse identical toasts, preserving first-seen order. Pure — unit tested. */
 export function coalesceToasts(messages: ToastMessage[]): ToastGroup[] {
   const byKey = new Map<string, ToastGroup>()
@@ -71,10 +81,11 @@ export function coalesceToasts(messages: ToastMessage[]): ToastGroup[] {
     }
     existing.ids.push(m.id)
     existing.count += 1
-    // Newest occurrence wins the action/onClick — the recovery you most likely
-    // want is for the thing that just happened. A later occurrence with no action
-    // must not blank out an earlier one's.
-    if (m.action || m.onClick) existing.message = m
+    // Newest occurrence wins whenever it carries ANY way to act: a button, its own click, or a
+    // lane to open (`laneKey`). The recovery you most likely want is for the thing that just
+    // happened, so two identical toasts from two lanes open the newer lane. A later occurrence
+    // with no way to act must not blank out an earlier one's.
+    if (canAct(m)) existing.message = m
   }
 
   const groups = [...byKey.values()]
@@ -94,6 +105,11 @@ interface ToastsProps {
    *  Takes ids rather than clearing wholesale so a toast that arrives during the
    *  clear-all fade is not silently eaten. */
   onDismissAll?: (ids: string[]) => void
+  /** Whether the lane with this tab key is open now. A card about a lane that has closed is not
+   *  clickable and does not say "Go to this lane". */
+  laneOpen?: (laneKey: string) => boolean
+  /** Open the lane with this tab key. */
+  onOpenLane?: (laneKey: string) => void
 }
 
 // Per-kind hue, all semantic theme vars (defined across every theme). Used for
@@ -125,7 +141,7 @@ export const MAX_VISIBLE = 4
 /** Below this the stack control is noise: with one card its ✕ is exactly as fast. */
 export const DISMISS_ALL_THRESHOLD = 2
 
-export function Toasts({ messages, onDismiss, onDismissAll, bottom = STACK_BOTTOM_DEFAULT }: ToastsProps) {
+export function Toasts({ messages, onDismiss, onDismissAll, bottom = STACK_BOTTOM_DEFAULT, laneOpen, onOpenLane }: ToastsProps) {
   const reducedMotion = useReducedMotion()
   // The ids caught by a Dismiss all, held for the length of the exit animation.
   // A SET, not a boolean: a toast pushed during the 180ms fade is not in it, so it
@@ -174,6 +190,8 @@ export function Toasts({ messages, onDismiss, onDismissAll, bottom = STACK_BOTTO
           actionIsLatestOnly={g.actionIsLatestOnly}
           exiting={g.ids.some((id) => clearingIds.has(id))}
           reducedMotion={reducedMotion}
+          // Asked on every render, not when the toast was pushed: the lane may have closed since.
+          onOpenLane={g.message.laneKey && onOpenLane && laneOpen?.(g.message.laneKey) ? () => onOpenLane(g.message.laneKey!) : undefined}
           onDismiss={() => g.ids.forEach(onDismiss)}
         />
       ))}
@@ -234,7 +252,50 @@ function StackRow({ children, onClick, title }: { children: ReactNode; onClick?:
   )
 }
 
-function Toast({ message, count, actionIsLatestOnly, exiting, reducedMotion, onDismiss }: {
+/** The text of a toast, and the count of its repeats after it.
+ *
+ *  The text wraps. Its last two words are kept together, so the last line never holds one word.
+ *  The count chip is kept on the line of the last word for the same reason: on its own it is a
+ *  single stray item on the last line. The last word and the chip sit in one box that does not
+ *  wrap, and the space before that box is a non-breaking one. */
+function ToastText({ text, count }: { text: string; count: number }) {
+  if (count <= 1) return <span data-toast-text>{bindLastWords(text)}</span>
+  const t = text.trimEnd()
+  const cut = t.lastIndexOf(' ')
+  const head = cut > 0 ? bindLastWords(t.slice(0, cut)) : ''
+  const last = cut > 0 ? t.slice(cut + 1) : t
+  return (
+    <span data-toast-text>
+      {head && `${head}\u00a0`}
+      <span data-toast-tail style={{ whiteSpace: 'nowrap' }}>
+        {last}
+        <span
+          data-toast-count
+          title={`Happened ${count} times`}
+          // Transparent chip with a hairline, no fill. An --overlay-subtle wash
+          // reads fine on the dark palettes but drags the chip's backdrop toward
+          // --fg-muted on the light ones (2.85:1 on Mr Pink light) — measured, so
+          // the badge outlines instead of filling and the ink keeps the card's
+          // own backdrop.
+          // Inline, not a flex sibling: as a sibling it anchors to the right edge
+          // and floats away from a headline that wraps. It belongs to the sentence.
+          style={{
+            display: 'inline-block', marginLeft: 6, verticalAlign: '1px',
+            padding: '0 4px', whiteSpace: 'nowrap',
+            background: 'transparent',
+            border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)',
+            fontFamily: 'var(--font-mono)', fontSize: 10, fontWeight: 700,
+            color: 'var(--fg-muted)', letterSpacing: '0.02em',
+          }}
+        >
+          ×{count}
+        </span>
+      </span>
+    </span>
+  )
+}
+
+function Toast({ message, count, actionIsLatestOnly, exiting, reducedMotion, onDismiss, onOpenLane }: {
   message: ToastMessage
   count: number
   actionIsLatestOnly: boolean
@@ -242,6 +303,8 @@ function Toast({ message, count, actionIsLatestOnly, exiting, reducedMotion, onD
   /** The system's "reduce motion" setting: the card fades and does not slide. */
   reducedMotion: boolean
   onDismiss: () => void
+  /** Open the lane this toast is about. Absent when it is about no lane, or the lane has closed. */
+  onOpenLane?: () => void
 }) {
   const [phase, setPhase] = useState<'enter' | 'in' | 'leaving'>('enter')
   const kind = message.kind || 'info'
@@ -273,12 +336,15 @@ function Toast({ message, count, actionIsLatestOnly, exiting, reducedMotion, onD
 
   const leaving = phase === 'leaving'
   const shown = phase === 'in'
+  // What a click on the card does: the caller's own click, else open the lane, else nothing.
+  const click = message.onClick ?? onOpenLane
 
   return (
     <div
       data-toast
-      onClick={() => { message.onClick?.(); beginExit() }}
-      title={message.onClick ? (message.source?.role ? 'Go to this lane' : 'Go to session') : undefined}
+      data-toast-opens={click ? '' : undefined}
+      onClick={() => { click?.(); beginExit() }}
+      title={click ? (message.source?.role ? 'Go to this lane' : 'Go to session') : undefined}
       style={{
         pointerEvents: 'auto',
         display: 'flex', alignItems: 'flex-start', gap: 10,
@@ -291,7 +357,7 @@ function Toast({ message, count, actionIsLatestOnly, exiting, reducedMotion, onD
         borderRadius: 'var(--radius-md)',
         boxShadow: '0 6px 20px rgba(0,0,0,0.28), 0 1px 2px rgba(0,0,0,0.22)',
         fontFamily: 'var(--font-body)',
-        cursor: message.onClick ? 'pointer' : 'default',
+        cursor: click ? 'pointer' : 'default',
         // Capped by the window as well, so a card is never wider than a narrow window.
         minWidth: `min(260px, calc(100vw - ${STACK_RIGHT * 2}px))`, maxWidth: `min(360px, calc(100vw - ${STACK_RIGHT * 2}px))`, boxSizing: 'border-box',
         // Enter rises from below, the edge the stack is anchored to; leave sinks back. With
@@ -317,7 +383,7 @@ function Toast({ message, count, actionIsLatestOnly, exiting, reducedMotion, onD
         {message.source && (
           // Project first, role second, then what happened on the line below. One line: a long
           // project name is cut with an ellipsis instead of wrapping to a line with one word on it.
-          <div data-toast-source style={{
+          <div data-toast-source title={sourceLabel(message.source)} style={{
             // --fg, not --fg-muted: on the tinted card the muted ink measured 3.5:1 in a light
             // theme, and this line is how the person tells which project the toast is from. The
             // smaller mono face sets it apart from the text below.
@@ -329,30 +395,7 @@ function Toast({ message, count, actionIsLatestOnly, exiting, reducedMotion, onD
           </div>
         )}
         <div style={{ fontSize: 13, lineHeight: 1.35, color: 'var(--fg)', fontWeight: 550 }}>
-          {/* The text wraps: its last two words are kept together, so the last line never holds one word. */}
-          <span data-toast-text>{bindLastWords(message.text)}</span>
-          {count > 1 && (
-            // Transparent chip with a hairline, no fill. An --overlay-subtle wash
-            // reads fine on the dark palettes but drags the chip's backdrop toward
-            // --fg-muted on the light ones (2.85:1 on Mr Pink light) — measured, so
-            // the badge outlines instead of filling and the ink keeps the card's
-            // own backdrop.
-            // Inline, not a flex sibling: as a sibling it anchors to the right edge
-            // and floats away from a headline that wraps. It belongs to the sentence.
-            <span
-              title={`Happened ${count} times`}
-              style={{
-                display: 'inline-block', marginLeft: 6, verticalAlign: '1px',
-                padding: '0 4px', whiteSpace: 'nowrap',
-                background: 'transparent',
-                border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)',
-                fontFamily: 'var(--font-mono)', fontSize: 10, fontWeight: 700,
-                color: 'var(--fg-muted)', letterSpacing: '0.02em',
-              }}
-            >
-              ×{count}
-            </span>
-          )}
+          <ToastText text={message.text} count={count} />
         </div>
         {message.detail && (
           <div style={{

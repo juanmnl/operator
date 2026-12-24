@@ -695,18 +695,24 @@ export function DashboardView() {
    *
    *  EVERY TOAST SAYS WHAT IT IS ABOUT (`about`, lib/toast-source): the app, a project, or a lane.
    *  The card names the project first and the lane second, resolved here from the open tabs, so a
-   *  worktree lane reads as its project and role. A toast about a lane that is still open goes to
-   *  that lane when clicked, unless the caller gave its own click. */
-  const pushToast = useCallback((message: Omit<ToastMessage, 'id' | 'source'> & { about: ToastAbout }): string => {
+   *  worktree lane reads as its project and role. The lane's name is the rail's (a custom name
+   *  first), as in a notification. A toast about a lane carries the tab's KEY, and the card opens
+   *  that lane when clicked for as long as it is open, unless the caller gave its own click. */
+  const pushToast = useCallback((message: Omit<ToastMessage, 'id' | 'source' | 'laneKey'> & { about: ToastAbout }): string => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
     const { about, ...rest } = message
-    const { source, terminalId } = resolveToastSource(about, terminalsRef.current, projectsRef.current, (tid) => {
+    const { source, laneKey } = resolveToastSource(about, terminalsRef.current, projectsRef.current, (tid) => {
       const session = sessionsRef.current.find((s) => s.terminalId === tid)
-      return session ? sessionLabel({ session, customName: customNamesRef.current[session.id] }) : undefined
+      return session ? sessionLabel({ session, role: roleOfRef.current(session), customName: customNamesRef.current[session.id] }) : undefined
     })
-    const onClick = rest.onClick ?? (terminalId ? () => openLaneByIdRef.current(terminalId) : undefined)
-    setToasts((prev) => [...prev, { ...rest, id, source, onClick }])
+    setToasts((prev) => [...prev, { ...rest, id, source, laneKey }])
     return id
+  }, [])
+  /** A toast's lane, by its tab key: whether it is open, and open it. The key outlives a restart. */
+  const toastLaneOpen = useCallback((laneKey: string) => terminalsRef.current.some((t) => t.key === laneKey), [])
+  const openToastLane = useCallback((laneKey: string) => {
+    const tab = terminalsRef.current.find((t) => t.key === laneKey)
+    if (tab) openLaneByIdRef.current(tab.id)
   }, [])
 
   const dismissToast = useCallback((id: string) => {
@@ -1946,7 +1952,12 @@ export function DashboardView() {
         : cause === 'resume' ? 'Its resume failed, so it never read it.'
         : cause === 'ended' ? 'The lane ended before it was typed.' : 'It may still be sitting in its composer.',
       kind: 'error',
-      action: { label: 'Show', run: () => { if (live) focusTerminalRef.current(live.id) } },
+      // By the tab's key, read at the click: this toast stays until dismissed, and a lane restarted
+      // meanwhile has a new terminal id.
+      action: { label: 'Show', run: () => {
+        const now = live ? terminalsRef.current.find((t) => t.key === live.key) : undefined
+        if (now) focusTerminalRef.current(now.id)
+      } },
     })
   }, [pushToast, setDispatchOutcome])
 
@@ -8181,7 +8192,7 @@ export function DashboardView() {
       <TerminalLinkCard />
       {/* Bottom right, above the footer and the memory banner when it is shown (FRAME_PAD is the
           window frame under the footer). */}
-      <Toasts messages={toasts} onDismiss={dismissToast} onDismissAll={dismissAllToasts} bottom={TOAST_FRAME_PAD + FOOTER_H + (pressureShown ? MEMORY_BANNER_H : 0)} />
+      <Toasts messages={toasts} onDismiss={dismissToast} onDismissAll={dismissAllToasts} laneOpen={toastLaneOpen} onOpenLane={openToastLane} bottom={TOAST_FRAME_PAD + FOOTER_H + (pressureShown ? MEMORY_BANNER_H : 0)} />
     </div>
     </PageBackProvider>
   )

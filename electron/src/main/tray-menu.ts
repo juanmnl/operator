@@ -12,10 +12,17 @@
 //     Operator · your turn            one row per lane: role and the rail's word for its state
 //     Code · running
 //   operator
-//     2 your turn, 3 idle  ▸          lanes between turns fold into one submenu when the menu is long
+//     5 your turn                     with more than ten lanes, a project's lanes between turns are
+//                                     one row: it shows the app on the first of them
+//
+// NO SUBMENU ANYWHERE. Electron reports a tray menu's submenu closing with the same
+// `menu-will-close` event as the menu itself, while the menu is still open (Electron 43.4.1,
+// `electron_menu_controller.mm` `menuDidClose`). tray.ts holds updates until the menu closes, and
+// with a submenu it could not tell which close it was given: the open menu was replaced and the
+// rows on screen stopped answering clicks. Without one, a close is always the menu's own.
 //
 // A lane is listed ONCE: one in "Needs you" is not repeated under its project.
-import { NAME_SEP, phaseWord, projectLabels, worktreeProjectName } from '../../../src/shared/lane-names'
+import { NAME_SEP, folderName, phaseWord, projectLabelParts, worktreeProjectName } from '../../../src/shared/lane-names'
 
 /** One live lane: `Transcript.liveLanes` for the phase, `TerminalManager.liveLanes` for the rest. */
 export interface TrayLane {
@@ -35,8 +42,11 @@ export interface TrayLaneRow { kind: 'lane'; label: string; terminalId: string; 
 export type TrayRow =
   | { kind: 'header'; label: string }
   | TrayLaneRow
-  /** Several lanes between turns, folded into a submenu. */
-  | { kind: 'fold'; label: string; lanes: TrayLaneRow[] }
+  /** Several lanes of one project between turns, as one row. It shows the app on the first of
+   *  them that is still open at the click, where the rail lists the others. `laneKeys` are the tab
+   *  keys of ALL of them, in row order: the menu can stay open while the first lane ends, and a
+   *  lane may have no key at all. `title` is the row's tooltip. */
+  | { kind: 'fold'; label: string; title: string; count: number; terminalId: string; laneKeys: string[] }
   | { kind: 'separator' }
   | { kind: 'empty'; label: string }
 
@@ -52,23 +62,43 @@ export const needsUser = (phase: string): boolean => phase === 'asking' || phase
 /** Between turns: nothing is running and nothing is asked. */
 const quiet = (phase: string): boolean => phase === 'waiting' || phase === 'idle'
 
-/** Lane rows the menu shows in full. With more than this, each project's lanes between turns fold
- *  into one submenu row. Ten rows, their headers and the two fixed items fit a 13-inch screen's
- *  menu without scrolling. */
+/** Lane rows the menu shows in full. With more than this, each project's lanes between turns
+ *  become one row. Ten rows, their headers and the two fixed items fit a 13-inch screen's menu
+ *  without scrolling.
+ *
+ *  WHY ONE ROW AND NOT ALL OF THEM, now that there is no submenu to put them in: the menu is opened
+ *  to see what is working and what needs the person, and those lanes are never folded. A lane
+ *  between turns asks for nothing. Listing every one is the 18-row menu this replaced. The row is
+ *  not a dead count either: choosing it shows the app on the first of those lanes, in that project,
+ *  where the rail lists the rest one click away. */
 export const FULL_ROWS_MAX = 10
-/** A project folds its quiet lanes only when it has at least this many: a submenu holding one lane
- *  takes the same row and costs a second click. */
+/** A project folds its quiet lanes only when it has at least this many: a row standing for one
+ *  lane is longer to read than the lane's own row and saves nothing. */
 export const FOLD_MIN = 2
-/** Menu items are one line and are never wrapped, so a long name is cut here instead. */
+/** Menu items are one line and are never wrapped, so a long name is cut here instead. Only the
+ *  project's NAME is cut: what tells two projects of the same name apart is kept whole, because a
+ *  cut there is how two headers came to read the same. */
 export const PROJECT_MAX = 32
 export const ROLE_MAX = 24
 
-const clip = (s: string, max: number): string => {
-  const chars = [...s.replace(/\s+/g, ' ').trim()]
-  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('')
+/** One line, cut to `max` characters IN THE MIDDLE, keeping the start and the end. A project's
+ *  name is cut this way because names of one family differ at the end
+ *  (`customer-portal-redesign-2026-web-app`, `…-web-api`), and a cut at the end gave both the same
+ *  header. */
+export const clipMiddle = (s: unknown, max: number): string => {
+  const chars = [...(typeof s === 'string' ? s : '').replace(/\s+/g, ' ').trim()]
+  if (chars.length <= max) return chars.join('')
+  const tail = Math.floor((max - 1) / 2)
+  const head = max - 1 - tail
+  return `${chars.slice(0, head).join('')}…${chars.slice(chars.length - tail).join('')}`
 }
 
-const baseName = (p: string): string => p.replace(/\/+$/, '').split('/').pop() ?? ''
+/** One line, cut to `max` characters. Anything but text (a damaged projects.json can hold a role
+ *  with no name) is the empty string, never a throw: this runs on every session update. */
+const clip = (s: unknown, max: number): string => {
+  const chars = [...(typeof s === 'string' ? s : '').replace(/\s+/g, ' ').trim()]
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('')
+}
 
 /** "3 your turn, 1 idle": the fold row's label, in the rail's words and its order. */
 function foldLabel(phases: string[]): string {
@@ -85,20 +115,36 @@ interface Named { lane: TrayLane; groupId: string; project: string; role: string
 /** The menu's rows for these lanes. Stable: the same lanes in any order give the same rows. */
 export function trayModel(lanes: readonly TrayLane[], projects: readonly TrayProject[]): TrayModel {
   if (!lanes.length) return { rows: [{ kind: 'empty', label: 'No lanes running' }], needsYou: 0 }
-  const labels = projectLabels(projects)
+  // One entry of projects.json that is not a project (no id) is skipped, not allowed to stop the menu.
+  projects = projects.filter((p) => !!p && typeof p.id === 'string')
+  const labels = projectLabelParts(projects)
   const projectIndex = new Map(projects.map((p, i) => [p.id, i]))
+  // A long name is cut in the middle (`clipMiddle`). Two DIFFERENT names can still be cut to the
+  // same text when they differ only in the part that was cut out; those are shown whole.
+  const cutNames = new Map(projects.map((p) => [p.id, clipMiddle(labels.get(p.id)?.name ?? p.name, PROJECT_MAX) || p.id]))
+  const fullNames = new Map(projects.map((p) => [p.id, clip(labels.get(p.id)?.name ?? p.name, Number.MAX_SAFE_INTEGER) || p.id]))
+  const cutUse = new Map<string, Set<string>>()
+  for (const p of projects) cutUse.set(cutNames.get(p.id)!, (cutUse.get(cutNames.get(p.id)!) ?? new Set()).add(fullNames.get(p.id)!))
+  const projectLabel = (p: TrayProject): string => {
+    const l = labels.get(p.id)
+    const cut = cutNames.get(p.id)!
+    const name = (cutUse.get(cut)?.size ?? 0) > 1 ? fullNames.get(p.id)! : cut
+    return l?.hint ? `${name} (${l.hint})` : name
+  }
 
   // Name every lane: its project (by id; a lane with none is grouped by its folder, a worktree by
   // the project part of its folder) and its role.
   const named: Named[] = lanes.map((lane) => {
     const project = lane.projectId ? projects.find((p) => p.id === lane.projectId) : undefined
-    const folder = worktreeProjectName(lane.cwd) ?? (baseName(lane.cwd) || lane.cwd)
-    const roleIndex = project?.roster?.findIndex((r) => r.id === lane.roleId) ?? -1
+    const folder = worktreeProjectName(lane.cwd) ?? (folderName(lane.cwd) || lane.cwd)
+    const roster = Array.isArray(project?.roster) ? project.roster : []
+    const roleIndex = roster.findIndex((r) => !!r && r.id === lane.roleId)
     return {
       lane,
       groupId: project ? `p:${project.id}` : `f:${folder}`,
-      project: clip(project ? labels.get(project.id) ?? project.name : folder, PROJECT_MAX),
-      role: clip(lane.roleId ? (roleIndex >= 0 ? project!.roster![roleIndex].name : lane.roleId) : 'Session', ROLE_MAX),
+      project: project ? projectLabel(project) : clipMiddle(folder, PROJECT_MAX),
+      // A role the roster has no name for is shown by its id.
+      role: lane.roleId ? clip(roleIndex >= 0 ? roster[roleIndex].name : '', ROLE_MAX) || clip(lane.roleId, ROLE_MAX) : 'Session',
       // Roster order, then lanes with no role.
       order: roleIndex >= 0 ? roleIndex : Number.MAX_SAFE_INTEGER,
     }
@@ -147,7 +193,17 @@ export function trayModel(lanes: readonly TrayLane[], projects: readonly TrayPro
     const quietOnes = members.filter((n) => quiet(n.lane.phase))
     const folded = fold && quietOnes.length >= FOLD_MIN
     for (const n of members) if (!folded || !quiet(n.lane.phase)) rows.push(row(n, false))
-    if (folded) rows.push({ kind: 'fold', label: foldLabel(quietOnes.map((n) => n.lane.phase)), lanes: quietOnes.map((n) => row(n, false)) })
+    if (folded) {
+      const first = quietOnes[0].lane
+      rows.push({
+        kind: 'fold',
+        label: foldLabel(quietOnes.map((n) => n.lane.phase)),
+        title: `Show ${members[0].project} in Operator`,
+        count: quietOnes.length,
+        terminalId: first.terminalId,
+        laneKeys: quietOnes.flatMap((n) => (n.lane.laneKey ? [n.lane.laneKey] : [])),
+      })
+    }
   }
   return { rows, needsYou: needs.length }
 }
