@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DEFAULT_SLOTS, hookOutput, hookScript, MAX_SLOTS, prepareHeavySlots, readHeavyRunLimit, vitestCapEnv, vitestWorkerCap, writeHeavyRunLimit } from './heavy-slots'
+import { DEFAULT_SLOTS, hookOutput, hookScript, MAX_SLOTS, prepareHeavySlots, readHeavyRunLimit, writeHeavyRunLimit } from './heavy-slots'
 import { buildSessionSettings } from './session-settings'
 import { shellQuote } from './shell-quote'
 import type { HeavyDeps } from './heavy-run'
@@ -116,11 +116,6 @@ describe('the shell stage of the hook', () => {
       expect([r.status, r.stdout, r.stderr]).toEqual([0, '', ''])
     }
   })
-})
-
-it('caps workers so that two runs leave cores free', () => {
-  expect([2, 4, 8, 10, 16].map(vitestWorkerCap)).toEqual([2, 2, 3, 4, 7])
-  expect(vitestCapEnv(10)).toEqual({ VITEST_MAX_WORKERS: '4', VITEST_MAX_FORKS: '4', VITEST_MAX_THREADS: '4' })
 })
 
 it('keeps the files private', () => {

@@ -1,4 +1,4 @@
-# A limit of two heavy runs at once for lanes, and a Vitest worker cap
+# A limit of two heavy runs at once for lanes
 
 Infra lane, 2026-12-24. Branch `operator/heavy-run-slots`, from main @ 556adcd. Not merged, not pushed, not run in the app.
 Background: `dev/results/efficiency-measurements-2026-12-23.md`, section A.
@@ -7,13 +7,14 @@ Background: `dev/results/efficiency-measurements-2026-12-23.md`, section A.
 
 - Lanes in `auto` or `bypassPermissions` mode run at most two full test, typecheck, build or Playwright command lines at once. The next one waits up to 5 minutes, then runs anyway.
 - Lanes in the other permission modes are not limited. Step 1 showed that the rewrite would make commands the user already allowed ask again.
-- Vitest runs in a lane use at most 4 workers on this machine.
+- There is no Vitest worker cap. An earlier commit on this branch had one; see "Removed: the worker cap".
 - Preferences has a new setting, "Tests and builds at once": No limit, 1, 2 (default), 3 or 4. Running lanes follow a change at once.
 
-## Decisions for the coordinator
+## Removed: the worker cap
 
-1. **The worker cap raises serial Vitest 4 and 5 runs to 4 workers.** Vitest applies `VITEST_MAX_WORKERS` after `fileParallelism: false`, `--no-file-parallelism` and `--maxWorkers`. Measured on 4.1.11: a serial run went from 1 file at a time to 4. In 5.1.2 the code has the same order. 3.2.6 stays serial. No tracked file in enfant-terrible, importer, mantel, web27, uwazi-app or escriba sets a worker option, and no sampled lane command passed one. A project that needs serial runs has to set `VITEST_MAX_WORKERS=1` in its Operator environment. If that is not acceptable, drop the cap: it is one line in `terminals.ts`.
-2. **Lanes in `default` and `acceptEdits` mode.** All 10 live lanes that passed a mode flag on 2026-12-23 were in `auto`. To cover the other modes, the prefix would have to be an external helper that starts a background process to hold the lock until the shell ends. The permission check accepts that form when the lane settings allow the helper. It is a different mechanism, so I did not build it.
+Commits 87e7435 to d8384c7 also set `VITEST_MAX_WORKERS`, `VITEST_MAX_FORKS` and `VITEST_MAX_THREADS` to 4 in the lane environment. The coordinator decided on 2026-12-24 to drop it, because it overrode a project's own serial setting: Vitest 4 and 5 apply `VITEST_MAX_WORKERS` after `fileParallelism: false`, `--no-file-parallelism` and `--maxWorkers`. Measured on 4.1.11, a serial run went from 1 file at a time to 4. In 5.1.2 the code has the same order. 3.2.6 stayed serial.
+
+The variables, the code that computed them and their test are gone. The slot limit adds nothing to a lane's environment.
 
 ## Step 1: what was verified before building
 
@@ -39,13 +40,11 @@ Isolated lab: scratch `CLAUDE_CONFIG_DIR`, dummy key, local mock of `/v1/message
 - `wait.sh` locks a slot file on descriptor 9 of the shell that runs the command. The kernel frees it when the last process holding that descriptor ends. There are no pid files.
 - When a command waited, one line on stderr says so: `[Operator] Waited 42s for a test/build slot (limit 2 at once).`
 - A foreground command's timeout grows by the longest wait, up to Claude Code's 10 minute maximum, because waiting counts against it. A command that really hangs therefore takes longer to time out.
-- Nothing is written to a pty. The user's own shells and the scratch shell get neither the hook nor the cap.
+- Nothing is written to a pty. The user's own shells and the scratch shell do not get the hook.
 
 **Location of the locks.** They are under the instance's `OPERATOR_DIR`. A dev instance has its own slots and setting, so testing it cannot hold up real lanes. With both running, up to four heavy runs are possible.
 
 **What matches.** A line matches when it has a full run and every other command in it is known to end soon. An unknown program, a server or a watcher anywhere in the line means no match. package.json scripts are read, so a `build` script that starts a watcher does not match. Runs over named files do not match.
-
-**Worker cap.** `max(2, floor((cores - 2) / 2))`, which is 4 of 10 cores, so two runs together leave two cores free. It is set as `VITEST_MAX_WORKERS` (Vitest 4 and 5) and `VITEST_MAX_FORKS` / `VITEST_MAX_THREADS` (Vitest 3) in the lane's environment, before the project's own variables.
 
 ## Checks
 
@@ -56,9 +55,9 @@ Isolated lab: scratch `CLAUDE_CONFIG_DIR`, dummy key, local mock of `/v1/message
 | Root Vitest | 165 files, 2783 passed (main: 164 files, 2781) |
 | Electron Vitest | 83 files, 1471 passed (main: 79 files, 1321) |
 
-Both suites ran with the cap set. The first electron run had one failure, which was a real bug: `wait.sh` reported a 1 s wait when it had not waited. It is fixed and has a test. The electron suite was then run again in full. The root suite and the renderer typecheck were not repeated, because only main-process files changed.
+These full runs were at d8384c7, with the cap still set in the shell. The first electron run had one failure, which was a real bug: `wait.sh` reported a 1 s wait when it had not waited. It is fixed and has a test. The electron suite was then run again in full. The root suite and the renderer typecheck were not repeated, because only main-process files changed.
 
-The cap does not change which test files Vitest lists: the lists are identical with and without it in both suites. A six-file probe peaked at 6 files at once without the cap and 4 with it, on 3.2.6 and 4.1.11.
+After the cap was removed, only these were run: root `tsc`, electron typecheck and `build:main` (all clean) and `heavy-slots.test.ts` (14 passed). The full suites were not repeated. One electron test went with the cap, so 1470 are expected on this branch.
 
 | Risk | How it was covered |
 |---|---|
@@ -86,4 +85,5 @@ Hook cost: about 20 ms for a Bash call with none of the words it looks for, and 
 - Waiting is not first come, first served. A waiter retries every second and a newcomer can get in first. The 5 minute bound applies to each.
 - One line takes one slot, even if it runs several suites in parallel.
 - Of 635 distinct recent lane commands that mention a heavy tool, 115 match. Most others only mention one, run named files, or include a program or server that is not known to end. Shell functions, `case`, `while` and `pnpm --filter` are not read.
-- Lanes started before the update get neither the hook nor the cap until they restart.
+- Lanes started before the update do not get the hook until they restart.
+- Lanes in `default`, `acceptEdits`, `plan` and `dontAsk` mode are not limited, and this is not being built now. It would need an external helper that starts a background process to hold the lock until the shell ends. The permission check accepts that form when the lane settings allow the helper. All 10 live lanes that passed a mode flag on 2026-12-23 were in `auto`.

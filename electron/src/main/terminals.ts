@@ -13,7 +13,7 @@
 import { spawn as ptySpawn, type IPty } from 'node-pty'
 import { randomUUID } from 'node:crypto'
 import { loginShell } from './login-shell'
-import { availableParallelism, homedir } from 'node:os'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { buildArgs, mcpConfigArg } from '../../../src/renderer/lib/launch-args'
@@ -29,7 +29,7 @@ import { allocateCdpPort, cdpLaunchNote, isElectronProject } from './preview-cdp
 import { attributePort, evidenceSnapshot, ownDeepPids, type SessionPort } from './port-attribution'
 import { allocatePort, shouldReleaseCwdPort, provesOwnServer, waitForFree, waitsForPreviousPort, DEV_SERVER_RE, OPERATOR_BINARY_RE, type PreviousPort } from './port-alloc'
 import { writeSessionSettings, writeSessionNote, type SkillMode } from './session-settings'
-import { prepareHeavySlots, vitestCapEnv } from './heavy-slots'
+import { prepareHeavySlots } from './heavy-slots'
 import { shellQuote } from './shell-quote'
 import { OutputBatcher } from './pty-batch'
 import { portRangesFor, type PortRanges } from './port-ranges'
@@ -382,8 +382,6 @@ export class TerminalManager {
       env.PORT = String(devPort)
     }
     if (cdpPort) env.OPERATOR_CDP_PORT = String(cdpPort)
-    // Fewer Vitest workers per run in a lane. Set before the project's variables, which may override it.
-    Object.assign(env, vitestCapEnv(availableParallelism()))
     // The project's own variables, onto the pty as well as into the settings file. The file is
     // what Claude Code reads for its own subprocesses; the pty env is what the lane's SHELL
     // sees, which is where a user checks with `env | grep`. Set BEFORE the terminal-capability

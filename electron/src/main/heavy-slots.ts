@@ -1,5 +1,5 @@
-// A limit on how many heavy runs (full tests, typechecks, builds, Playwright) the lanes start at once,
-// and a cap on Vitest workers. Why, with measurements: dev/results/efficiency-measurements-2026-12-23.md.
+// A limit on how many heavy runs (full tests, typechecks, builds, Playwright) the lanes start at once.
+// Why, with measurements: dev/results/efficiency-measurements-2026-12-23.md.
 // What was verified and what was not: dev/results/heavy-run-slots-2026-12-24.md.
 //
 // HOW IT WORKS. Each lane's settings file (session-settings.ts) carries a PreToolUse hook for Bash. For a
@@ -182,15 +182,4 @@ export function hookOutput(event: unknown, dir: string, deps: HeavyDeps, env: No
   }
   // No `permissionDecision`: the user's own rules and mode decide, on the rewritten command.
   return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput } })
-}
-
-/** Vitest workers for one run in a lane: with two runs at once, both together leave two cores free. */
-export const vitestWorkerCap = (cores: number): number => Math.max(2, Math.floor((cores - 2) / 2))
-
-/** The cap as environment variables. Vitest 4 and 5 read MAX_WORKERS; Vitest 3 reads the other two. They
- *  override a project's own `maxWorkers`, so a project that needs another value sets the variable in its
- *  Operator environment, which is applied after this. */
-export function vitestCapEnv(cores: number): Record<string, string> {
-  const n = String(vitestWorkerCap(cores))
-  return { VITEST_MAX_WORKERS: n, VITEST_MAX_FORKS: n, VITEST_MAX_THREADS: n }
 }
