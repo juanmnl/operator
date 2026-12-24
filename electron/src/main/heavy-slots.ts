@@ -23,7 +23,7 @@
 //
 // The files live under this instance's OPERATOR_DIR. A development instance therefore has its own slots
 // and its own setting, and cannot hold up lanes of the installed app.
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, closeSync, constants, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { shellQuote } from './shell-quote'
 import { isHeavyCommand, PREFILTER, type HeavyDeps } from './heavy-run'
@@ -74,7 +74,9 @@ function writeWhole(path: string, text: string, mode = 0o600): void {
 /** The script a matched command sources first. It has to work in zsh and in bash 3.2, whichever Claude
  *  Code runs Bash commands with, and with whatever `~/.zshenv` sets: every command that may fail is part of
  *  an `&&`/`||` list, because `err_exit` would end the shell and the command would never run, and the time
- *  comes from `date`, because `SECONDS` can be a decimal number. Its variables are unset at the end;
+ *  comes from `date`, because `SECONDS` can be a decimal number. With zsh's `posix_builtins` (also set by
+ *  `emulate sh`) and in bash's POSIX mode an error in a special builtin ends the shell even inside such a
+ *  list, so `exec` opens a file only after a subshell has opened it. Its variables are unset at the end;
  *  descriptor 9 is what it leaves. `opts` is for tests. */
 export function waitScript(dir: string, opts: { waitMax?: number; pollSeconds?: number; lockf?: string } = {}): string {
   const { waitMax = WAIT_MAX_SECONDS, pollSeconds = 1, lockf = '/usr/bin/lockf' } = opts
@@ -99,6 +101,8 @@ while :; do
   __op_state=error
   for __op_i in ${Array.from({ length: MAX_SLOTS }, (_, i) => i + 1).join(' ')}; do
     [ "$__op_i" -le "$__op_n" ] || break
+    # The subshell first: a failed \`exec\` can end the shell, and then the command would never run.
+    [ -r "$__op_dir/slot-$__op_i" ] && ( exec 9< "$__op_dir/slot-$__op_i" ) 2>/dev/null || continue
     { exec 9< "$__op_dir/slot-$__op_i"; } 2>/dev/null && "$__op_lockf" -s -t 0 9 2>/dev/null && __op_rc=0 || __op_rc=$?
     case "$__op_rc" in
       0) __op_state=held; break ;;
@@ -118,7 +122,8 @@ while :; do
   if [ -n "$__op_parent" ] && ! kill -0 "$__op_parent" 2>/dev/null; then exit 1; fi
 done
 if [ -n "$__op_waited" ]; then
-  __op_now=$(/bin/date +%s) && __op_waited=$((__op_now - __op_start)) || :
+  __op_now=$(/bin/date +%s) || __op_now=
+  case "$__op_now" in ''|*[!0-9]*) ;; *) __op_waited=$((__op_now - __op_start)) ;; esac
   case "$__op_state" in
     held) echo "[Operator] Waited \${__op_waited}s for a test/build slot (limit $__op_n at once)." >&2 ;;
     off) echo "[Operator] Waited \${__op_waited}s for a test/build slot; the limit is now off." >&2 ;;
@@ -183,6 +188,8 @@ export function hookOutput(event: unknown, dir: string, deps: HeavyDeps, env: No
   if (typeof input.command !== 'string' || typeof e.cwd !== 'string') return null
   const prefix = `. ${shellQuote(waitPath(dir))}\n`
   if (input.command.startsWith(prefix) || !isHeavyCommand(input.command, e.cwd, deps, input.run_in_background === true)) return null
+  // `.` is a special builtin too: in those shells a missing file would end the shell before the command.
+  try { accessSync(waitPath(dir), constants.R_OK) } catch { return null }
 
   // `updatedInput` replaces the whole input, so everything else in it is carried over.
   const updatedInput: Record<string, unknown> = { ...input, command: prefix + input.command }

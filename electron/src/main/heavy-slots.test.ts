@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -57,6 +57,12 @@ describe('the hook answer', () => {
   })
   it('answers for a subagent the same way', () => {
     expect(rewrite('npm test', { agent_id: 'a1', agent_type: 'general-purpose' })).not.toBeNull()
+  })
+  it('leaves the command alone when wait.sh is missing or unreadable', () => {
+    chmodSync(join(dir, 'wait.sh'), 0)
+    expect(rewrite('npm test')).toBeNull()
+    rmSync(join(dir, 'wait.sh'))
+    expect(rewrite('npm test')).toBeNull()
   })
   it('leaves everything else alone, and malformed events too', () => {
     expect(rewrite('ls')).toBeNull()
