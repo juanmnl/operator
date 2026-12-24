@@ -21,9 +21,14 @@
 // native menu per update, and replacing the menu under an open one is how a row moves or the menu
 // closes while the person is reading it. So the model's key is compared first, and a change that
 // arrives while the menu is open waits until it closes.
+//
+// "CLOSED" IS UNAMBIGUOUS ONLY BECAUSE THE MENU HAS NO SUBMENU. Electron emits `menu-will-close`
+// for a tray menu's submenu too, while the menu is still open, and emits no second one for the menu
+// after that. So no item here may carry a submenu (tray-menu.ts explains what replaced it), and
+// `trayTemplate` never writes the key.
 import { Menu, Tray, type MenuItemConstructorOptions } from 'electron'
 import { buildDots, frameImage } from './tray-anim'
-import { modelKey, trayModel, type TrayLane, type TrayLaneRow, type TrayModel, type TrayProject } from './tray-menu'
+import { modelKey, trayModel, type TrayLane, type TrayModel, type TrayProject } from './tray-menu'
 
 export type { TrayLane, TrayProject } from './tray-menu'
 
@@ -78,14 +83,15 @@ function trayImage(): Electron.NativeImage {
 export function trayTemplate(model: TrayModel, deps: Pick<TrayDeps, 'showWindow' | 'openLane' | 'quit'>): MenuItemConstructorOptions[] {
   // A lane row shows the app on that lane. A pty with no tab key (not a lane the renderer holds)
   // can only show the app.
-  const lane = (r: TrayLaneRow): MenuItemConstructorOptions => ({
+  const lane = (r: { label: string; laneKey?: string }): MenuItemConstructorOptions => ({
     label: r.label,
     click: () => { if (r.laneKey) deps.openLane(r.laneKey); else deps.showWindow() },
   })
   const rows = model.rows.map((r): MenuItemConstructorOptions => {
     if (r.kind === 'separator') return { type: 'separator' }
     if (r.kind === 'header' || r.kind === 'empty') return { label: r.label, enabled: false }
-    if (r.kind === 'fold') return { label: r.label, submenu: r.lanes.map(lane) }
+    // A project's lanes between turns, as one row: it shows the app on the first of them.
+    if (r.kind === 'fold') return { ...lane(r), toolTip: r.title }
     return lane(r)
   })
   return [
@@ -108,9 +114,13 @@ export function createTray(deps: TrayDeps): OperatorTray {
 
   /** The key of the menu on the tray now. */
   let shownKey = ''
-  /** The menu is open: a newer model waits here until it closes. */
+  /** The menu is open. */
   let open = false
-  let waiting: TrayModel | null = null
+  /** The newest model there is, shown or not. ONE variable, so there is no older model anywhere to
+   *  be applied after a newer one: whatever draws, draws this. */
+  let latest: TrayModel = trayModel([], [])
+  /** `latest` is not on the tray yet: it arrived while the menu was open. */
+  let behind = false
 
   const apply = (model: TrayModel): void => {
     if (tray.isDestroyed()) return
@@ -123,11 +133,11 @@ export function createTray(deps: TrayDeps): OperatorTray {
       menu.on('menu-will-show', () => { open = true })
       menu.on('menu-will-close', () => {
         open = false
-        const next = waiting
-        waiting = null
         // After the close has finished: replacing the menu inside its own close event is the
-        // replacement under an open menu this exists to avoid.
-        if (next) setImmediate(() => apply(next))
+        // replacement under an open menu this exists to avoid. By then a newer update may have
+        // been drawn already (`behind` is false and nothing is done), or the menu may be open
+        // again (it waits for the next close).
+        if (behind) setImmediate(() => { if (behind && !open) { behind = false; apply(latest) } })
       })
       // On macOS a tray with a context menu opens it on left click too, which is what
       // `show_menu_on_left_click(true)` bought under Tauri.
@@ -135,15 +145,16 @@ export function createTray(deps: TrayDeps): OperatorTray {
     }
   }
 
-  apply(trayModel([], []))
+  apply(latest)
 
   return {
     refresh: (lanes, projects = []) => {
-      const model = trayModel(lanes, projects)
-      if (open) { waiting = model; return }
-      apply(model)
+      latest = trayModel(lanes, projects)
+      if (open) { behind = true; return }
+      behind = false
+      apply(latest)
     },
     setImage: (image) => { if (!tray.isDestroyed()) tray.setImage(image) },
-    destroy: () => { waiting = null; if (!tray.isDestroyed()) tray.destroy() },
+    destroy: () => { behind = false; if (!tray.isDestroyed()) tray.destroy() },
   }
 }

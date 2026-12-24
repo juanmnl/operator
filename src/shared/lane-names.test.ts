@@ -17,13 +17,47 @@ describe('projectLabels', () => {
     expect(labels.get('c')).toBe('operator')
   })
 
-  it('the whole path is used when the parent folders have the same name too', () => {
+  it('when the parent folders have the same name too, the nearest folder above that differs is used', () => {
     const labels = projectLabels([
       { id: 'a', name: 'api', path: '/Users/x/one/src/api' },
       { id: 'b', name: 'api', path: '/Users/x/two/src/api' },
     ])
-    expect(labels.get('a')).toBe('api (/Users/x/one/src/api)')
-    expect(labels.get('b')).toBe('api (/Users/x/two/src/api)')
+    expect(labels.get('a')).toBe('api (one)')
+    expect(labels.get('b')).toBe('api (two)')
+  })
+
+  it('the difference is never lost to a long path: the hint is one folder name', () => {
+    const labels = projectLabels([
+      { id: 'a', name: 'mantel', path: '/Users/someone/Developer/clients/acme-corporation/apps/mantel' },
+      { id: 'b', name: 'mantel', path: '/Users/someone/Developer/clients/beta-industries/apps/mantel' },
+    ])
+    expect(labels.get('a')).toBe('mantel (acme-corporation)')
+    expect(labels.get('b')).toBe('mantel (beta-industries)')
+  })
+
+  it('three projects that no single folder tells apart get the shortest run of folders that does', () => {
+    const labels = projectLabels([
+      { id: 'a', name: 'api', path: '/w/one/src/api' },
+      { id: 'b', name: 'api', path: '/w/one/lib/api' },
+      { id: 'c', name: 'api', path: '/w/two/src/api' },
+    ])
+    expect([labels.get('a'), labels.get('b'), labels.get('c')]).toEqual(['api (one/src)', 'api (one/lib)', 'api (two/src)'])
+  })
+
+  it('paths of different depth still differ, and every label in a group is different', () => {
+    const labels = projectLabels([
+      { id: 'a', name: 'api', path: '/api' },
+      { id: 'b', name: 'api', path: '/w/api' },
+      { id: 'c', name: 'api', path: '/w/api/' },
+      { id: 'd', name: 'api' },
+    ])
+    expect(new Set(labels.values()).size).toBe(4)
+  })
+
+  it('a name that is not text does not throw: the folder or the id is used', () => {
+    const labels = projectLabels([{ id: 'a', name: 42, path: '/w/tools' }, { id: 'b', name: null }] as never)
+    expect(labels.get('a')).toBe('tools')
+    expect(labels.get('b')).toBe('b')
   })
 
   it('a renamed project keeps its new name, and one with no name falls back to its folder', () => {

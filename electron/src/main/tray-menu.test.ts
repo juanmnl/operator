@@ -12,12 +12,12 @@ const lane = (projectId: string | undefined, roleId: string | undefined, phase: 
   n += 1
   return { terminalId: `t${n}`, laneKey: `k${n}`, projectId, roleId, cwd: `/Users/x/Developer/${projectId ?? 'scratch'}`, phase, ...over }
 }
-/** The menu as lines of text: headers flush left, lanes indented, a fold with its lanes under it. */
+/** The menu as lines of text: headers flush left, lanes indented, a fold row with the key it opens. */
 const text = (rows: TrayRow[]): string[] => rows.flatMap((r) =>
   r.kind === 'separator' ? ['---']
     : r.kind === 'header' ? [r.label]
     : r.kind === 'empty' ? [`(${r.label})`]
-    : r.kind === 'fold' ? [`  ${r.label} >`, ...r.lanes.map((l) => `    ${l.label}`)]
+    : r.kind === 'fold' ? [`  ${r.label} [${r.count} lanes, opens ${r.laneKey}]`]
     : [`  ${r.label}`])
 
 describe('trayModel', () => {
@@ -95,6 +95,40 @@ describe('trayModel', () => {
     ])
   })
 
+  it('two projects with the same name and the same parent folder name differ by the nearest folder that does', () => {
+    const deep = [
+      { id: 'a', name: 'mantel', path: '/Users/someone/Developer/clients/acme-corporation/apps/mantel', roster: [] },
+      { id: 'b', name: 'mantel', path: '/Users/someone/Developer/clients/beta-industries/apps/mantel', roster: [] },
+    ]
+    const m = trayModel([lane('a', undefined, 'idle'), lane('b', undefined, 'asking')], deep)
+    expect(text(m.rows)).toEqual([
+      'Needs you',
+      '  mantel (beta-industries) · Session · asking you',
+      '---',
+      'mantel (acme-corporation)',
+      '  Session · idle',
+    ])
+  })
+
+  it('a long name is cut, and what tells two such projects apart is kept whole', () => {
+    const name = 'a-project-with-a-very-long-display-name-that-goes-on'
+    const two = [{ id: 'a', name, path: `/x/one/${name}` }, { id: 'b', name, path: `/x/two/${name}` }]
+    const headers = trayModel([lane('a', undefined, 'idle'), lane('b', undefined, 'idle')], two).rows.filter((r) => r.kind === 'header').map((r) => r.label)
+    expect(headers).toEqual(['a-project-with-a-very-long-disp… (one)', 'a-project-with-a-very-long-disp… (two)'])
+  })
+
+  it('a role with no name in projects.json is shown by its id, and nothing throws', () => {
+    const damaged = [
+      { id: 'p', name: 'mantel', roster: [{ id: 'code' }, null, { id: 'review', name: 42 }, { id: 'design', name: '  ' }] },
+      null,
+      { name: 'no id' },
+      { id: 'q', roster: 'not a list' },
+    ] as unknown as TrayProject[]
+    const lanes = [lane('p', 'code', 'idle'), lane('p', 'review', 'running'), lane('p', 'design', 'waiting'), lane('q', 'x', 'idle', { cwd: '/Users/x/q-folder' })]
+    expect(() => trayModel(lanes, damaged)).not.toThrow()
+    expect(text(trayModel(lanes, damaged).rows)).toEqual(['mantel', '  code · idle', '  review · running', '  design · your turn', '---', 'q', '  x · idle'])
+  })
+
   it('a lane with no role is a "Session", and two of them in one project are numbered', () => {
     const m = trayModel([lane('p-op', undefined, 'idle'), lane('p-op', undefined, 'running'), lane('p-op', 'code', 'idle')], projects)
     expect(text(m.rows)).toEqual(['operator', '  Code · idle', '  Session 1 · idle', '  Session 2 · running'])
@@ -150,38 +184,69 @@ describe('many lanes', () => {
     expect(m.rows.filter((r) => r.kind === 'lane')).toHaveLength(FULL_ROWS_MAX)
   })
 
-  it("past the limit each project's lanes between turns fold into one submenu, and working lanes stay rows", () => {
+  it("past the limit each project's lanes between turns are one row, and working lanes stay rows", () => {
+    n = 100
     const m = trayModel(many(), projects)
     expect(text(m.rows)).toEqual([
       'Needs you',
       '  operator · Operator · asking you',
       '---',
       'mantel',
-      '  4 your turn >',
-      '    Operator · your turn',
-      '    Code · your turn',
-      '    Review · your turn',
-      '    Design · your turn',
+      // The row opens the first of the four, in roster order: the project's Operator.
+      '  4 your turn [4 lanes, opens k101]',
       '---',
       'operator',
       '  Code · running',
-      '  1 your turn, 3 idle >',
-      '    Research · idle',
-      '    Session 1 · idle',
-      '    Session 2 · your turn',
-      '    Session 3 · idle',
+      '  1 your turn, 3 idle [4 lanes, opens k107]',
       '---',
       'enfant-terrible',
-      // One lane between turns stays a row: a submenu of one saves nothing.
+      // One lane between turns stays a row: a row standing for one lane saves nothing.
       '  Operator · your turn',
       '  Infra · compacting',
     ])
   })
 
-  it('every lane is in the menu exactly once, folded or not', () => {
+  it('the row for folded lanes says in its tooltip that it shows the project', () => {
+    const fold = trayModel(many(), projects).rows.find((r) => r.kind === 'fold')
+    expect(fold).toMatchObject({ title: 'Show mantel in Operator' })
+  })
+
+  it('every lane is counted exactly once: as its own row or in a folded row', () => {
     const lanes = many()
-    const ids = trayModel(lanes, projects).rows.flatMap((r) => (r.kind === 'lane' ? [r.terminalId] : r.kind === 'fold' ? r.lanes.map((l) => l.terminalId) : []))
-    expect([...ids].sort()).toEqual(lanes.map((l) => l.terminalId).sort())
+    const counted = trayModel(lanes, projects).rows.reduce((sum, r) => sum + (r.kind === 'lane' ? 1 : r.kind === 'fold' ? r.count : 0), 0)
+    expect(counted).toBe(lanes.length)
+  })
+
+  it('no row holds other rows: the model has nothing a submenu could be made from', () => {
+    for (const r of trayModel(many(), projects).rows) for (const v of Object.values(r)) expect(Array.isArray(v)).toBe(false)
+  })
+
+  it('a project with one lane keeps that lane as a row, however many lanes there are elsewhere', () => {
+    const lanes = [...Array.from({ length: 11 }, () => lane('p-op', undefined, 'idle')), lane('p-enfant', 'infra', 'waiting')]
+    expect(text(trayModel(lanes, projects).rows).slice(-2)).toEqual(['enfant-terrible', '  Infra · your turn'])
+  })
+
+  it('eleven lanes in one project: the working ones are rows, the rest are one row', () => {
+    n = 200
+    const lanes = [lane('p-op', 'operator', 'running'), lane('p-op', 'code', 'compacting'), ...Array.from({ length: 9 }, () => lane('p-op', undefined, 'idle'))]
+    expect(text(trayModel(lanes, projects).rows)).toEqual(['operator', '  Operator · running', '  Code · compacting', '  9 idle [9 lanes, opens k203]'])
+  })
+
+  it('eleven lanes in one project, all between turns, are one row', () => {
+    n = 300
+    const lanes = Array.from({ length: 11 }, () => lane('p-op', undefined, 'waiting'))
+    expect(text(trayModel(lanes, projects).rows)).toEqual(['operator', '  11 your turn [11 lanes, opens k301]'])
+  })
+
+  it('when every lane needs the person, every lane is a row under "Needs you" and nothing is folded', () => {
+    const lanes = Array.from({ length: 12 }, (_, i) => lane(i % 2 ? 'p-op' : 'p-mantel', undefined, i % 3 ? 'asking' : 'approval'))
+    const m = trayModel(lanes, projects)
+    expect(m.rows[0]).toEqual({ kind: 'header', label: 'Needs you' })
+    expect(m.rows.filter((r) => r.kind === 'lane')).toHaveLength(12)
+    expect(m.rows.filter((r) => r.kind === 'fold' || r.kind === 'separator')).toEqual([])
+    expect(m.needsYou).toBe(12)
+    // No two rows read the same.
+    expect(new Set(m.rows.map((r) => ('label' in r ? r.label : ''))).size).toBe(13)
   })
 
   it('18 lanes take 6 lane and fold rows at the top level, where the flat menu took 18', () => {

@@ -17,29 +17,68 @@ export const NAME_SEP = ' · '
 
 export interface NamedProject { id: string; name: string; path?: string }
 
-const baseName = (p: string): string => p.replace(/\/+$/, '').split('/').pop() ?? ''
-const parentName = (p: string): string => baseName(p.replace(/\/+$/, '').split('/').slice(0, -1).join('/'))
+const segments = (p: string): string[] => p.split('/').filter(Boolean)
+/** The last folder of a path: what a lane in a plain folder, with no project, is called. */
+export const folderName = (p: string): string => segments(p).pop() ?? ''
 
-/** The name each project is shown by, keyed by id. Two projects with the same display name get
- *  their parent folder in brackets ("mantel (clients)"), and their whole path when the parent
- *  folders match too, so a row or a header never names two projects the same way. */
-export function projectLabels(projects: readonly NamedProject[]): Map<string, string> {
-  const out = new Map<string, string>()
+export interface ProjectLabel {
+  /** The project's display name. */
+  name: string
+  /** What tells it apart from another project of the same name; absent when the name is enough. */
+  hint?: string
+}
+
+/** What tells apart projects that share a display name: the NEAREST FOLDER ABOVE THEM THAT DIFFERS.
+ *
+ *  `~/Developer/mantel` and `~/clients/mantel` give "Developer" and "clients". When the parent
+ *  folders have the same name too (`~/work/acme/apps/mantel`, `~/work/beta/apps/mantel`) the next
+ *  folder up is read, and so on: "acme" and "beta". The hint is one folder name, so it stays short
+ *  and is never the cut-off start of a long path, which is how two headers came to read the same.
+ *
+ *  With three or more projects no single level may tell them all apart. Then the shortest run of
+ *  parent folders that does is used ("acme/apps"). Projects with the same path, or with none, fall
+ *  back to their id, which is always different. */
+function hintsFor(same: readonly NamedProject[]): string[] {
+  // Each project's folders above it, nearest first.
+  const above = same.map((p) => segments(p.path ?? '').slice(0, -1).reverse())
+  const distinct = (values: string[]): boolean => values.every(Boolean) && new Set(values).size === values.length
+  const depth = Math.max(0, ...above.map((a) => a.length))
+  for (let level = 0; level < depth; level++) {
+    const names = above.map((a) => a[level] ?? '')
+    if (distinct(names)) return names
+  }
+  for (let n = 2; n <= depth; n++) {
+    const runs = above.map((a) => a.slice(0, n).reverse().join('/'))
+    if (distinct(runs)) return runs
+  }
+  return same.map((p) => p.id)
+}
+
+/** Each project's name and, for projects that share a name, what tells them apart. Keyed by id. */
+export function projectLabelParts(projects: readonly NamedProject[]): Map<string, ProjectLabel> {
+  const out = new Map<string, ProjectLabel>()
   const byName = new Map<string, NamedProject[]>()
   for (const p of projects) {
-    const name = (p.name || baseName(p.path ?? '') || p.id).trim()
+    // `name` is read from projects.json, which a person can edit: anything but text is no name.
+    const given = typeof p.name === 'string' ? p.name.trim() : ''
+    const name = given || folderName(typeof p.path === 'string' ? p.path : '') || p.id
     byName.set(name, [...(byName.get(name) ?? []), p])
   }
   for (const [name, same] of byName) {
-    if (same.length === 1) { out.set(same[0].id, name); continue }
-    const parents = same.map((p) => parentName(p.path ?? ''))
-    const parentsDiffer = new Set(parents).size === same.length && parents.every(Boolean)
-    same.forEach((p, i) => {
-      const hint = parentsDiffer ? parents[i] : (p.path || p.id)
-      out.set(p.id, `${name} (${hint})`)
-    })
+    if (same.length === 1) { out.set(same[0].id, { name }); continue }
+    const hints = hintsFor(same.map((p) => ({ ...p, path: typeof p.path === 'string' ? p.path : '' })))
+    same.forEach((p, i) => out.set(p.id, { name, hint: hints[i] }))
   }
   return out
+}
+
+/** "mantel", or "mantel (clients)" when another project is called mantel too. */
+export const projectLabelText = (l: ProjectLabel): string => l.hint ? `${l.name} (${l.hint})` : l.name
+
+/** The name each project is shown by, keyed by id, so a row or a header never names two projects
+ *  the same way (`projectLabelParts`). */
+export function projectLabels(projects: readonly NamedProject[]): Map<string, string> {
+  return new Map([...projectLabelParts(projects)].map(([id, l]) => [id, projectLabelText(l)]))
 }
 
 /** A worktree folder's name is `<project>-<up to 6 hex>` under a `worktrees/` folder
