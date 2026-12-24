@@ -1149,6 +1149,8 @@ export interface ModelUsage {
   cacheReadTokens: number
   cost: number
   messages: number
+  /** False when the app has no price for this id, so `cost` is an estimate at Opus 5.6 rates. */
+  priceKnown: boolean
 }
 
 export interface ProjectUsage {
