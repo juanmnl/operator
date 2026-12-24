@@ -9,7 +9,7 @@ import { app, BrowserWindow, Menu, Notification, session, shell } from 'electron
 import { join } from 'node:path'
 import { TerminalManager, activePortRanges } from './terminals'
 import { Transcript, type DispatchEvent, type ReplyEvent, type DeliveryEvent, type PromptEvent, type SkippedEvent } from './transcript'
-import type { AgentSession, NarrationEntry } from '../../../src/shared/types'
+import type { AgentSession, NarrationEntry, Project } from '../../../src/shared/types'
 import { ChatStore, ArtifactStore } from './chat-store'
 import { QuitGuard, isBusy } from './quit'
 import { readBusDescriptors } from './session-bus'
@@ -39,7 +39,8 @@ import { UpdateCounter, resourceLine, startResourceLog } from './resource-log'
 import { logPhase } from './phase-log'
 import { memorySnapshot, readMemTable } from './lane-memory'
 import { LastRunRecorder, lastRunFile } from './last-run'
-import { createNeedsYouNotifier, type NeedsYouNotifier } from './needs-you-notify'
+import { createNeedsYouNotifier, userIsLooking, type NeedsYouNotifier } from './needs-you-notify'
+import { createNeedsYouWatch, needsYouLanesNow, type NeedsYouWatch } from './needs-you-watch'
 
 // Bundled to CJS (node-pty is a native CJS addon and a sandboxed preload has no ESM loader),
 // so `__dirname` is the real thing here — `import.meta.url` compiles to an empty string.
@@ -71,6 +72,7 @@ let lastRun: LastRunRecorder | null = null
 let lastRunTimer: ReturnType<typeof setInterval> | null = null
 /** The needs-you notification and Dock badge (needs-you-notify.ts). Set in `boot`. */
 let needsYou: NeedsYouNotifier | null = null
+let needsYouWatch: NeedsYouWatch | null = null
 
 /** How often last-run.json is re-checked for a lane that called worktree_done. The MCP server
  *  records a release in the store, not through main, so nothing else announces it. */
@@ -212,8 +214,8 @@ function createWindow(): BrowserWindow {
   startBench(win)
   win.on('resize', () => broadcast(win, 'onWindowResize'))
   // Activation → page focus → the renderer picks the element (activation.ts, src/renderer/lib/refocus).
-  win.on('focus', () => onWindowFocused(win, () => broadcast(win, 'onWindowActivated')))
-  win.on('closed', () => { mainWindow = null; needsYou?.windowGone() })
+  win.on('focus', () => { onWindowFocused(win, () => broadcast(win, 'onWindowActivated')); needsYouWatch?.pass() })
+  win.on('closed', () => { mainWindow = null })
 
   loadApp(win)
   return win
@@ -259,6 +261,7 @@ function teardown(): Promise<void> {
       console.error('[shell] last-run write failed:', e)
     }
     transcript?.stop()
+    needsYouWatch?.stop()
     // AWAITED, and it is why teardown is async at all: `killAll` now reaps each lane's whole
     // process tree, and quit must not race the app's exit against the SIGTERM it just sent to a
     // dev server. Quitting used to leak exactly as much as closing a lane did.
@@ -535,18 +538,28 @@ function boot(): void {
     memory.start()
   }
 
-  // A lane that needs the user, while the window is unfocused: a notification whose click opens the
-  // lane, and the Dock badge. The renderer decides which lanes and when (lib/needs-you).
+  // A lane that needs the user, while they are not looking at the window: a notification whose click
+  // opens the lane, and the Dock badge. The watch decides which lanes and when.
+  const looking = () => userIsLooking(win())
   needsYou = createNeedsYouNotifier({
     isSupported: () => Notification.isSupported(),
     create: (opts) => new Notification({ ...opts, silent: false }),
-    getWindow: win,
+    looking,
     showWindow,
     rendererListening: () => routed.isReleased(),
     opened: (laneKey) => { const w = win(); if (w) broadcast(w, 'onNeedsYouOpen', laneKey) },
     setBadge: (n) => { app.setBadgeCount(n) },
   })
-  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, mcp: mcpConfig, checkouts, memory: memory ?? undefined, lastRun, needsYou, onProjectsSaved: (projects) => { trayProjects = (projects as TrayProject[]).filter((p) => p && typeof p.id === 'string'); refreshTray() }, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release(); needsYou?.rendererReady() } })
+  needsYouWatch = createNeedsYouWatch({
+    lanes: (context, turnFloorOf) => needsYouLanesNow({
+      tabs: terminals?.liveLanes() ?? [], sessions: transcript?.reportedSessions() ?? [], projects: trayProjects as Project[],
+      askedHere: (id) => transcript?.askedHere(id),
+    }, context, turnFloorOf),
+    looking,
+    notifier: needsYou,
+  })
+  needsYouWatch.start()
+  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, mcp: mcpConfig, checkouts, memory: memory ?? undefined, lastRun, needsYou: needsYouWatch, onProjectsSaved: (projects) => { trayProjects = (projects as TrayProject[]).filter((p) => p && typeof p.id === 'string'); refreshTray() }, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release(); needsYou?.rendererReady() } })
   mainWindow = createWindow()
 
   // The menu bar. AFTER the window, because "Show Operator" shows it — and it is the one way

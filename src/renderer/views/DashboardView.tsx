@@ -90,7 +90,7 @@ import { resolveToastSource, type ToastAbout } from '../lib/toast-source'
 import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities } from '../themes'
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
-import { badgeOf, emptyNotifyBook, markShown, needsYouLanes, needsYouQueue, nextNeedsYou, notifyStep, notificationsEnabled, type NotifyBook } from '../lib/needs-you'
+import { needsYouLanes, needsYouQueue, nextNeedsYou, notificationsEnabled, onNotificationsChange } from '../lib/needs-you'
 import { alertLine, alertStillTrue, askingDue, stallKindOf, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, reportQueryFor, stillOwed, taskStateWords, type AlertLane, type AskingBook, type LaneAlert, type ReportQuery } from '../lib/lane-alerts'
 import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
@@ -6131,42 +6131,28 @@ export function DashboardView() {
     }
   }, [sessions])
 
-  // A LANE THAT NEEDS YOU, while the window is unfocused: a macOS notification and the Dock badge.
-  // lib/needs-you decides which lanes and when; main shows them, and shows nothing while the window
-  // has focus. A timer rather than a session effect alone: a coordinator's question is announced only
-  // after it has stayed between turns for COORDINATOR_SETTLE_MS, and nothing changes when that time
-  // passes. A coordinator that ends its turn without asking anything is not announced.
-  //
-  // FOCUS IS `document.hasFocus()`, not the window's blur event: blur also fires when focus moves into
-  // the Preview iframe, which is still the user looking at Operator. hasFocus counts nested frames.
-  // The events only make the pass run at once; the read waits a tick, until focus has moved.
-  const notifyBookRef = useRef<NotifyBook>(emptyNotifyBook())
+  // A LANE THAT NEEDS YOU is announced by main (electron/src/main/needs-you-watch.ts): a macOS
+  // notification and the Dock badge while the user is not looking at the window. Main has the
+  // window's real state and keeps running with the window closed. This sends it what only the renderer
+  // knows, when that changes. Read every second, and the setting also at once when it is switched: the
+  // window can be closed within that second, and main would keep the old one (review #5182 H2).
   useEffect(() => {
-    const pass = () => {
-      const lanes = needsYouLanes(terminalsRef.current, sessionsRef.current, projectsRef.current,
-        (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }), (id) => !!strandedSubmission(id),
-        (id) => notifyBookRef.current.turnFloor?.[id])
-      const focused = document.hasFocus()
-      const enabled = notificationsEnabled()
-      const r = notifyStep(notifyBookRef.current, lanes, Date.now(), focused, enabled)
-      notifyBookRef.current = r.book
-      // The badge counts a stall only once main says it showed the notification (lib/needs-you
-      // `markShown`), and is re-sent then rather than waiting for the next pass.
-      for (const n of r.notices) {
-        const since = r.book.stalls[n.terminalId]?.since
-        void window.operator.needsYouNotify?.(n).then((shown) => {
-          if (!shown) return
-          notifyBookRef.current = markShown(notifyBookRef.current, n.terminalId, since)
-          window.operator.needsYouBadge?.(badgeOf(notifyBookRef.current, document.hasFocus(), notificationsEnabled()))
-        }, () => { /* not shown: not counted */ })
+    let sent = ''
+    const tell = () => {
+      const context = {
+        enabled: notificationsEnabled(),
+        names: customNamesRef.current,
+        stranded: terminalsRef.current.filter((t) => strandedSubmission(t.id)).map((t) => t.id),
       }
-      window.operator.needsYouBadge?.(r.badge)
+      const next = JSON.stringify(context)
+      if (next === sent) return
+      sent = next
+      window.operator.needsYouContext?.(context)
     }
-    const soon = () => { window.setTimeout(pass, 0) }
-    window.addEventListener('focus', soon)
-    window.addEventListener('blur', soon)
-    const t = window.setInterval(pass, 1000)
-    return () => { clearInterval(t); window.removeEventListener('focus', soon); window.removeEventListener('blur', soon) }
+    tell()
+    const t = window.setInterval(tell, 1000)
+    const off = onNotificationsChange(tell)
+    return () => { clearInterval(t); off() }
   }, [])
   // A needs-you notification was clicked: main has shown and focused the window; open the lane. By its
   // KEY: a lane resumed in place since the notice (an idle coordinator, most often) has a new id.
@@ -6224,10 +6210,13 @@ export function DashboardView() {
   /** ⌘J and the palette: open the next lane that needs you, across every project (lib/needs-you):
    *  lanes asking first, then coordinators that asked you something, then any coordinator between
    *  turns; wraps. A short toast when there is none. */
-  const jumpToNeedsYou = () => {
+  const jumpToNeedsYou = async () => {
+    // Main keeps the turn floors, so a coordinator's stale question reads the same here and in the
+    // notifier. Without them the jump still works.
+    const floors = await Promise.resolve(window.operator.needsYouTurnFloors?.()).catch(() => undefined)
     const lanes = needsYouLanes(terminalsRef.current, sessionsRef.current, projectsRef.current,
       (session, role) => sessionLabel({ session, role, customName: customNamesRef.current[session.id] }), (id) => !!strandedSubmission(id),
-        (id) => notifyBookRef.current.turnFloor?.[id])
+        (id) => floors?.[id])
     const next = nextNeedsYou(needsYouQueue(lanes, projectsRef.current.map((p) => p.id)), activeTerminalIdRef.current)
     if (next) openLane(next.terminalId)
     else pushToast({ about: 'app', text: 'No lane needs you right now' })

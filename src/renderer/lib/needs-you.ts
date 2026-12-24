@@ -2,8 +2,8 @@ import type { AgentSession, NarrationEntry, Project, Role } from '../../shared/t
 import { COORDINATOR_ROLE_IDS } from './dispatch'
 import { projectLabels, worktreeProjectName } from '../../shared/lane-names'
 
-// WHICH LANES NEED THE USER, and when to say so outside the window. Pure: the macOS notification,
-// the Dock badge and the ⌘J jump read these functions, and DashboardView only applies them.
+// WHICH LANES NEED THE USER, and when to say so outside the window. Pure: main's needs-you-watch.ts
+// applies them for the macOS notification and the Dock badge, DashboardView for the ⌘J jump.
 //
 // Three kinds, in the order the jump visits them:
 //   asking       any lane with an open AskUserQuestion. Nothing moves until the user answers.
@@ -162,6 +162,9 @@ export interface NeedsYouLane {
   stranded?: boolean
   /** A coordinator's turn ended on this question to the person (`turnEndQuestion`): the line that asks. */
   decision?: string
+  /** Was the open question asked by the lane's own process, rather than left in the transcript by an
+   *  earlier one? Known to main only (transcript `askedHere`); absent when it cannot be told. */
+  askedHere?: boolean
 }
 
 /** The tab fields `needsYouLanes` reads. */
@@ -247,19 +250,18 @@ export function nextNeedsYou<T extends NeedsYouLane>(queue: readonly T[], curren
 export interface Stall {
   kind: NeedsYouKind
   since: number
-  /** Settled: notified, or judged seen (the window had focus, notifications were off, or the stall
+  /** Settled: notified, or judged seen (the user was looking, notifications were off, or the stall
    *  was already there when Operator first saw the lane). Never notified twice. */
   decided: boolean
-  /** A notification was sent to main for it. */
+  /** A notification was sent for it. */
   notified: boolean
-  /** Main says it showed that notification (`markShown`). Main can refuse one the renderer sent:
-   *  the window is focused while focus is in a native view, or notifications are unsupported. */
+  /** That notification was shown (`markShown`). It can be refused: notifications are unsupported. */
   shown?: boolean
   /** The window had focus after the notification, so the badge no longer counts it. */
   acknowledged: boolean
   /** A coordinator stall (`decision` or `coordinator`) that began when a turn ended, rather than
    *  one Operator found already there. Carried when the stall moves between those two kinds, which
-   *  it does when the turn's last message reaches the renderer after its phase. */
+   *  it does when the turn's last message is read after its phase. */
   turnEnd?: boolean
 }
 
@@ -287,8 +289,13 @@ const turnEndKind = (kind: NeedsYouKind) => kind === 'decision' || kind === 'coo
 /** Is this a stall the user has not seen begin? Only a transition counts: a lane already asking or
  *  waiting the first time Operator sees it (a launch, a reload) is not news. A coordinator counts
  *  only when a turn ends; a question answered with Esc, or a prompt denied, that drops it straight
- *  to waiting was the user's own doing. */
-function fresh(kind: NeedsYouKind, prev: string | undefined): boolean {
+ *  to waiting was the user's own doing.
+ *  A QUESTION'S OWN TIME DECIDES FIRST, when main knows it (`askedHere`): one the lane's process asked
+ *  is news even in the lane's first report, and one from before that process never is
+ *  (review #5182 H1). */
+function fresh(kind: NeedsYouKind, prev: string | undefined, askedHere: boolean | undefined): boolean {
+  if (kind === 'asking' && askedHere === false) return false
+  if (kind === 'asking' && askedHere && prev === undefined) return true
   if (prev === undefined) return false
   return turnEndKind(kind) ? BUSY.has(prev) : prev !== kind
 }
@@ -325,7 +332,7 @@ export function noticeFor(lane: NeedsYouLane, kind: NeedsYouKind): Notice {
 
 const clip = (s: string, max: number) => ([...s].length > max ? `${[...s].slice(0, max - 1).join('')}…` : s)
 
-/** Main showed the notification for this lane's stall: the badge may count it. Only the stall it
+/** The notification for this lane's stall was shown: the badge may count it. Only the stall it
  *  was sent for (`since`); a newer stall on the same lane waits for its own answer. */
 export function markShown(book: NotifyBook, terminalId: string, since: number | undefined): NotifyBook {
   const s = book.stalls[terminalId]
@@ -341,7 +348,7 @@ export function badgeOf(book: NotifyBook, focused: boolean, enabled: boolean): n
 /** One step of the notifier. Returns the next book, the notifications to show now, and the Dock
  *  badge count.
  *
- *  THE BADGE RULE: it counts lanes whose notification main showed while the window was unfocused
+ *  THE BADGE RULE: it counts lanes whose notification was shown while the user was not looking
  *  (`markShown`) and that still need the user. It drops as each is answered (or its coordinator starts a turn, or the lane ends), and
  *  goes to zero when the window gets focus, since the user is then looking at the app. A stall seen
  *  that way is not counted again on the next blur. With notifications off it is always zero. */
@@ -376,13 +383,13 @@ export function notifyStep(
     let s: Stall
     if (old && old.kind === kind) s = { ...old }
     else if (old && turnEndKind(old.kind) && turnEndKind(kind)) {
-      // The same turn end, read again: the question reached the renderer after the phase did (or
+      // The same turn end, read again: the question was read after the phase was (or
       // went). Keeps its start, so the settle time still runs from the turn end.
       // A question already announced (or judged seen) is not announced again if it comes back.
       const turnEnd = !!old.turnEnd && !(old.kind === 'decision' && old.decided)
       s = { kind, since: old.since, decided: !turnEnd, notified: false, acknowledged: false, turnEnd }
     } else {
-      const isNew = fresh(kind, prev)
+      const isNew = fresh(kind, prev, lane.askedHere)
       s = { kind, since: now, decided: !isNew, notified: false, acknowledged: false, ...(turnEndKind(kind) ? { turnEnd: isNew } : {}) }
     }
     // A plain turn end never notifies, so it never reaches the badge either.
@@ -409,4 +416,11 @@ export function notificationsEnabled(): boolean {
 }
 export function setNotificationsEnabled(on: boolean): void {
   try { localStorage.setItem(NOTIFICATIONS_KEY, on ? '1' : '0') } catch { /* quota */ }
+  for (const fn of settingListeners) { try { fn() } catch { /* a listener must never break the switch */ } }
+}
+const settingListeners = new Set<() => void>()
+/** Called after the setting is switched. Returns the unsubscribe. */
+export function onNotificationsChange(fn: () => void): () => void {
+  settingListeners.add(fn)
+  return () => { settingListeners.delete(fn) }
 }

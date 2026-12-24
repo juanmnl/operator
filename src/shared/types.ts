@@ -886,6 +886,16 @@ export interface SavedSession {
   lastActiveAt: string
 }
 
+/** What only the renderer knows about lanes that need the user (electron main needs-you-watch.ts). */
+export interface NeedsYouContext {
+  /** The notifications setting. */
+  enabled: boolean
+  /** Custom lane names, by session id. */
+  names: Record<string, string>
+  /** Terminal ids of lanes whose composer may hold a message of Operator's that was never sent. */
+  stranded: string[]
+}
+
 /** The previous app run, as main recorded it in `~/.operator/last-run.json`
  *  (electron/src/main/last-run.ts). Handed to the renderer at boot. */
 export interface PreviousRunInfo {

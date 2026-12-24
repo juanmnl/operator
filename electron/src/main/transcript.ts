@@ -519,6 +519,8 @@ export class Track {
    *  question ('' when the input carried none). A subset of `openTools`, removed by the same
    *  tool_result (answered, declined or interrupted — any result closes the question). */
   openQuestions = new Map<string, string>()
+  /** When the newest question was asked, from its record (`Transcript.askedHere`). */
+  questionAt = ''
   inSidechain = false
   activeSubagents = 0
   /** Background tasks started and not yet notified as finished: tool_use id → the result record's
@@ -1320,7 +1322,7 @@ export class Track {
       if (id) { this.openTools.add(id); this.openToolNames.set(id, name) }
       // A subagent cannot put a question to the user, and a sidechain record is not the lane's own
       // turn, so only the main thread's calls count.
-      if (id && name === 'AskUserQuestion' && v.isSidechain !== true) this.openQuestions.set(id, questionLine(input))
+      if (id && name === 'AskUserQuestion' && v.isSidechain !== true) { this.openQuestions.set(id, questionLine(input)); this.questionAt = ts }
       this.applyTaskTools(name, input)
       // `SendMessage` is the lane's half of a bus dispatch. Remember what address this call was
       // aimed at so its result can be attributed when it lands — the result block carries only
@@ -1483,6 +1485,23 @@ export class Transcript extends EventEmitter {
 
   sessions(): AgentSession[] {
     return [...this.tracks.values()].map((t) => t.toSession(t.lastPhase || t.phase()))
+  }
+
+  /** The sessions the window has been told of, for the needs-you pass (needs-you-watch.ts). A lane not
+   *  read to its end yet is left out, as `tickTrack` holds it back: `sessions()` has it as `waiting`,
+   *  and the old question its transcript holds would then read as new (review #5182 H1). */
+  reportedSessions(): AgentSession[] {
+    return [...this.tracks.values()].filter((t) => t.lastPhase).map((t) => t.toSession(t.lastPhase))
+  }
+
+  /** Did this lane's own process ask the question that is open? False for one an earlier process left
+   *  in a resumed transcript; undefined when none is open, or its record carries no time. A lane also
+   *  reads `asking` from its descriptor with no question in the transcript (an MCP server's input
+   *  request), and an old answered one says nothing about that (review #5187 J1). */
+  askedHere(terminalId: string): boolean | undefined {
+    const t = this.tracks.get(terminalId)
+    const at = Date.parse(t?.openQuestions.size ? t.questionAt : '')
+    return !t || Number.isNaN(at) ? undefined : at >= t.spawnedAtMs
   }
 
   /** Logged once per lane: a live lane with no descriptor, or a `waitingFor` this app does not know

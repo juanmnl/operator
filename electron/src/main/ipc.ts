@@ -41,7 +41,7 @@ import type { CheckoutWatcher } from './checkout-health'
 import type { MemoryPressureWatcher } from './memory-pressure'
 import { reapPlan, reap, removeWorktreeDurably, removeSelected, checkAutoRemoval, quickWorktreeList, rescueWorktree, stampSessionClaims } from './worktree-reap'
 import { createLaunchTracker } from './launch-kind'
-import type { NeedsYouNotifier } from './needs-you-notify'
+import type { NeedsYouWatch } from './needs-you-watch'
 
 /** One per main process, i.e. per app run: see launch-kind.ts. Module scope, not per registration. */
 const launchTracker = createLaunchTracker()
@@ -87,7 +87,7 @@ export interface Deps {
   memory?: MemoryPressureWatcher
   getWindow: () => BrowserWindow | null
   /** The needs-you notification and Dock badge (needs-you-notify.ts). */
-  needsYou?: NeedsYouNotifier
+  needsYou?: NeedsYouWatch
   /** The renderer saved the project list: main keeps a copy for the menu bar menu's names. */
   onProjectsSaved?: (projects: unknown[]) => void
   /** last-run.json (last-run.ts): the previous run's lanes, handed to the renderer at boot. */
@@ -296,8 +296,7 @@ export function registerIpc(d: Deps): void {
       })
     },
     artifactPendingStatus: async () => d.artifacts.pendingStatus(),
-    // Whether main showed it: the renderer's badge counts only those (review L3).
-    needsYouNotify: async (notice) => d.needsYou?.notify(notice) ?? false,
+    needsYouTurnFloors: async () => d.needsYou?.turnFloors() ?? {},
     artifactAckStatus: async (ids) => { d.artifacts.markApplied(ids) },
 
     // --- folder prefs / agents / mcp ---------------------------------------------------
@@ -635,7 +634,7 @@ export function registerIpc(d: Deps): void {
     // renderer's 1/s call is not an unhandled-channel warning every second.
     rendererHeartbeat: () => {},
     announceLog: (line) => { void logAnnounce(String(line)) },
-    needsYouBadge: (count) => { d.needsYou?.badge(Number(count)) },
+    needsYouContext: (context) => { d.needsYou?.setContext(context) },
   }
 
   for (const [method, handler] of Object.entries(invoke) as Array<[ApiMethod, (...a: unknown[]) => unknown]>) {

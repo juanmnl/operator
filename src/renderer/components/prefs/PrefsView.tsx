@@ -194,7 +194,7 @@ export function PrefsView({ currentTheme, onSelectTheme, onToggleTheme, designVi
   const toggleNotifications = () => {
     const next = !notifications
     setNotifications(next)
-    setNotificationsEnabled(next) // read on every pass of the notifier — applies at once
+    setNotificationsEnabled(next) // main is told at once (DashboardView)
   }
 
   const toggleOptionIsMeta = () => {
