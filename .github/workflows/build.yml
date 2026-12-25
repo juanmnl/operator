@@ -49,13 +49,16 @@ jobs:
       - name: Install root deps
         run: npm ci
 
-      # The same steps as the `test` job in electron.yml: no Electron download and no
-      # `electron-rebuild`, only the native packages prepared for the Node that runs the tests.
+      # As in the `test` job of electron.yml: no `electron-rebuild`, only the native packages prepared
+      # for the Node that runs the tests. `install-electron` downloads the Electron binary. Without
+      # it the `electron` package does that when a test first loads it, and test files that run at
+      # the same time then unpack into the same folder and fail.
       - name: Install electron deps
         working-directory: electron
         run: |
           npm ci --ignore-scripts
           npm rebuild better-sqlite3 node-pty esbuild --foreground-scripts
+          npx --no install-electron
           node -e "require('better-sqlite3'); require('node-pty'); require('esbuild'); console.log('native deps load under node', process.version)"
 
       - name: Electron typecheck
@@ -88,8 +91,9 @@ jobs:
             | [$all[] | select(.status != "passed" and .status != "failed")] as $skipped
             | [$all[] | select(.fullName | contains("with real locks"))] as $locks
             | [$locks[] | select(.status == "passed" or .status == "failed")] as $ran
-            | "Heavy-run tests with real locks: \($ran | length) ran, \(($locks | length) - ($ran | length)) skipped.",
+            | "\n### Skipped electron tests\n",
+              "Heavy-run tests with real locks: \($ran | length) ran, \(($locks | length) - ($ran | length)) skipped.\n",
               (if ($locks | length) == 0 then "No test has \"with real locks\" in its name any more. Update this step." else empty end),
-              "All electron tests: \($all | length - ($skipped | length)) ran, \($skipped | length) skipped.",
+              "All electron tests: \($all | length - ($skipped | length)) ran, \($skipped | length) skipped.\n",
               ($skipped[] | "- \(.fullName)")
           ' "$RESULTS" | tee -a "$GITHUB_STEP_SUMMARY"
