@@ -32,7 +32,8 @@ jobs:
   # checks keep their Node version, and the two run at the same time.
   electron:
     runs-on: macos-15
-    # A run takes two to three minutes. This ends a test that hangs, instead of GitHub's six hours.
+    # Far above the expected few minutes. Without it a test that hangs runs until GitHub's limit of
+    # six hours.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +79,7 @@ jobs:
           --reporter=default --reporter=github-actions
           --reporter=json --outputFile.json="$RUNNER_TEMP/electron-tests.json"
 
-      # A skipped test passes without a word in the log. This step names each one. It also says
+      # Vitest prints only how many tests it skipped. This step names each one. It also says
       # whether the heavy-run tests that need a real `lockf` ran: they are skipped, with the reason
       # in their title, where `lockf` does not take a descriptor. A skip never fails the job.
       - name: Skipped electron tests
