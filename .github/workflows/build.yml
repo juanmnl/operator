@@ -1,6 +1,7 @@
 name: build
 
-# Runs the root checks on every push to main. Releases are electron.yml (tags `electron-v*`).
+# Runs the root checks (job `test`) and the Electron shell's checks (job `electron`) on every push
+# to main. Releases are electron.yml (tags `electron-v*`).
 # This file used to also build, sign and publish the Tauri app on `v*` tags; that pipeline and
 # its Rust tests were removed with the Tauri tree on 2026-12-07.
 on:
@@ -26,3 +27,69 @@ jobs:
 
       - name: Renderer tests
         run: npm test
+
+  # A job of its own, beside `test`: a failure in one does not hide the result of the other, the root
+  # checks keep their Node version, and the two run at the same time.
+  electron:
+    runs-on: macos-15
+    # A run takes two to three minutes. This ends a test that hangs, instead of GitHub's six hours.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22  # better-sqlite3@13 needs >=22, as in electron.yml
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            electron/package-lock.json
+
+      # The shell's typecheck uses the root's `tsc`, its React types and Vite's client types.
+      - name: Install root deps
+        run: npm ci
+
+      # The same steps as the `test` job in electron.yml: no Electron download and no
+      # `electron-rebuild`, only the native packages prepared for the Node that runs the tests.
+      - name: Install electron deps
+        working-directory: electron
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild better-sqlite3 node-pty esbuild --foreground-scripts
+          node -e "require('better-sqlite3'); require('node-pty'); require('esbuild'); console.log('native deps load under node', process.version)"
+
+      - name: Electron typecheck
+        working-directory: electron
+        run: npm run typecheck
+
+      - name: Electron main build
+        working-directory: electron
+        run: npm run build:main
+
+      # The first two reporters are what vitest uses by default on GitHub. Naming a third turns the
+      # defaults off, so they are named too. The JSON file is read by the next step.
+      - name: Electron tests
+        working-directory: electron
+        run: >
+          npm test --
+          --reporter=default --reporter=github-actions
+          --reporter=json --outputFile.json="$RUNNER_TEMP/electron-tests.json"
+
+      # A skipped test passes without a word in the log. This step names each one. It also says
+      # whether the heavy-run tests that need a real `lockf` ran: they are skipped, with the reason
+      # in their title, where `lockf` does not take a descriptor. A skip never fails the job.
+      - name: Skipped electron tests
+        if: ${{ !cancelled() }}
+        run: |
+          RESULTS="$RUNNER_TEMP/electron-tests.json"
+          if [ ! -s "$RESULTS" ]; then echo "The tests did not run, so there is nothing to list."; exit 0; fi
+          jq -r '
+            [.testResults[].assertionResults[]] as $all
+            | [$all[] | select(.status != "passed" and .status != "failed")] as $skipped
+            | [$all[] | select(.fullName | contains("with real locks"))] as $locks
+            | [$locks[] | select(.status == "passed" or .status == "failed")] as $ran
+            | "Heavy-run tests with real locks: \($ran | length) ran, \(($locks | length) - ($ran | length)) skipped.",
+              (if ($locks | length) == 0 then "No test has \"with real locks\" in its name any more. Update this step." else empty end),
+              "All electron tests: \($all | length - ($skipped | length)) ran, \($skipped | length) skipped.",
+              ($skipped[] | "- \(.fullName)")
+          ' "$RESULTS" | tee -a "$GITHUB_STEP_SUMMARY"
