@@ -41,7 +41,7 @@ Old and new file ran side by side, at a load average of about 50 to 70.
 | Whole file, 40 runs: folders left behind | 2 | 0 |
 | Writes pending when the folder is removed, per run | 1 | 0 |
 
-- New file, further runs: three shuffled (seeds 1 to 3), two with the detector and one in the full suite, all 41 passed. With the 40 above that is 46 whole-file runs, plus the 1600 repeats.
+- New file, further runs: three shuffled (seeds 1 to 3), two with the detector and one in the full suite, all 41 passed. Another 20 runs of the committed file at a load average of about 60 also passed, with no write error and no folder left. With the 40 above that is 66 whole-file runs, plus the 1600 repeats.
 - Electron typecheck: exit 0.
 - Full electron suite, one run, with the detector on: 1727 passed in 88 files.
 
