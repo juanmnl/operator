@@ -57,7 +57,23 @@ beforeEach(() => {
   file = join(dir, 'last-run.json')
   ptys.length = 0
 })
-afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
+
+/** Every recorder of the test. `newRecorder` is the only way a test here makes one. */
+const recorders: LastRunRecorder[] = []
+function newRecorder(d: ConstructorParameters<typeof LastRunRecorder>[0]): LastRunRecorder {
+  const rec = new LastRunRecorder(d)
+  recorders.push(rec)
+  return rec
+}
+// STOP THE WRITERS, THEN REMOVE THE FOLDER. A recorder writes without being waited for when a lane
+// is spawned or exits, and when `previousRun` hands out an auto-resume. A test that ended on one of
+// those left the write running into the removal, which then failed with ENOTEMPTY under load.
+// `freeze` is what the app's teardown calls: it settles after every queued write, and none follows
+// it. One at a time: two recorders of a test share the file and its `.tmp`.
+afterEach(async () => {
+  for (const rec of recorders.splice(0)) await rec.freeze()
+  rmSync(dir, { recursive: true, force: true })
+})
 
 const read = (): LastRun => parseLastRun(readFileSync(file, 'utf8'))!
 const dead = async () => false
@@ -79,7 +95,7 @@ async function managerWithRecorder(openReleases: Set<string> = new Set()) {
   const { TerminalManager } = await import('./terminals')
   let rec: LastRunRecorder | null = null
   const tm = new TerminalManager(() => {}, () => {}, () => { void rec?.sync() })
-  rec = new LastRunRecorder({ file, self: SELF, lanes: () => tm.liveLanes(), openReleases: () => openReleases })
+  rec = newRecorder({ file, self: SELF, lanes: () => tm.liveLanes(), openReleases: () => openReleases })
   await rec.open({ isRunning: dead })
   const lane = async (key: string) => {
     const r = await tm.spawn({ cwd: dir, args: [], sessionId: `s-${key}`, tuiMode: 'default', colorScheme: 'dark', laneKey: key, projectId: 'p', roleId: key })
@@ -201,7 +217,7 @@ const NOW = '2026-10-06T15:30:00.000Z'
 
 describe('the next boot', () => {
   const recorder = (self = SELF, lanes: LiveLane[] = []) =>
-    new LastRunRecorder({ file, self, lanes: () => lanes, openReleases: () => new Set(), now: () => NOW })
+    newRecorder({ file, self, lanes: () => lanes, openReleases: () => new Set(), now: () => NOW })
 
   it('hands the previous run\'s dev ports to the next spawn of each session (terminals `rememberPorts`)', async () => {
     writeFileSync(file, JSON.stringify(record({
@@ -311,7 +327,7 @@ describe('the next boot', () => {
   it('the app that wrote it still running: not a crash, and the file is left to it', async () => {
     const body = JSON.stringify(record())
     writeFileSync(file, body)
-    const rec = new LastRunRecorder({ file, self: SELF, lanes: () => [{ terminalId: 't0', key: 'mine', cwd: '/x', startedAt: 'x' }], openReleases: () => new Set() })
+    const rec = newRecorder({ file, self: SELF, lanes: () => [{ terminalId: 't0', key: 'mine', cwd: '/x', startedAt: 'x' }], openReleases: () => new Set() })
     expect(await rec.open({ isRunning: async () => true })).toBe('other-instance')
     expect(rec.previousRun()).toBeNull()
     await rec.sync()
@@ -364,7 +380,7 @@ describe('the previous run is carried until the renderer has it', () => {
   const RUN2 = { pid: 5001, startedAt: '2026-10-06T15:29:00.000Z' }
   const RUN3 = { pid: 5002, startedAt: '2026-10-06T15:31:00.000Z' }
   const recorder = (self: { pid: number; startedAt: string }, lanes: () => LiveLane[] = () => []) =>
-    new LastRunRecorder({ file, self, lanes, openReleases: () => new Set(), now: () => NOW })
+    newRecorder({ file, self, lanes, openReleases: () => new Set(), now: () => NOW })
   const keys = (info: { lanes: Array<{ key: string }> } | null) => info?.lanes.map((l) => l.key)
 
   it('a crash before the hand-out: the next boot still auto-resumes the lanes', async () => {
@@ -462,7 +478,7 @@ describe('the previous run is carried until the renderer has it', () => {
 describe('updatedAt stays close to the end of the run', () => {
   it('an unchanged record is rewritten every HEARTBEAT_MS, and not more often', async () => {
     let now = Date.parse('2026-10-06T15:00:00.000Z')
-    const rec = new LastRunRecorder({
+    const rec = newRecorder({
       file, self: SELF, lanes: () => [{ terminalId: 't0', key: 'k', cwd: '/', startedAt: '' }], openReleases: () => new Set(),
       now: () => new Date(now).toISOString(),
     })
@@ -546,7 +562,7 @@ describe('suspended lanes', () => {
     expect(read().lanes.map((l) => l.key)).toEqual(['k-a'])
     expect(read().suspended).toEqual([{ key: 'k-b', at: AT }])
     // …and the app crashes here.
-    const next = new LastRunRecorder({ file, self: RUN2, lanes: () => [], openReleases: () => new Set(), now: () => NOW })
+    const next = newRecorder({ file, self: RUN2, lanes: () => [], openReleases: () => new Set(), now: () => NOW })
     expect(await next.open({ isRunning: dead })).toBe('unclean')
     const info = next.previousRun()!
     expect(info.autoResume).toBe(true)
@@ -579,11 +595,11 @@ describe('suspended lanes', () => {
 
   it('suspended lanes are carried until the renderer has them, and once it holds them they are its own', async () => {
     writeFileSync(file, JSON.stringify(record({ suspended: [{ key: 'k-s', at: AT }] })))
-    const run2 = new LastRunRecorder({ file, self: RUN2, lanes: () => [], openReleases: () => new Set(), now: () => NOW })
+    const run2 = newRecorder({ file, self: RUN2, lanes: () => [], openReleases: () => new Set(), now: () => NOW })
     await run2.open({ isRunning: dead })
     // Run 2 dies before its renderer said anything.
     expect(read().carried?.suspended).toEqual([{ key: 'k-s', at: AT }])
-    const run3 = new LastRunRecorder({ file, self: RUN3, lanes: () => [], openReleases: () => new Set(), now: () => NOW })
+    const run3 = newRecorder({ file, self: RUN3, lanes: () => [], openReleases: () => new Set(), now: () => NOW })
     await run3.open({ isRunning: dead })
     expect(run3.previousRun()!.suspended).toEqual(['k-s'])
     // Run 3's renderer restores it suspended and says so: it is this run's, not carried.
@@ -606,7 +622,7 @@ describe('suspended lanes', () => {
 
   it('a lane whose CLI moved off its launch id is recorded with the conversation to resume (review F1)', async () => {
     const lanes: LiveLane[] = [{ terminalId: 't1', key: 'k-c', cwd: '/r', claudeSessionId: 'c1', resumeInto: 'c9', startedAt: NOW }, { terminalId: 't2', key: 'k-d', cwd: '/r', claudeSessionId: 'c2', startedAt: NOW }]
-    const rec = new LastRunRecorder({ file, self: SELF, lanes: () => lanes, openReleases: () => new Set(), now: () => NOW })
+    const rec = newRecorder({ file, self: SELF, lanes: () => lanes, openReleases: () => new Set(), now: () => NOW })
     await rec.open({ isRunning: dead })
     await rec.sync()
     expect(read().lanes.map((l: { key: string; resumeInto?: string }) => [l.key, l.resumeInto])).toEqual([['k-c', 'c9'], ['k-d', undefined]])
