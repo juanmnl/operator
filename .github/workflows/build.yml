@@ -9,6 +9,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# For both jobs. They only read the repository. The npm cache and the summary page do not use this token.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: macos-15
@@ -81,20 +85,26 @@ jobs:
 
       # Vitest prints only how many tests it skipped. This step names each one. It also says
       # whether the heavy-run tests that need a real `lockf` ran: they are skipped, with the reason
-      # in their title, where `lockf` does not take a descriptor. A skip never fails the job.
+      # in their title, where `lockf` does not take a descriptor. The files with such tests are named,
+      # so that one that is missing or renamed shows, and so are test files that did not load, whose
+      # tests are in no count. A skip never fails the job, nor does a report that cannot be read.
       - name: Skipped electron tests
         if: ${{ !cancelled() }}
         run: |
           RESULTS="$RUNNER_TEMP/electron-tests.json"
           if [ ! -s "$RESULTS" ]; then echo "The tests did not run, so there is nothing to list."; exit 0; fi
-          jq -r '
+          { jq -er '
+            def file: .name | split("/") | last;
             [.testResults[].assertionResults[]] as $all
+            | [.testResults[] | select(.status == "failed" and (.assertionResults | length) == 0) | file] as $unloaded
+            | [.testResults[] | select(any(.assertionResults[]; .fullName | contains("with real locks"))) | file] as $lockfiles
             | [$all[] | select(.status != "passed" and .status != "failed")] as $skipped
             | [$all[] | select(.fullName | contains("with real locks"))] as $locks
             | [$locks[] | select(.status == "passed" or .status == "failed")] as $ran
             | "\n### Skipped electron tests\n",
-              "Heavy-run tests with real locks: \($ran | length) ran, \(($locks | length) - ($ran | length)) skipped.\n",
-              (if ($locks | length) == 0 then "No test has \"with real locks\" in its name any more. Update this step." else empty end),
+              "Heavy-run tests with real locks: \($ran | length) ran, \(($locks | length) - ($ran | length)) skipped. Files: \(if $lockfiles == [] then "none" else $lockfiles | sort | join(", ") end).\n",
+              (if $locks == [] and $unloaded == [] then "No test has \"with real locks\" in its name any more. Update this step.\n" else empty end),
+              "Test files that did not load: \($unloaded | length)\(if $unloaded == [] then "" else " (\($unloaded | sort | join(", ")))" end).\n",
               "All electron tests: \($all | length - ($skipped | length)) ran, \($skipped | length) skipped.\n",
               ($skipped[] | "- \(.fullName)")
-          ' "$RESULTS" | tee -a "$GITHUB_STEP_SUMMARY"
+          ' "$RESULTS" || echo "Could not read the test report."; } | tee -a "$GITHUB_STEP_SUMMARY"
