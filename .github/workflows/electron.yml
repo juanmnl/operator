@@ -51,6 +51,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm rebuild better-sqlite3 node-pty esbuild --foreground-scripts
+          npx --no install-electron
           node -e "require('better-sqlite3'); require('node-pty'); require('esbuild'); console.log('native deps load under node', process.version)"
       - name: Shell typecheck + tests
         working-directory: electron
