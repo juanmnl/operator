@@ -66,7 +66,7 @@ import { ImagePanel } from '../components/session/ImagePanel'
 import { TerminalLinkCard } from '../components/terminal/TerminalLinkCard'
 import { onPanelRequest } from '../lib/terminal-link-card'
 import { startedVisit, endedVisit, type PreviewVisit } from '../lib/preview-port'
-import { openPanelImage, closedPanelImage, type PanelImage } from '../lib/panel-image'
+import { openPanelImage, closedPanelImage, createPanelImageViews, type PanelImage } from '../lib/panel-image'
 import { SidePanelSlot } from '../components/session/SidePanelSlot'
 import { terminalCellWidth } from '../lib/terminal-options'
 import { TOOLBAR_BAND_H } from '../lib/chrome'
@@ -402,6 +402,8 @@ export function DashboardView() {
   // read again (lib/panel-image). In memory only; main reads the file when the tab shows it.
   const [panelImages, setPanelImages] = useState<Record<string, PanelImage>>({})
   const panelImagesRef = useRef(panelImages)
+  // Each session's zoom of its image, outside state so a pinch does not draw the dashboard.
+  const panelImageViews = useMemo(() => createPanelImageViews(), [])
   panelImagesRef.current = panelImages
   const panelImage = activeSessionId ? panelImages[activeSessionId] : undefined
   const panelToggleOff = panelToggleBlocked(activeLayout, designView, !!panelImage)
@@ -567,6 +569,7 @@ export function DashboardView() {
     const sid = activeSessionIdRef.current
     if (!sid) return
     if (r.kind === 'image') {
+      panelImageViews.opened(sid, r.path)
       setPanelImages((prev) => openPanelImage(prev, sid, r.path))
       setPanelOpen(true, { panelTab: 'image' })
       return
@@ -578,10 +581,11 @@ export function DashboardView() {
     const sid = activeSessionIdRef.current
     if (!sid) return
     const patch = afterImageClosed(shownLayout(sessionLayoutsRef.current[sid], designViewRef.current), designViewRef.current)
+    panelImageViews.forget(sid)
     setPanelImages((prev) => closedPanelImage(prev, sid))
     if (patch.panelOpen === false) setPanelOpen(false)
     else if (patch.panelTab) patchLayout(patch)
-  }, [setPanelOpen, patchLayout])
+  }, [setPanelOpen, patchLayout, panelImageViews])
   // Scratch terminal (ShellSheet) — opens as a bottom sheet from the main actions footer. ONE PER
   // SESSION (lib/scratch-shell): main keeps each session's shell and its output, keyed by the lane's
   // key, until the lane or project is closed, the app quits or the shell exits. Shown or hidden is
@@ -8153,7 +8157,7 @@ export function DashboardView() {
             // Preview has to stay in the panel while it slides out, or the panel leaves blank.
             preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession) : undefined}
             design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
-            image={effPanelTab === 'image' && panelImage ? <ImagePanel path={panelImage.path} seq={panelImage.seq} onClose={closePanelImage} /> : undefined}
+            image={effPanelTab === 'image' && panelImage ? <ImagePanel key={activeSessionId} path={panelImage.path} seq={panelImage.seq} onClose={closePanelImage} initialView={activeSessionId ? panelImageViews.get(activeSessionId, panelImage.path) : undefined} onViewChange={(path, view) => { if (activeSessionId) panelImageViews.set(activeSessionId, path, view) }} /> : undefined}
           />
         </>)}
       </SidePanelSlot>

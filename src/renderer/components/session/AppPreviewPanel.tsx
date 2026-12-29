@@ -18,6 +18,7 @@ import { GridSettingsBand } from './GridSettingsBand'
 import { PreviewEditPanel } from './PreviewEditPanel'
 import { cdpEditTransport, iframeEditTransport, usePreviewEdit } from '../../lib/use-preview-edit'
 import { ToolbarIcon, StatusDot } from '../ToolbarIcon'
+import { MediaButton, ZoomableImage } from '../ZoomableImage'
 import { useOverlayTokens } from '../../lib/overlay-tokens'
 import { PREVIEW_FRAME_NAME, PREVIEW_MESSAGE_TAG, previewFrameMessage } from '../../../shared/preview-frame'
 import { ElectronEmptyState, ElectronSourceControls, PreviewElectronCanvas, usePreviewElectron } from './PreviewElectron'
@@ -888,15 +889,31 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           role="dialog"
           aria-label="Note screenshot"
           tabIndex={-1}
-          ref={(el) => el?.focus()}
           onClick={() => setEnlarged(null)}
           onKeyDown={(e) => { if (e.key === 'Escape') setEnlarged(null) }}
           style={{
             position: 'fixed', inset: 0, zIndex: 1000, display: 'grid', placeItems: 'center', outline: 'none',
-            background: 'color-mix(in srgb, var(--bg-terminal) 82%, transparent)', cursor: 'zoom-out',
+            background: 'color-mix(in srgb, var(--bg-terminal) 82%, transparent)',
           }}
         >
-          <img src={enlarged} alt="Note screenshot" style={{ maxWidth: '90vw', maxHeight: '90vh', borderRadius: 6, border: '1px solid var(--border)', boxShadow: 'var(--shadow-panel)' }} />
+          {/* The same viewer as the Image tab, so the screenshot can be zoomed and moved. A click
+              on it no longer closes the dialog (a drag ends in a click); the backdrop, Close and
+              Escape do. */}
+          <div
+            data-shot-enlarged-card
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '90vw', height: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden',
+              background: 'var(--bg-terminal)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-panel)',
+            }}
+          >
+            <ZoomableImage
+              src={enlarged}
+              alt="Note screenshot"
+              autoFocus
+              extra={<MediaButton title="Close the screenshot" text onClick={() => setEnlarged(null)}>Close</MediaButton>}
+            />
+          </div>
         </div>
       )}
       {/* THE BAR — an address group, then a tools group, in that order at every width. `tier`

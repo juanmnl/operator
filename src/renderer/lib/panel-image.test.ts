@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { openPanelImage, closedPanelImage, type PanelImage } from './panel-image'
+import { openPanelImage, closedPanelImage, createPanelImageViews, type PanelImage } from './panel-image'
+import { FIT_VIEW, type ImageView } from './image-zoom'
 
 describe('the image a session has open in the side panel', () => {
   it('a first click opens the path with sequence 1', () => {
@@ -30,5 +31,61 @@ describe('the image a session has open in the side panel', () => {
     const a: Record<string, PanelImage> = openPanelImage({}, 's1', '/tmp/a.png')
     expect(closedPanelImage(a, 's1')).toEqual({})
     expect(closedPanelImage(a, 's9')).toBe(a)
+  })
+})
+
+describe('the zoom of a session\'s image', () => {
+  const zoomed: ImageView = { mode: 'free', scale: 2, cx: 0.3, cy: 0.6 }
+
+  it('is the fit until the user zooms, then what was kept for that path', () => {
+    const views = createPanelImageViews()
+    views.opened('s1', '/tmp/a.png')
+    expect(views.get('s1', '/tmp/a.png')).toBe(FIT_VIEW)
+    views.set('s1', '/tmp/a.png', zoomed)
+    expect(views.get('s1', '/tmp/a.png')).toBe(zoomed)
+  })
+
+  it('the same path clicked again keeps its zoom', () => {
+    const views = createPanelImageViews()
+    views.opened('s1', '/tmp/a.png')
+    views.set('s1', '/tmp/a.png', zoomed)
+    views.opened('s1', '/tmp/a.png')
+    expect(views.get('s1', '/tmp/a.png')).toBe(zoomed)
+  })
+
+  it('another path starts from the fit, and going back to the first does too', () => {
+    const views = createPanelImageViews()
+    views.opened('s1', '/tmp/a.png')
+    views.set('s1', '/tmp/a.png', zoomed)
+    views.opened('s1', '/tmp/b.png')
+    expect(views.get('s1', '/tmp/b.png')).toBe(FIT_VIEW)
+    views.opened('s1', '/tmp/a.png')
+    expect(views.get('s1', '/tmp/a.png')).toBe(FIT_VIEW)
+  })
+
+  it('a late write for the path the session no longer shows is dropped', () => {
+    const views = createPanelImageViews()
+    views.opened('s1', '/tmp/a.png')
+    views.opened('s1', '/tmp/b.png')
+    views.set('s1', '/tmp/a.png', zoomed)
+    expect(views.get('s1', '/tmp/b.png')).toBe(FIT_VIEW)
+    expect(views.get('s1', '/tmp/a.png')).toBe(FIT_VIEW)
+  })
+
+  it('sessions are separate, and closing forgets the zoom', () => {
+    const views = createPanelImageViews()
+    views.opened('s1', '/tmp/a.png')
+    views.opened('s2', '/tmp/a.png')
+    views.set('s1', '/tmp/a.png', zoomed)
+    expect(views.get('s2', '/tmp/a.png')).toBe(FIT_VIEW)
+    views.forget('s1')
+    views.opened('s1', '/tmp/a.png')
+    expect(views.get('s1', '/tmp/a.png')).toBe(FIT_VIEW)
+  })
+
+  it('a write before any open is dropped', () => {
+    const views = createPanelImageViews()
+    views.set('s1', '/tmp/a.png', zoomed)
+    expect(views.get('s1', '/tmp/a.png')).toBe(FIT_VIEW)
   })
 })
