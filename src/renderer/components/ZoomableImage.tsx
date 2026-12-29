@@ -320,6 +320,9 @@ export function MediaButton({ title, onClick, text = false, pressed, disabled = 
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       style={{
+        // Positioned, because the focus ring (.media-focusable::after in styles.css) is laid out
+        // against the nearest positioned ancestor and must be this button.
+        position: 'relative',
         flexShrink: 0, height: 22, minWidth: 22, padding: text ? '0 var(--sp-4)' : 0,
         display: 'grid', placeItems: 'center', border: 'none', outline: 'none',
         cursor: disabled ? 'default' : 'pointer',

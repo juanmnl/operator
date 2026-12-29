@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { ZoomableImage } from './ZoomableImage'
+import { MediaButton, ZoomableImage } from './ZoomableImage'
 import type { ImageView, Size } from '../lib/image-zoom'
 
 // THE REAL VIEWER, rendered and driven with wheel, pointer and key events. jsdom lays nothing out,
@@ -317,6 +317,16 @@ describe('the controls', () => {
     await frame()
     expect(plus.defaultPrevented).toBe(true)
     expect(percent()).toBe('25%')
+  })
+
+  // Review #6061 M2: the ring is an absolutely placed layer, so an unpositioned button drew it
+  // around the nearest positioned ancestor (the whole panel).
+  it('every element that draws the focus ring is positioned, so the ring is its own size', async () => {
+    await mount({ extra: h(MediaButton, { title: 'Close the screenshot', text: true, onClick: () => {}, children: 'Close' }) })
+    await load(WIDE)
+    const ringed = [...host.querySelectorAll<HTMLElement>('.media-focusable')]
+    expect(ringed.length).toBe(6)
+    for (const el of ringed) expect(el.style.position, el.title || 'the image box').toBe('relative')
   })
 
   it('the buttons stop at the limits', async () => {

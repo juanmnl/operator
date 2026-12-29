@@ -109,6 +109,16 @@ describe('the Image tab', () => {
     expect(order).toEqual(['header', 'viewer'])
   })
 
+  it('the header buttons draw their focus ring at their own size (Review #6061 M2)', async () => {
+    await openAt('s1', '/tmp/shot.png')
+    const header = [...host.querySelectorAll<HTMLButtonElement>('[data-image-panel] button')].filter((b) => !b.dataset.zoom)
+    expect(header.map((b) => b.title)).toEqual(['Open in the system viewer', 'Close the image'])
+    for (const b of header) {
+      expect(b.className).toBe('media-focusable')
+      expect(b.style.position).toBe('relative')
+    }
+  })
+
   it('the same image clicked twice reads the file again and keeps the zoom', async () => {
     await openAt('s1', '/tmp/shot.png')
     await zoomIn(3)

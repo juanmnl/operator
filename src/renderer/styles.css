@@ -44,13 +44,16 @@
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-/* The zoomable image's box. The ring is a layer over the image: the image is positioned inside
-   the box and is painted over the box's own outline or inset shadow. */
-.media-focusable { outline: none; }
+/* The zoomable image's box and the buttons around it (MediaButton). The ring is a layer over the
+   element: the image is positioned inside its box and is painted over the box's own outline or
+   inset shadow. The layer is laid out against the element itself, so the element is positioned;
+   the rule here covers any user of the class that does not set a position of its own. */
+.media-focusable { outline: none; position: relative; }
 .media-focusable:focus-visible::after {
   content: '';
   position: absolute;
   inset: 0;
+  border-radius: inherit;
   box-shadow: inset 0 0 0 1px var(--accent);
   pointer-events: none;
 }
