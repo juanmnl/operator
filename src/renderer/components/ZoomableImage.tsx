@@ -311,8 +311,11 @@ export function MediaButton({ title, onClick, text = false, pressed, disabled = 
       title={title}
       aria-label={title}
       aria-pressed={pressed}
-      disabled={disabled}
-      onClick={onClick}
+      // Not the `disabled` attribute: a button that reaches its limit while it has focus (zoom in
+      // at the maximum) would lose focus to the page, and the keys this viewer handles, and its
+      // dialog's Escape, would stop working. It stays focusable and its click does nothing.
+      aria-disabled={disabled || undefined}
+      onClick={() => { if (!disabled) onClick() }}
       onDoubleClick={(e) => e.stopPropagation()}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}

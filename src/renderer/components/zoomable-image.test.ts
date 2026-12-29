@@ -141,7 +141,7 @@ describe('the default view', () => {
     await mount()
     expect(img().style.maxWidth).toBe('100%')
     expect(percent()).toBe('')
-    for (const b of ['in', 'out', 'fit', 'actual']) expect(button(b).disabled).toBe(true)
+    for (const b of ['in', 'out', 'fit', 'actual']) expect(button(b).getAttribute('aria-disabled')).toBe('true')
   })
 })
 
@@ -287,15 +287,47 @@ describe('the controls', () => {
     expect(box().getAttribute('data-zoom-mode')).toBe('fit')
   })
 
+  // Review #6061 M1. A browser moves focus to the page when the focused button becomes `disabled`;
+  // jsdom does not, so what is checked is the cause (the attribute) and what depends on it: the
+  // button is still the focused element, the keys still act from it, and its click does nothing.
+  it('a button that reaches its limit keeps focus, and the keys still work from it', async () => {
+    await mount()
+    await load(WIDE)
+    button('in').focus()
+    for (let i = 0; i < 20; i++) { await click(button('in')); await frame() }
+    expect(percent()).toBe('800%')
+    expect(button('in').disabled).toBe(false)
+    expect(button('in').getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(button('in'))
+    await click(button('in'))
+    await frame()
+    expect(percent()).toBe('800%')
+    const minus = key({ key: '-', metaKey: true }, document.activeElement!)
+    await frame()
+    expect(minus.defaultPrevented).toBe(true)
+    expect(percent()).toBe('600%')
+    expect(button('in').getAttribute('aria-disabled')).toBeNull()
+
+    button('out').focus()
+    for (let i = 0; i < 20; i++) { await click(button('out')); await frame() }
+    expect(percent()).toBe('10%')
+    expect(button('out').disabled).toBe(false)
+    expect(document.activeElement).toBe(button('out'))
+    const plus = key({ key: '=', metaKey: true }, document.activeElement!)
+    await frame()
+    expect(plus.defaultPrevented).toBe(true)
+    expect(percent()).toBe('25%')
+  })
+
   it('the buttons stop at the limits', async () => {
     await mount()
     await load(WIDE)
     for (let i = 0; i < 20; i++) { await click(button('in')); await frame() }
     expect(percent()).toBe('800%')
-    expect(button('in').disabled).toBe(true)
+    expect(button('in').getAttribute('aria-disabled')).toBe('true')
     for (let i = 0; i < 20; i++) { await click(button('out')); await frame() }
     expect(percent()).toBe('10%')
-    expect(button('out').disabled).toBe(true)
+    expect(button('out').getAttribute('aria-disabled')).toBe('true')
   })
 
   it('no two controls share a drawing or a word', async () => {
@@ -470,7 +502,7 @@ describe('a very large image (main allows 100 million pixels)', () => {
     await mount()
     await load(HUGE)
     expect(percent()).toBe('3.8%')
-    expect(button('out').disabled).toBe(true)
+    expect(button('out').getAttribute('aria-disabled')).toBe('true')
     for (let i = 0; i < 20; i++) { await click(button('in')); await frame() }
     expect(percent()).toBe('800%')
   })
@@ -482,7 +514,7 @@ describe('a small image at high zoom', () => {
     await load({ w: 16, h: 16 })
     expect(percent()).toBe('100%')
     expect(img().style.imageRendering).toBe('auto')
-    expect(button('actual').disabled).toBe(true)
+    expect(button('actual').getAttribute('aria-disabled')).toBe('true')
     await click(button('in'))
     await frame()
     expect(percent()).toBe('150%')
