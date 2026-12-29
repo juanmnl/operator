@@ -29,7 +29,7 @@ describe('M4: an image link clicked again is read again', () => {
   })
 
   it('DashboardView hands the sequence number to ImagePanel', () => {
-    expect(source('DashboardView.tsx')).toMatch(/<ImagePanel path=\{panelImage\.path\} seq=\{panelImage\.seq\}/)
+    expect(source('DashboardView.tsx')).toMatch(/<ImagePanel [^>]*?path=\{panelImage\.path\} seq=\{panelImage\.seq\}/)
   })
 
   it('ImagePanel reads the file when the path or the sequence number changes', () => {
@@ -40,6 +40,7 @@ describe('M4: an image link clicked again is read again', () => {
 })
 
 describe('M5: the card and the panel show main\'s refusal for size, and draw nothing for it', () => {
+  // The panel draws its picture through ZoomableImage (zoom and pan); the card through an <img>.
   for (const name of ['TerminalLinkCard.tsx', 'ImagePanel.tsx']) {
     it(`${name} takes the message from imageRefusalText and treats both size refusals alike`, () => {
       const src = source(name)
@@ -47,7 +48,7 @@ describe('M5: the card and the panel show main\'s refusal for size, and draw not
       expect(src).toMatch(/imageRefusalText\(preview\)/)
       expect(src).not.toMatch(/reason === 'too-large'/)
       // The picture is drawn only from an accepted preview.
-      expect(src).toMatch(/\{preview\?\.ok && [^<]*\(\s*<img/)
+      expect(src).toMatch(/\{preview\?\.ok && [^<]*\(\s*<(?:img|ZoomableImage)/)
     })
   }
 })
@@ -84,8 +85,8 @@ describe('L5: a file that exists is not "File not found", and a file that is no 
 
     it(`${name} replaces a picture that fails to load with a line of text`, () => {
       const src = source(name)
-      expect(src).toMatch(/<img\s[^<]*?onError=\{\(\) => setBroken\(true\)\}/)
-      expect(src).toMatch(/\{preview\?\.ok && !broken && \(\s*<img/)
+      expect(src).toMatch(/<(?:img|ZoomableImage)\s[^<]*?onError=\{\(\) => setBroken\(true\)\}/)
+      expect(src).toMatch(/\{preview\?\.ok && !broken && \(\s*<(?:img|ZoomableImage)/)
       expect(src).toContain('IMAGE_UNDECODABLE_TEXT}')
     })
   }

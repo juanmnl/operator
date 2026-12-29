@@ -10,9 +10,10 @@
 //
 // Two verbs never share a glyph: `back` is a chevron (address history), `root` is a return arrow
 // (go to `/`), `reload` is a circular arrow, `camera` is the screenshot, `external` leaves the app
-// (browser, system viewer) and `panel` opens in the side panel.
+// (browser, system viewer) and `panel` opens in the side panel. `zoom-in` and `zoom-out` are a
+// magnifier with a plus or a minus inside: a bare plus is "add" elsewhere in the app (the rail).
 
-export type ToolbarIconName = 'back' | 'forward' | 'reload' | 'root' | 'external' | 'camera' | 'caret-down' | 'caret-up' | 'panel'
+export type ToolbarIconName = 'back' | 'forward' | 'reload' | 'root' | 'external' | 'camera' | 'caret-down' | 'caret-up' | 'panel' | 'zoom-in' | 'zoom-out'
 
 const PATHS: Record<ToolbarIconName, string[]> = {
   back: ['M10 3.5 5.5 8 10 12.5'],
@@ -31,6 +32,9 @@ const PATHS: Record<ToolbarIconName, string[]> = {
   // A window with a column down its right side: show it in the side panel. The session
   // toolbar's panel toggle is the same drawing.
   panel: ['M4 3.5H12A1 1 0 0 1 13 4.5V11.5A1 1 0 0 1 12 12.5H4A1 1 0 0 1 3 11.5V4.5A1 1 0 0 1 4 3.5Z', 'M9.5 3.5V12.5'],
+  // A magnifier, its handle to the bottom right, with the sign inside the lens.
+  'zoom-in': ['M10.5 7A3.5 3.5 0 1 1 3.5 7A3.5 3.5 0 1 1 10.5 7', 'M9.6 9.6 12.8 12.8', 'M5.4 7H8.6', 'M7 5.4V8.6'],
+  'zoom-out': ['M10.5 7A3.5 3.5 0 1 1 3.5 7A3.5 3.5 0 1 1 10.5 7', 'M9.6 9.6 12.8 12.8', 'M5.4 7H8.6'],
 }
 
 export const TOOLBAR_ICON_NAMES = Object.keys(PATHS) as ToolbarIconName[]

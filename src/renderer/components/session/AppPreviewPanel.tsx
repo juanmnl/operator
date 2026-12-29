@@ -18,6 +18,7 @@ import { GridSettingsBand } from './GridSettingsBand'
 import { PreviewEditPanel } from './PreviewEditPanel'
 import { cdpEditTransport, iframeEditTransport, usePreviewEdit } from '../../lib/use-preview-edit'
 import { ToolbarIcon, StatusDot } from '../ToolbarIcon'
+import { MediaButton, ZoomableImage } from '../ZoomableImage'
 import { useOverlayTokens } from '../../lib/overlay-tokens'
 import { PREVIEW_FRAME_NAME, PREVIEW_MESSAGE_TAG, previewFrameMessage } from '../../../shared/preview-frame'
 import { ElectronEmptyState, ElectronSourceControls, PreviewElectronCanvas, usePreviewElectron } from './PreviewElectron'
@@ -271,6 +272,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const [capturing, setCapturing] = useState(false)
   /** A note's screenshot, full size, over the window. */
   const [enlarged, setEnlarged] = useState<string | null>(null)
+  /** Whether the press now held began on the enlarged screenshot's backdrop. */
+  const enlargedPressRef = useRef(false)
   const shotProj = shotProject(projectId)
   // CSS CONTROLS (v1): the element the inspector picked, edited from a panel under the stage.
   const dragRef = useRef<null | { x0: number; y0: number }>(null)
@@ -888,15 +891,37 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           role="dialog"
           aria-label="Note screenshot"
           tabIndex={-1}
-          ref={(el) => el?.focus()}
-          onClick={() => setEnlarged(null)}
+          // Only a click that began and ended on the backdrop closes. A press on the screenshot
+          // released out here ends in a click on this element too, and is the end of a drag.
+          onMouseDown={(e) => { enlargedPressRef.current = e.target === e.currentTarget }}
+          onClick={(e) => {
+            const onBackdrop = enlargedPressRef.current && e.target === e.currentTarget
+            enlargedPressRef.current = false
+            if (onBackdrop) setEnlarged(null)
+          }}
           onKeyDown={(e) => { if (e.key === 'Escape') setEnlarged(null) }}
           style={{
             position: 'fixed', inset: 0, zIndex: 1000, display: 'grid', placeItems: 'center', outline: 'none',
-            background: 'color-mix(in srgb, var(--bg-terminal) 82%, transparent)', cursor: 'zoom-out',
+            background: 'color-mix(in srgb, var(--bg-terminal) 82%, transparent)',
           }}
         >
-          <img src={enlarged} alt="Note screenshot" style={{ maxWidth: '90vw', maxHeight: '90vh', borderRadius: 6, border: '1px solid var(--border)', boxShadow: 'var(--shadow-panel)' }} />
+          {/* The same viewer as the Image tab, so the screenshot can be zoomed and moved. A click
+              on it no longer closes the dialog (a drag ends in a click); the backdrop, Close and
+              Escape do. */}
+          <div
+            data-shot-enlarged-card
+            style={{
+              width: '90vw', height: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden',
+              background: 'var(--bg-terminal)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-panel)',
+            }}
+          >
+            <ZoomableImage
+              src={enlarged}
+              alt="Note screenshot"
+              autoFocus
+              extra={<MediaButton title="Close the screenshot" text onClick={() => setEnlarged(null)}>Close</MediaButton>}
+            />
+          </div>
         </div>
       )}
       {/* THE BAR — an address group, then a tools group, in that order at every width. `tier`
@@ -1413,6 +1438,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           {annotating && (
             <div
               ref={overlayRef}
+              data-annotate-overlay
               onMouseDown={onOverlayDown}
               onMouseMove={onOverlayMove}
               onMouseUp={onOverlayUp}

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ToolbarIcon } from '../ToolbarIcon'
+import { MediaButton, ZoomableImage } from '../ZoomableImage'
+import type { ImageView } from '../../lib/image-zoom'
 import { tildePath } from '../../lib/format'
 import { IMAGE_UNDECODABLE_TEXT, imageMetaText, imageRefusalText, isTooLarge, type ImagePreview } from '../../../shared/image-preview'
 
@@ -10,12 +12,24 @@ import { IMAGE_UNDECODABLE_TEXT, imageMetaText, imageRefusalText, isTooLarge, ty
 //
 // The header says what the file is and holds the two things to do with it: open it in the system
 // viewer (the `external` glyph, as everywhere the app hands something to the system) and close
-// the tab (a word, so it shares a glyph with nothing).
+// the tab (a word, so it shares a glyph with nothing). The bar under it is the zoom
+// (components/ZoomableImage): out, the percentage, in, Fit and 1:1.
+//
+// THE ZOOM BELONGS TO THE PATH. `initialView` is what the owner kept for this path
+// (lib/panel-image) and `onViewChange` hands each new view back with the path it is for. The
+// viewer is keyed by the path, so another image starts from `initialView` for that path, which
+// is the fit. The same path read again (`seq`) keeps its view.
 
 // `seq` goes up each time a link to an image is clicked (lib/panel-image). The file is read again
 // on every change of it, so a path the agent wrote again shows the new picture.
 
-export function ImagePanel({ path, seq, onClose }: { path: string; seq: number; onClose: () => void }) {
+export function ImagePanel({ path, seq, onClose, initialView, onViewChange }: {
+  path: string
+  seq: number
+  onClose: () => void
+  initialView?: ImageView
+  onViewChange?: (path: string, view: ImageView) => void
+}) {
   const [preview, setPreview] = useState<ImagePreview | null>(null)
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null)
   // The <img> could not decode the bytes main returned (a text file named `.png`).
@@ -61,28 +75,31 @@ export function ImagePanel({ path, seq, onClose }: { path: string; seq: number; 
           </div>
         </div>
         {!missing && (
-          <HeaderButton title="Open in the system viewer" onClick={() => { void window.operator?.imageOpenSystem?.(path) }}>
+          <MediaButton title="Open in the system viewer" onClick={() => { void window.operator?.imageOpenSystem?.(path) }}>
             <ToolbarIcon name="external" />
-          </HeaderButton>
+          </MediaButton>
         )}
-        <HeaderButton title="Close the image" onClick={onClose} text>Close</HeaderButton>
+        <MediaButton title="Close the image" onClick={onClose} text>Close</MediaButton>
       </div>
 
-      <div style={{
-        flex: 1, minHeight: 0, minWidth: 0, display: 'grid', placeItems: 'center',
-        padding: 'var(--sp-5)', overflow: 'hidden',
-      }}>
-        {preview?.ok && !broken && (
-          <img
-            src={preview.dataUrl}
-            alt={name}
-            draggable={false}
-            onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-            onError={() => setBroken(true)}
-            style={{ maxWidth: '100%', maxHeight: '100%', minWidth: 0, minHeight: 0, objectFit: 'contain', display: 'block' }}
-          />
-        )}
-        {(missing || tooLarge || broken) && (
+      {preview?.ok && !broken && (
+        <ZoomableImage
+          key={path}
+          src={preview.dataUrl}
+          alt={name}
+          sizeHint={preview.width && preview.height ? { w: preview.width, h: preview.height } : null}
+          initialView={initialView}
+          onViewChange={(view) => onViewChange?.(path, view)}
+          onNatural={setNatural}
+          onError={() => setBroken(true)}
+        />
+      )}
+
+      {(missing || tooLarge || broken) && (
+        <div style={{
+          flex: 1, minHeight: 0, minWidth: 0, display: 'grid', placeItems: 'center',
+          padding: 'var(--sp-5)', overflow: 'hidden',
+        }}>
           <div data-image-panel-state={preview && !preview.ok ? preview.reason : 'undecodable'} style={{ maxWidth: 320, textAlign: 'center', fontFamily: 'var(--font-mono)', lineHeight: 1.5 }}>
             <div style={{ fontSize: 'var(--text-sm)', color: 'var(--fg)' }}>
               {preview && !preview.ok ? imageRefusalText(preview) : IMAGE_UNDECODABLE_TEXT}
@@ -91,30 +108,8 @@ export function ImagePanel({ path, seq, onClose }: { path: string; seq: number; 
               {tildePath(path)}
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
-  )
-}
-
-function HeaderButton({ title, onClick, text = false, children }: { title: string; onClick: () => void; text?: boolean; children: React.ReactNode }) {
-  const [hover, setHover] = useState(false)
-  return (
-    <button
-      title={title}
-      aria-label={title}
-      onClick={onClick}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      style={{
-        flexShrink: 0, height: 22, minWidth: 22, padding: text ? '0 var(--sp-4)' : 0,
-        display: 'grid', placeItems: 'center', border: 'none', outline: 'none', cursor: 'pointer',
-        borderRadius: 'var(--radius-xs)', background: hover ? 'var(--overlay-subtle)' : 'transparent',
-        color: hover ? 'var(--fg)' : text ? 'color-mix(in srgb, var(--fg) 72%, transparent)' : 'var(--fg-muted)',
-        fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', lineHeight: 1,
-      }}
-    >
-      {children}
-    </button>
   )
 }
