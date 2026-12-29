@@ -266,6 +266,31 @@ describe('dragging', () => {
     expect(drawn()).toMatchObject({ x: 0, y: 0 })
   })
 
+  // Review #6061 L2: a press on a fitted image released outside the box ended in a click on the
+  // element both were inside. With the pointer captured, the release and its click stay here.
+  it('captures the pointer on every press, also when the image cannot move', async () => {
+    const proto = HTMLElement.prototype as unknown as { setPointerCapture?: (id: number) => void }
+    const had = Object.getOwnPropertyDescriptor(proto, 'setPointerCapture')
+    const captured: Array<[Element, number]> = []
+    proto.setPointerCapture = function (this: Element, id: number) { captured.push([this, id]) }
+    try {
+      await mount()
+      await load(WIDE)
+      expect(box().getAttribute('data-zoom-mode')).toBe('fit')
+      await act(async () => { pointer('pointerdown', 300, 200) })
+      expect(captured).toEqual([[box(), 1]])
+      await act(async () => { pointer('pointerup', 900, 900) })
+      await click(button('actual'))
+      await frame()
+      await act(async () => { pointer('pointerdown', 300, 200) })
+      expect(captured.length).toBe(2)
+      await act(async () => { pointer('pointerup', 300, 200) })
+    } finally {
+      if (had) Object.defineProperty(proto, 'setPointerCapture', had)
+      else delete proto.setPointerCapture
+    }
+  })
+
   it('a fitted image does not move', async () => {
     await mount()
     await load(WIDE)

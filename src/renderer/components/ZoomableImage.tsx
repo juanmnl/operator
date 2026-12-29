@@ -167,9 +167,13 @@ export function ZoomableImage({ src, alt, sizeHint, initialView, onViewChange, o
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
     e.currentTarget.focus({ preventScroll: true })
+    // Captured whether or not the image can move: the release, and the click that follows it,
+    // then belong to this box even when the pointer has left it. Without that, a press on a
+    // fitted image released outside ended in a click on whatever both were inside (a dialog's
+    // backdrop, which closes it).
+    try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* no capture: the move events still arrive while over the box */ }
     if (!canPan) return
     drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY }
-    try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* no capture: the move events still arrive while over the box */ }
     setDragging(true)
   }
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {

@@ -272,6 +272,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const [capturing, setCapturing] = useState(false)
   /** A note's screenshot, full size, over the window. */
   const [enlarged, setEnlarged] = useState<string | null>(null)
+  /** Whether the press now held began on the enlarged screenshot's backdrop. */
+  const enlargedPressRef = useRef(false)
   const shotProj = shotProject(projectId)
   // CSS CONTROLS (v1): the element the inspector picked, edited from a panel under the stage.
   const dragRef = useRef<null | { x0: number; y0: number }>(null)
@@ -889,7 +891,14 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           role="dialog"
           aria-label="Note screenshot"
           tabIndex={-1}
-          onClick={() => setEnlarged(null)}
+          // Only a click that began and ended on the backdrop closes. A press on the screenshot
+          // released out here ends in a click on this element too, and is the end of a drag.
+          onMouseDown={(e) => { enlargedPressRef.current = e.target === e.currentTarget }}
+          onClick={(e) => {
+            const onBackdrop = enlargedPressRef.current && e.target === e.currentTarget
+            enlargedPressRef.current = false
+            if (onBackdrop) setEnlarged(null)
+          }}
           onKeyDown={(e) => { if (e.key === 'Escape') setEnlarged(null) }}
           style={{
             position: 'fixed', inset: 0, zIndex: 1000, display: 'grid', placeItems: 'center', outline: 'none',
@@ -901,7 +910,6 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               Escape do. */}
           <div
             data-shot-enlarged-card
-            onClick={(e) => e.stopPropagation()}
             style={{
               width: '90vw', height: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden',
               background: 'var(--bg-terminal)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-panel)',
@@ -1430,6 +1438,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           {annotating && (
             <div
               ref={overlayRef}
+              data-annotate-overlay
               onMouseDown={onOverlayDown}
               onMouseMove={onOverlayMove}
               onMouseUp={onOverlayUp}
