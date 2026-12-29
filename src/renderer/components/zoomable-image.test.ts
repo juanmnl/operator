@@ -38,7 +38,7 @@ beforeEach(() => {
     protoSaved[k] = Object.getOwnPropertyDescriptor(HTMLElement.prototype, k)
     Object.defineProperty(HTMLElement.prototype, k, {
       configurable: true,
-      get(this: HTMLElement) { return isBox(this) ? (k === 'clientWidth' ? boxSize.w : boxSize.h) : 0 },
+      get(this: HTMLElement) { return isBox(this) ? Math.round(k === 'clientWidth' ? boxSize.w : boxSize.h) : 0 },
     })
   }
   protoSaved.rect = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'getBoundingClientRect')
@@ -289,6 +289,19 @@ describe('dragging', () => {
       if (had) Object.defineProperty(proto, 'setPointerCapture', had)
       else delete proto.setPointerCapture
     }
+  })
+
+  // Review #6061, nit: clientWidth and clientHeight are whole numbers, the box need not be.
+  it('in a box a fraction of a pixel larger than its whole-number size, the far edge is still covered', async () => {
+    boxSize = { w: 426.4, h: 552.4 }
+    await mount()
+    await load(WIDE)
+    await click(button('actual'))
+    await frame()
+    await drag(-1e5, -1e5)
+    const d = drawn()
+    expect(d.x + d.w).toBeGreaterThanOrEqual(426.4)
+    expect(d.y + d.h).toBeGreaterThanOrEqual(552.4)
   })
 
   it('a fitted image does not move', async () => {

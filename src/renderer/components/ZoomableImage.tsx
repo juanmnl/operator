@@ -103,8 +103,12 @@ export function ZoomableImage({ src, alt, sizeHint, initialView, onViewChange, o
     const el = boxRef.current
     if (!el) return
     const measure = () => setBox((prev) => {
-      const w = el.clientWidth
-      const h = el.clientHeight
+      // clientWidth is a whole number and the box may be a fraction wider (552.6 px in a panel
+      // whose height is a share of the window). Rounded up, so an image at its limit covers the
+      // whole box instead of leaving up to half a pixel of background at the far edge.
+      const r = el.getBoundingClientRect()
+      const w = Math.max(el.clientWidth, Math.ceil(r.width))
+      const h = Math.max(el.clientHeight, Math.ceil(r.height))
       return prev && prev.w === w && prev.h === h ? prev : { w, h, pad: FIT_PAD }
     })
     measure()
