@@ -137,6 +137,22 @@ describe('the default view', () => {
     expect(drawn().w / drawn().h).toBeCloseTo(0.75)
   })
 
+  // Review #6061 L1: on a tab switch the viewer is mounted again with the saved view and the
+  // header's size, which for a rotated photograph is the unrotated one.
+  it('a saved view of a rotated photograph is not moved before the image has loaded', async () => {
+    const seen: ImageView[] = []
+    const saved: ImageView = { mode: 'free', scale: 0.12, cx: 0.5, cy: 0.55 }
+    await mount({ sizeHint: { w: 4000, h: 3000 }, initialView: saved, onViewChange: (v) => seen.push(v) })
+    await frame()
+    await frame()
+    expect(seen).toEqual([])
+    await load({ w: 3000, h: 4000 })
+    await frame()
+    // 360 x 480 in a 600 x 400 box: centred across, and the saved point 55% down at the middle.
+    expect(drawn()).toEqual({ x: 120, y: -64, w: 360, h: 480 })
+    expect(seen).toEqual([])
+  })
+
   it('before any size is known the image is fitted by CSS and the controls are off', async () => {
     await mount()
     expect(img().style.maxWidth).toBe('100%')

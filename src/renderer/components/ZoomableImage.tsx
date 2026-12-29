@@ -113,12 +113,16 @@ export function ZoomableImage({ src, alt, sizeHint, initialView, onViewChange, o
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
+  // Only once the image has loaded. Until then the size may be the one in the file's header, which
+  // for a rotated photograph has width and height the other way round: limiting a saved view
+  // against it moved the view, and the moved view replaced the saved one.
+  const hasLoaded = !!loaded
   useEffect(() => {
     const g = geomRef.current
-    if (!g) return
+    if (!g || !hasLoaded) return
     const next = normalised(viewRef.current, g.img, g.box)
     if (JSON.stringify(next) !== JSON.stringify(viewRef.current)) apply(next)
-  }, [img?.w, img?.h, box?.w, box?.h, apply])
+  }, [hasLoaded, img?.w, img?.h, box?.w, box?.h, apply])
 
   useEffect(() => { if (autoFocus) boxRef.current?.focus() }, [autoFocus])
 
