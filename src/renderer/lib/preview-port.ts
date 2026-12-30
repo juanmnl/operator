@@ -94,6 +94,29 @@ function normalizePath(p: string): string {
   return p.startsWith('/') ? p : `/${p}`
 }
 
+/** Does the typed text say which page, or only which server? `5173` names no page; `5173/` names
+ *  the root. An `http:` address on this machine follows the same rule. */
+const namesPath = (raw: string): boolean =>
+  raw.trim().replace(/^http:\/\//i, '').replace(/^(?:(?:localhost|127\.0\.0\.1):)?\d+/i, '') !== ''
+
+/** What "Set port…" stores for what was typed. The server (`pin`) and the path are stored apart, so
+ *  a typed path goes to the path's own place: left inside the pin it was never loaded, because
+ *  the Preview takes the path from there.
+ *
+ *    `5173`            the server; the lane's path is carried over
+ *    `5173/admin`      the server and the path
+ *    `/admin`          the path; the pinned server stays, or the lane's own when none is pinned
+ *    `https://app.co`  an address taken whole; the lane's path is kept for the way back
+ *    nothing           no pin; the path stays */
+export function typedPin(raw: string, stored: { pin: string | null; path: string }): { pin: string | null; path: string } {
+  if (!raw.trim()) return { pin: null, path: stored.path }
+  const t = parseTarget(raw)
+  if (t.url) return { pin: t.url, path: stored.path }
+  if (t.port != null) return { pin: String(t.port), path: namesPath(raw) ? t.path : stored.path }
+  const pinned = stored.pin ? parseTarget(stored.pin).port : undefined
+  return { pin: pinned != null ? String(pinned) : null, path: t.path }
+}
+
 // A VISIT: a URL opened from a link in the lane's terminal.
 //
 // It is shown in the Preview WITHOUT becoming the lane's pin. The first version wrote the clicked

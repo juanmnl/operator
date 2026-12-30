@@ -123,6 +123,7 @@ export function CommandPalette({ actions, onClose }: CommandPaletteProps) {
 
   return (
     <div
+      data-command-palette
       onClick={onClose}
       style={{
         position: 'fixed', inset: 0, zIndex: 1000,

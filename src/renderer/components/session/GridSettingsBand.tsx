@@ -93,7 +93,7 @@ export function GridSettingsBand({ spec, pageW, savedTo, onChange, onDone }: {
         </span>
         {layout.autoColumns != null && <span style={{ color: 'var(--fg-muted)' }}>Auto → {layout.autoColumns}</span>}
         <span style={{ color: 'var(--fg-muted)' }}>
-          · {savedTo ? `Saved to ${savedTo}` : 'Not saved — this session has no project'}
+          · {savedTo ? `Saved to ${savedTo}` : 'Not saved — this lane has no project'}
         </span>
       </span>
 

@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { forgetHeld } from '../../lib/preview-held'
 import { AppPreviewPanel } from './AppPreviewPanel'
+import { DEFAULT_PREVIEW_VIEW } from '../../lib/session-layout'
 
 // A NOTE'S SCREENSHOT AT FULL SIZE, in the real Preview panel. The dialog holds the zoomable viewer,
 // where a press on the picture starts a drag, so a click on the picture no longer closes it. This
@@ -53,7 +55,7 @@ beforeEach(async () => {
   document.body.appendChild(host)
   root = createRoot(host)
   await act(async () => {
-    root.render(h(AppPreviewPanel, { url: 'http://localhost:5173/', storageKey: 'test-enlarged-shot', annotate: true, onDispatch: (...a: unknown[]) => { dispatched.push(a) } }))
+    root.render(h(AppPreviewPanel, { url: 'http://localhost:5173/', storageKey: 'test-enlarged-shot', view: { ...DEFAULT_PREVIEW_VIEW, mode: 'annotate' }, onDispatch: (...a: unknown[]) => { dispatched.push(a) } }))
   })
   await settle()
   const overlay = host.querySelector('[data-annotate-overlay]')
@@ -71,6 +73,7 @@ afterEach(() => {
   for (const k of Object.keys(saved)) g[k] = saved[k]
   if (rectSaved) Object.defineProperty(Element.prototype, 'getBoundingClientRect', rectSaved)
   delete (window as { operator?: unknown }).operator
+  forgetHeld()
   localStorage.clear()
 })
 

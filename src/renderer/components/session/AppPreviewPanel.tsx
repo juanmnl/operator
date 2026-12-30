@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { type Annotation, loadAnnotations, saveAnnotations, composeMessage, shotPaths, ANNOTATION_GEOM_VERSION } from '../../lib/annotations'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type Annotation, loadAnnotations, notesOnRoute, saveAnnotations, composeMessage, shotPaths, ANNOTATION_GEOM_VERSION } from '../../lib/annotations'
+import { NOTE_CARD_W, noteCardPlace } from '../../lib/preview-note-card'
+import { heldDrafts, heldPicks, pickTaken, type HeldByLane } from '../../lib/preview-held'
+import { DEFAULT_PREVIEW_VIEW, type PreviewView } from '../../lib/session-layout'
+import { holdEscape } from '../../lib/preview-picker-escape'
 import { annotationTargets, pickShotRequest, pickTargets, withScreenshot, shotProject, parseRgb, pageToStage } from '../../lib/preview-shot'
-import { pickPreviewUrl, pickPreviewPort, portOf, parseTarget, formatTarget, evidenceLabel, isWarnEvidence, EMPTY_TARGET, shownTarget, visitIsRedundant, type PreviewVisit } from '../../lib/preview-port'
+import { pickPreviewUrl, pickPreviewPort, portOf, parseTarget, typedPin, evidenceLabel, isWarnEvidence, EMPTY_TARGET, shownTarget, visitIsRedundant, type PreviewVisit } from '../../lib/preview-port'
 import {
   emptyHistory, pushEntry, goBack, goForward, canGoBack, canGoForward, currentEntry,
   type PreviewHistory,
@@ -32,8 +36,7 @@ import { fitFrame } from '../../lib/preview-electron'
 // actually answering. A manual port box pins a specific one when the guess is wrong.
 
 type Reach = 'checking' | 'up' | 'down'
-type Preset = 'fit' | 375 | 768 | 1280
-const PRESETS: { id: Preset; label: string }[] = [
+const PRESETS: { id: PreviewView['width']; label: string }[] = [
   { id: 'fit', label: 'Fit' },
   { id: 375, label: '375' },
   { id: 768, label: '768' },
@@ -81,6 +84,14 @@ function useLaneValue<T>(key: string | null | undefined, read: (key: string | nu
   return [value, set]
 }
 
+/** What `store` holds for this lane, and the lane's own setter: work that finishes after a switch still
+ *  lands in the lane it was started in. */
+function useHeld<T>(store: HeldByLane<T>, lane: string): [T | null, (next: T | null | ((prev: T | null) => T | null)) => void] {
+  const value = useSyncExternalStore(store.subscribe, () => store.get(lane))
+  const set = useCallback((next: T | null | ((prev: T | null) => T | null)) => store.set(lane, next), [store, lane])
+  return [value, set]
+}
+
 const readStored = (key: string | null | undefined): string | null => {
   if (!key) return null
   try { return localStorage.getItem(key) || null } catch { return null }
@@ -88,7 +99,32 @@ const readStored = (key: string | null | undefined): string | null => {
 const readStoredPath = (key: string | null | undefined): string => readStored(key) ?? ''
 const NO_SERVERS: SessionPort[] = []
 
-export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onVisitEnd, projectId, projectName, onToast, onDispatch, annotate = false, onAnnotateChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
+/** A note's card over the page, placed so that all of it stays inside `area` (lib/preview-note-card). Its
+ *  height depends on what it holds, so it is measured and placed before the first paint. In an area
+ *  shorter than the card the text scrolls and the buttons stay in view. */
+function NoteCard({ pin, area, actions, children }: {
+  /** Both in the stage's px. */
+  pin: { x: number; y: number }
+  area: { w: number; h: number }
+  actions: React.ReactNode
+  children: React.ReactNode
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [height, setHeight] = useState(0)
+  useLayoutEffect(() => { setHeight(ref.current?.offsetHeight ?? 0) })
+  return (
+    <div ref={ref} data-annotation-card style={{
+      position: 'absolute', zIndex: 5, ...noteCardPlace(pin, height, area),
+      width: NOTE_CARD_W, padding: 8, display: 'flex', flexDirection: 'column',
+      borderRadius: 8, background: 'var(--bg-surface)', border: '1px solid var(--border)', boxShadow: '0 8px 28px rgba(0,0,0,0.4)',
+    }}>
+      <div style={{ minHeight: 0, overflow: 'auto' }}>{children}</div>
+      <div style={{ flexShrink: 0 }}>{actions}</div>
+    </div>
+  )
+}
+
+export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onVisitEnd, projectId, projectName, onToast, onDispatch, view, onViewChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
   url: string | null
   /** The session's terminal, so we can ask the backend which ports IT is serving on. */
   terminalId?: string | null
@@ -108,9 +144,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
    *  paths to attach to the same prompt. */
   onDispatch?: (text: string, images?: string[]) => void
   /** Add the composed feedback to the project's task backlog (assign to a lane later). */
-  /** Annotate vs Interact mode — controlled by DashboardView so a shortcut can toggle it. */
-  annotate?: boolean
-  onAnnotateChange?: (annotate: boolean) => void
+  /** Device width, pointer mode and source. Kept per session by DashboardView, which also lets a
+   *  shortcut switch Annotate. */
+  view?: PreviewView
+  onViewChange?: (patch: Partial<PreviewView>) => void
   /** The side panel's width. A panel drag moves the stage, and `box` below only tracks its size,
    *  so the inspector's bounds are re-sent on this too. */
   panelW?: number
@@ -132,10 +169,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   onAnchorChange?: (anchored: boolean) => void
 }) {
   const overrideKey = storageKey ? `operator.preview.port.${storageKey}` : null
-  // A pinned target, stored as the STRING THE USER TYPED — a port, a port and a path
-  // ("5173/admin"), a bare path ("/admin"), or a full URL. Kept as text rather than as a record
-  // so the existing per-session storage keys keep working unchanged: every value ever written
-  // there parses correctly under `parseTarget`, and there is no migration to get wrong.
+  // The pinned server: a port, or a full URL. A path typed with it is stored under `pathKey`
+  // (`typedPin`). Kept as text rather than as a record so the existing per-session storage keys
+  // keep working unchanged: every value ever written there, a port with a path included, parses
+  // under `parseTarget`, and there is no migration to get wrong.
   // This panel isn't remounted per session, so the pin is held with the key it was read for
   // (`useLaneValue`): session B never shows A's pinned URL, not even for one render. Within a
   // session the key is stable, so an in-session commitOverride isn't clobbered.
@@ -151,19 +188,26 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const [pathInput, setPathInput] = useLaneValue<string>(pathKey, readStoredPath)
   /** A visit is on screen (set below, where the target is worked out). */
   const visitingRef = useRef(false)
+  const storePath = useCallback((next: string) => {
+    setPathInput(next)
+    try { if (pathKey) { if (next) localStorage.setItem(pathKey, next); else localStorage.removeItem(pathKey) } } catch { /* quota */ }
+  }, [pathKey, setPathInput])
   const commitPath = useCallback((raw: string) => {
     // During a visit the field shows the visit's path and is read-only: it is not the lane's.
     if (visitingRef.current) return
-    const next = raw.trim() && !raw.trim().startsWith('/') ? `/${raw.trim()}` : raw.trim()
-    setPathInput(next)
-    try { if (pathKey) { if (next) localStorage.setItem(pathKey, next); else localStorage.removeItem(pathKey) } } catch { /* quota */ }
-  }, [pathKey])
+    storePath(raw.trim() && !raw.trim().startsWith('/') ? `/${raw.trim()}` : raw.trim())
+  }, [storePath])
 
   /** Operator's OWN address history — see lib/preview-history. It cannot be the iframe's: the
    *  preview is cross-origin, so `contentWindow.history` throws. */
   const [history, setHistory] = useState<PreviewHistory>(emptyHistory)
   useEffect(() => { setHistory(emptyHistory()) }, [storageKey])
   const [pickerOpen, setPickerOpen] = useState(false)
+  const chipRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!pickerOpen) return
+    return holdEscape(() => { setPickerOpen(false); chipRef.current?.focus() })
+  }, [pickerOpen])
   /** Per session + port, so dismissing one stranger does not silence the next. */
   const [dismissedWarn, setDismissedWarn] = useState<number | null>(null)
   useEffect(() => { setDismissedWarn(null) }, [storageKey])
@@ -172,7 +216,6 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const [resolved, setResolved] = useState<string | null>(null) // the live URL we landed on
   const [reach, setReach] = useState<Reach>('checking')
   const [editing, setEditing] = useState(false)
-  const [preset, setPreset] = useState<Preset>('fit')
   const [scanning, setScanning] = useState(false)
   const [found, setFound] = useState<number[]>([])
   // Ports THIS session is serving on — the backend's reserved+sniffed candidate set,
@@ -198,80 +241,93 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   /** The preview iframe, to tell its messages from anyone else's. */
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [box, setBox] = useState({ w: 0, h: 0 })
-  // ELECTRON APP SOURCE (PreviewElectron.tsx): which source the stage shows, and the attach state.
-  const [source, setSource] = useState<'web' | 'electron'>('web')
-  const electron = usePreviewElectron(terminalId ?? undefined, source === 'electron')
-  // A localhost link clicked in the terminal is a web address. With the source on the Electron
-  // app the click changed the target and nothing on screen (Review #4814 L2), so a new visit
-  // switches the stage to the web source.
-  //
-  // ONCE PER VISIT, AND UNDONE BY THE WAY BACK (Review #4826 L2). The switch is recorded by lane
-  // with the source it replaced. Coming back to a lane whose visit is still on is not a new
-  // visit: a user who chose the Electron app during it is left there. "Back to the lane's
-  // address" restores the Electron source when the visit is what replaced it (`leaveVisit`).
-  // The record goes when the lane has no visit: a later visit may carry the same `seq`.
-  //
-  // A SECOND LINK CLICKED DURING A VISIT KEEPS THE FIRST ONE'S `from` (Review #4833 L2). By then
-  // the source is Web because the first visit made it so, and recording that as what was
-  // replaced lost the Electron source: the way back showed the web page. `from` is what the
-  // source was before the lane's visits began. The exception is a source the user chose by hand
-  // during a visit (`chooseSource`): that choice is theirs, so the next visit starts from it and
-  // the way back from the current one leaves the source alone.
-  const visitSeq = visit?.seq
-  const sourceRef = useRef(source)
-  sourceRef.current = source
-  const visitSwitched = useRef(new Map<string, { seq: number; from: 'web' | 'electron'; byHand: boolean }>())
-  useEffect(() => {
-    const lane = storageKey ?? ''
-    if (visitSeq == null) { visitSwitched.current.delete(lane); return }
-    const had = visitSwitched.current.get(lane)
-    if (had?.seq === visitSeq) return
-    const from = had && !had.byHand ? had.from : sourceRef.current
-    visitSwitched.current.set(lane, { seq: visitSeq, from, byHand: false })
-    setSource('web')
-  }, [visitSeq, storageKey])
-  /** The source control. A choice made during a visit is marked, so the visit does not undo it. */
-  const chooseSource = (next: 'web' | 'electron') => {
-    const rec = visitSwitched.current.get(storageKey ?? '')
-    if (rec) rec.byHand = true
-    setSource(next)
+  // THE DEVICE WIDTH, THE POINTER MODE AND THE SOURCE are the lane's, remembered in its session layout by
+  // DashboardView: this panel is mounted again when the Preview moves between the side panel and the
+  // main view, and is not when the lane changes. Without an owner they are kept here, by lane.
+  const lane = storageKey ?? ''
+  const [ownViews, setOwnViews] = useState<Record<string, PreviewView>>({})
+  const laneView = view ?? ownViews[lane] ?? DEFAULT_PREVIEW_VIEW
+  const changeView = (patch: Partial<PreviewView>) => {
+    if (onViewChange) onViewChange(patch)
+    else setOwnViews((v) => ({ ...v, [lane]: { ...(v[lane] ?? DEFAULT_PREVIEW_VIEW), ...patch } }))
   }
+  const preset = laneView.width
+
+  // ELECTRON APP SOURCE (PreviewElectron.tsx): which source the stage shows, and the attach state.
+  //
+  // A localhost link clicked in the terminal is a web address. With the source on the Electron
+  // app the click changed the target and nothing on screen (Review #4814 L2), so a visit shows the
+  // web source, over the one the lane remembers and without changing it: "Back to the lane's address"
+  // ends the visit and the lane's source is on screen again (Review #4826 L2, #4833 L2).
+  //
+  // A source the user chooses by hand during a visit is theirs: it is remembered, and that visit no
+  // longer covers it. The visit is noted by lane, because coming back to a lane whose visit is still
+  // on is not a new visit, and forgotten when the lane has none: a later one may carry the same `seq`.
+  const visitSeq = visit?.seq
+  const [byHand, setByHand] = useState<Record<string, number | undefined>>({})
+  useEffect(() => {
+    if (visitSeq == null) setByHand((b) => (b[lane] == null ? b : { ...b, [lane]: undefined }))
+  }, [visitSeq, lane])
+  const visitOnWeb = visitSeq != null && byHand[lane] !== visitSeq
+  const wantsElectron = laneView.source === 'electron' && !visitOnWeb
+  const electron = usePreviewElectron(terminalId ?? undefined, wantsElectron)
+  // A lane that has no debugging port any more shows the web page: the control that would leave the
+  // Electron source is not drawn there.
+  const source = wantsElectron && !(electron.answered && electron.port == null) ? 'electron' : 'web'
+  /** The source control. */
+  const chooseSource = (next: PreviewView['source']) => {
+    if (visitSeq != null) setByHand((b) => ({ ...b, [lane]: visitSeq }))
+    changeView({ source: next })
+  }
+  /** A visit ends on a web address the lane keeps (chosen here, or its own already), so the web page
+   *  it brought up stays. */
+  const keepWeb = () => { if (visitOnWeb && laneView.source === 'electron') changeView({ source: 'web' }) }
+  const keepWebRef = useRef(keepWeb)
+  keepWebRef.current = keepWeb
   /** The component's own root, measured for the bar's layout (see lib/preview-toolbar). */
   const rootRef = useRef<HTMLDivElement>(null)
   const [tier, setTier] = useState<ToolbarTier>('one')
 
   // --- Annotations: pin/box feedback over the preview, dispatched to the agent -----------
   const annKey = storageKey ? `main-${storageKey}` : null
-  const annotating = annotate
-  const setAnnotate = (b: boolean) => { onAnnotateChange?.(b); setDraft(null) }
+  const annotating = laneView.mode === 'annotate'
   // Inspect mode: a native child webview embedded over the preview frame (Operator owns it, so
   // its injected script CAN read the DOM — hover-outline + click-capture). Off = the iframe.
-  const [inspecting, setInspecting] = useState(false)
-  // ONE POINTER MODE. ⌘E sets Annotate from outside this component, so the rule is enforced here
-  // rather than only in the segment's click handler: Annotate on means Inspect off.
-  useEffect(() => { if (annotate) setInspecting(false) }, [annotate])
+  const inspecting = laneView.mode === 'inspect'
   /** For the pick handler, which subscribes once: a pick is accepted only while Inspect is on. */
   const inspectingRef = useRef(false)
   inspectingRef.current = inspecting
   // AN INSPECT NOTE WAITING ON THE USER. A pick never sends itself (lib/preview-pick, H1): it lands
-  // here, in a card Operator draws outside the page, and goes to the Console only on a click there. The ref is set the moment a pick is accepted, before its screenshot is taken, so a
-  // second pick in that gap is dropped too.
-  const [pendingPick, setPendingPick] = useState<null | { msg: string; shot: string | null }>(null)
-  const pickPendingRef = useRef(false)
-  const clearPendingPick = () => { pickPendingRef.current = false; setPendingPick(null) }
+  // here, in a card Operator draws outside the page, and goes to the Console only on a click there. It is
+  // held by lane, so it goes to the agent whose page it is about (lib/preview-held).
+  const [pendingPick, setPendingPick] = useHeld(heldPicks, lane)
+  const clearPendingPick = () => { pickTaken.delete(lane); setPendingPick(null) }
   const sendPendingPick = () => {
     if (!pendingPick) return
     onDispatch?.(pendingPick.msg, pendingPick.shot ? [pendingPick.shot] : undefined)
     clearPendingPick()
   }
   const [annotations, setAnnotations] = useState<Annotation[]>(() => (annKey ? loadAnnotations(annKey) : []))
-  // A note being authored: pending geometry + text (isNew distinguishes create vs edit).
-  const [draft, setDraft] = useState<null | (Pick<Annotation, 'id' | 'xPct' | 'yPct' | 'wPct' | 'hPct' | 'note' | 'shot'> & { isNew: boolean; thumb?: string })>(null)
+  // A note being authored: pending geometry + text (isNew distinguishes create vs edit). The lane's, like
+  // the pick above.
+  const [draft, setDraft] = useHeld(heldDrafts, lane)
+  /** The lane on screen, null once the panel is gone, for work that waits: a picture taken after a switch
+   *  is not of this lane's page. */
+  const laneRef = useRef<string | null>(lane)
+  /** The note whose card takes focus when it opens. Not on the way back to its lane, where the user may
+   *  be about to type in the Console. */
+  const focusNoteRef = useRef<string | null>(null)
+  useEffect(() => {
+    laneRef.current = lane
+    return () => { laneRef.current = null; focusNoteRef.current = null; setEnlargedIn(null) }
+  }, [lane])
   // SCREENSHOTS ON NOTES (lib/preview-shot, electron/src/main/preview-shots.ts). While a capture is
   // in flight the pins, the overlay tint and the card are not drawn, so they are not in the picture.
   const [capturing, setCapturing] = useState(false)
   /** A note's screenshot, full size, over the window. */
-  const [enlarged, setEnlarged] = useState<string | null>(null)
+  const [enlargedIn, setEnlargedIn] = useState<{ lane: string; src: string } | null>(null)
+  const enlarged = enlargedIn?.lane === lane ? enlargedIn.src : null
+  const setEnlarged = (src: string | null) => setEnlargedIn(src ? { lane, src } : null)
   /** Whether the press now held began on the enlarged screenshot's backdrop. */
   const enlargedPressRef = useRef(false)
   const shotProj = shotProject(projectId)
@@ -343,7 +399,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const visitRedundant = !!visit && serversKnown && visitIsRedundant(servers, url, storedTarget, visit)
   const liveVisit = visit && !visitRedundant ? visit : null
   visitingRef.current = !!liveVisit
-  useEffect(() => { if (visitRedundant) onVisitEnd?.() }, [visitRedundant, onVisitEnd])
+  useEffect(() => { if (visitRedundant) { keepWebRef.current(); onVisitEnd?.() } }, [visitRedundant, onVisitEnd])
   const target = useMemo(() => shownTarget(storedTarget, liveVisit), [storedTarget, liveVisit])
 
   // Which server to show, and whether something unattributable is answering. `pick.url` is null
@@ -419,11 +475,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const commitOverride = (raw: string) => {
     setEditing(false)
     // The user chose an address here: that ends a visit.
+    keepWeb()
     onVisitEnd?.()
-    // Normalised through the parser so what gets stored is what the box will show back, and so
-    // `5173/admin`, `/admin` and `localhost:5173` all land in the same shape.
-    const parsed = parseTarget(raw)
-    const next = raw.trim() ? formatTarget(parsed) || null : null
+    const { pin: next, path } = typedPin(raw, { pin: override, path: pathInput })
+    if (path !== pathInput) storePath(path)
     setOverride(next)
     try {
       if (!overrideKey) return
@@ -435,12 +490,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
 
   /** The way out of a visit that keeps nothing: the strip's "Back to the lane's address" and the
    *  bar's Back arrow. The stored pin and path were never changed, so ending it restores the
-   *  address. The source is put back too, when this visit is what took it off the Electron app. */
-  const leaveVisit = () => {
-    const switched = visitSwitched.current.get(storageKey ?? '')
-    if (visit && switched?.seq === visit.seq && switched.from === 'electron' && !switched.byHand) setSource('electron')
-    onVisitEnd?.()
-  }
+   *  address, and the source with it. */
+  const leaveVisit = () => { onVisitEnd?.() }
 
   /** The best server we CAN attribute, for the strip's "use this lane's" offer. */
   const ourBest = useMemo(() => pickPreviewPort(servers), [servers])
@@ -449,10 +500,16 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
    *  identity. An external target shows its host. */
   const originLabel = originChipLabel(target.url, pick.port, tier)
 
+  /** The pin, when it answers and `servers` does not list it: that list holds only what is attributed
+   *  to the lane, so a pin on another port left the menu saying nothing answers. Not during a
+   *  visit, when `reach` is about the visit's address. */
+  const pinAnswers = !liveVisit && reach === 'up' && (!!storedTarget.url || (storedTarget.port != null && !servers.some((s) => s.port === storedTarget.port)))
+
   /** Load a history entry — the one place back/forward turn into an address. */
   const applyEntry = useCallback((h: PreviewHistory) => {
     const e = currentEntry(h)
     if (!e) return
+    keepWebRef.current()
     onVisitEnd?.()
     setPathInput(e.path)
     try { if (pathKey) { if (e.path) localStorage.setItem(pathKey, e.path); else localStorage.removeItem(pathKey) } } catch { /* quota */ }
@@ -494,16 +551,27 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const electronLiveRef = useRef(false)
   electronLiveRef.current = electronLive
   const nativeHost = !!pageKey && (electronLive || inspecting || (redlinesOn && !annotating))
+  /** `nativeHost`, and the page it is for is on the stage. Inspect and redlines are remembered, so a lane
+   *  can want them before its page has answered; and in the first render after a lane switch `resolved`
+   *  is still the last lane's page. */
+  const hostUp = nativeHost && pageUp && (electronLive || !resolved || resolved === pick.url)
   const host = display ? addressText(display) : null
   // Best-effort route (the iframe is cross-origin — this is the URL WE loaded, not any
   // in-app navigation the user did afterwards).
   const route = useMemo(() => { try { return display ? new URL(display).pathname : '/' } catch { return '/' } }, [display])
 
+  /** The notes whose pins belong on this page, and how many were made on other pages. */
+  const notesHere = useMemo(() => notesOnRoute(annotations, route), [annotations, route])
+  const notesElsewhere = annotations.length - notesHere.length
+  /** The open note is one made on another page (the address changed under its card). */
+  const draftElsewhere = !!draft && !draft.isNew && !notesHere.some((a) => a.id === draft.id)
+
   // Inspect embeds a native webview OVER the frame (inline). It reads the app's DOM (a cross-origin
   // iframe can't) → hover-outline + a floating compose card next to the clicked element. Close on
-  // toggle-off / url change / unmount. Re-runs on `display` so it follows a URL change.
+  // toggle-off / url change / unmount, and while there is no page. Re-runs on `display` so it follows a
+  // URL change, and when the page comes up: the stage is drawn only then.
   useEffect(() => {
-    if (!nativeHost || !pageKey) { window.operator.previewInspectClose?.(); return }
+    if (!hostUp || !pageKey) { window.operator.previewInspectClose?.(); return }
     // THE STAGE'S rect, not the wrapper's. The wrapper is the whole panel, so at any preset
     // narrower than it the inspector was laid over the empty gutter as well as the page — every
     // hover outline offset by half the slack.
@@ -512,7 +580,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
     const r = el.getBoundingClientRect()
     void window.operator.previewInspectOpen?.(pageKey, r.left, r.top, r.width, r.height)
     return () => { window.operator.previewInspectClose?.() }
-  }, [nativeHost, pageKey])
+  }, [hostUp, pageKey])
   // Keep the embedded inspector aligned to the frame as the panel resizes — and as the PRESET
   // changes, which is new: the stage now moves and resizes without `box` changing at all, so a
   // preset switch that the wrapper never noticed would have stranded the webview at the old width.
@@ -542,9 +610,9 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // is on and no other note is waiting (lib/preview-pick `acceptPick`).
   useEffect(() => {
     const handlePick = (data: string) => {
-      const p = acceptPick(data, { inspecting: inspectingRef.current, pending: pickPendingRef.current })
+      const p = acceptPick(data, { inspecting: inspectingRef.current, pending: pickTaken.has(lane) })
       if (!p) return
-      pickPendingRef.current = true
+      pickTaken.add(lane)
       void (async () => {
         // THE REF IS RESET WHEN NO CARD COMES UP. Only the card's buttons clear it otherwise, so a
         // throw anywhere below (review R2) would leave it set with nothing on screen, and every later
@@ -569,12 +637,13 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
             const req = stage && stage.width > 0 ? pickShotRequest(p, shotProj, id, stage, cssRgb('--measure')) : null
             shot = req && window.operator.previewShotCapture ? await window.operator.previewShotCapture(req).catch(() => null) : null
           }
+          if (laneRef.current !== lane) shot = null
           setPendingPick({ msg: withScreenshot(formatPick(p), shot?.path), shot: shot?.path ?? null })
           shown = true
         } catch {
           // Dropped: a pick that cannot become a note has nothing to show the user.
         } finally {
-          if (!shown) pickPendingRef.current = false
+          if (!shown) pickTaken.delete(lane)
         }
       })()
     }
@@ -595,7 +664,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
     }
     window.addEventListener('message', onMessage)
     return () => { unsub?.(); window.removeEventListener('message', onMessage) }
-  }, [onAnchorChange, shotProj])
+  }, [onAnchorChange, shotProj, lane, setPendingPick])
 
   const onOverlayDown = (e: React.MouseEvent) => {
     const r = overlayRef.current?.getBoundingClientRect(); if (!r) return
@@ -623,6 +692,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
    *  card. A failed or unavailable capture still opens the card; the note just has no picture. */
   const startDraft = async (geom: { xPct: number; yPct: number; wPct?: number; hPct?: number }) => {
     const id = crypto.randomUUID()
+    focusNoteRef.current = id
     const stage = stageRef.current?.getBoundingClientRect()
     let shot: Annotation['shot']
     let thumb: string | undefined
@@ -630,15 +700,17 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
       setCapturing(true)
       await nextFrames(2)
       const { targets, margin } = annotationTargets(geom, stage)
-      const r = await window.operator.previewShotCapture({
+      const r = laneRef.current !== lane ? null : await window.operator.previewShotCapture({
         source: 'window', project: shotProj, id, targets, margin,
         clip: { x: stage.left, y: stage.top, w: stage.width, h: stage.height },
         outline: cssRgb('--accent'),
       }).catch(() => null)
       setCapturing(false)
-      if (r) { shot = { path: r.path, w: r.width, h: r.height }; thumb = r.thumb }
+      if (r && laneRef.current !== lane) void window.operator.previewShotDelete?.(shotProj, id)
+      else if (r) { shot = { path: r.path, w: r.width, h: r.height }; thumb = r.thumb }
     }
-    setDraft({ id, ...geom, note: '', isNew: true, shot, thumb })
+    // The page it was started on: the address can change while the card is open.
+    setDraft({ id, ...geom, note: '', isNew: true, shot, thumb, route, url: display || undefined })
   }
   /** Close the card. A new note that was never kept takes its screenshot with it. */
   const cancelDraft = () => {
@@ -649,7 +721,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   }
   /** Open an existing note, loading its thumbnail. */
   const openNote = (a: Annotation) => {
-    setDraft({ id: a.id, xPct: a.xPct, yPct: a.yPct, wPct: a.wPct, hPct: a.hPct, note: a.note, shot: a.shot, isNew: false })
+    focusNoteRef.current = a.id
+    setDraft({ id: a.id, xPct: a.xPct, yPct: a.yPct, wPct: a.wPct, hPct: a.hPct, note: a.note, shot: a.shot, route: a.route, url: a.url, isNew: false })
     if (a.shot) {
       void window.operator.previewShotImage?.(shotProj, a.id).then((url) => {
         if (url) setDraft((d) => (d && d.id === a.id ? { ...d, thumb: url } : d))
@@ -735,6 +808,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
    *  would name a coordinate that does not exist on the page — `Annotation.viewport` is documented
    *  as "pixel viewport of the preview frame", and `lib/annotations.pxOf` multiplies by it. */
   const pageBox = fitting ? { w: box.w, h: box.h } : { w: preset, h: box.h / scale }
+  /** The page as it is drawn on the stage, in panel px: what a note's percentages are of there. */
+  const drawnPage = electronLive ? { w: electronFit.w, h: electronFit.h } : { w: stageW, h: box.h }
   const readout = scaleReadout(preset, box.w)
 
   // THE SCREENSHOT (src/shared/preview-screenshot.ts, lib/preview-screenshot.ts): the page at the size
@@ -828,24 +903,25 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // Inspect only counts while there is a page to inspect; the segment is absent without one.
   const mode = pointerMode(annotating, inspecting && !!pageKey)
   const setPointerMode = (m: PointerMode) => {
-    setInspecting(m === 'inspect')
-    setAnnotate(m === 'annotate')
+    changeView({ mode: m })
+    setDraft(null)
   }
   // What the native view does inside the page. `scale` becomes its device-emulation scale, so the page lays out
   // at the device preset and redlines report that layout's px (F3). The palette goes with it because
   // the page cannot read Operator's CSS variables; `overlayTokens` changes with the theme.
   const overlayTokens = useOverlayTokens()
   const overlayGrid = grid?.on ? grid.spec : null
+  // After every open, because a close drops the configuration (electron/src/main/preview-inspect.ts).
   useEffect(() => {
-    if (!nativeHost) return
+    if (!hostUp) return
     window.operator.previewInspectConfigure?.({
       scale: electronLive ? electronFit.scale : scale, inspect: inspecting, redlines: redlinesOn && !annotating, grid: overlayGrid, tokens: overlayTokens,
     })
-  }, [nativeHost, scale, electronLive, electronFit.scale, inspecting, redlinesOn, annotating, overlayGrid, overlayTokens])
+  }, [hostUp, pageKey, scale, electronLive, electronFit.scale, inspecting, redlinesOn, annotating, overlayGrid, overlayTokens])
 
   const buildAnnotation = (d: NonNullable<typeof draft>): Annotation => ({
     id: d.id, xPct: d.xPct, yPct: d.yPct, wPct: d.wPct, hPct: d.hPct, note: d.note,
-    route, url: display || undefined, viewport: pageBox.w ? { w: pageBox.w, h: pageBox.h } : undefined,
+    route: d.route, url: d.url, viewport: pageBox.w ? { w: pageBox.w, h: pageBox.h } : undefined,
     // STAMPED, so the migration never touches a note written by this code. It happens to be a
     // no-op on one of these (the recorded viewport IS the page box, so the rebase factor is 1),
     // but relying on that coincidence is how a second rebase eventually lands on a note it
@@ -960,6 +1036,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
         {/* THE ORIGIN CHIP. Opens the picker; never editable inline. That split is what makes
             "changing the server never touches the path" structural. */}
         <button
+          ref={chipRef}
           onClick={() => setPickerOpen((v) => !v)}
           title="Choose which server to preview"
           style={{
@@ -1029,7 +1106,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               onClick={() => setPickerOpen(false)}
               style={{ position: 'fixed', inset: 0, zIndex: 99 }}
             />
-            <div data-no-drag style={{
+            <div data-no-drag data-preview-picker style={{
               position: 'absolute', top: PANEL_SUBHEAD_H + 2, left: tier === 'narrow' ? 8 : 60, zIndex: 100,
               width: 320, maxWidth: 'calc(100% - 16px)',
               background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 8,
@@ -1038,10 +1115,20 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               <div style={{ padding: '7px 10px', borderBottom: '1px solid var(--border)', fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.14em', color: 'var(--fg-muted)' }}>
                 Servers for this lane
               </div>
-              {servers.length === 0 && (
+              {servers.length === 0 && reach !== 'up' && (
                 <div style={{ padding: '8px 10px', fontSize: 11, color: 'var(--fg-muted)' }}>
                   Nothing is answering yet.
                 </div>
+              )}
+              {/* Lit, so choosing it unpins, as with any lit row below. */}
+              {pinAnswers && (
+                <button data-preview-pin-row onClick={() => { commitOverride(''); setPickerOpen(false) }} style={pickerRow}>
+                  <StatusDot color="var(--color-success)" />
+                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {storedTarget.url ? originChipLabel(storedTarget.url, null, tier) : `:${storedTarget.port}`}
+                  </span>
+                  <span style={{ marginLeft: 'auto', flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--fg-muted)' }}>pinned</span>
+                </button>
               )}
               {servers.map((sp) => {
                 const warn = isWarnEvidence(sp)
@@ -1062,11 +1149,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                       commitOverride(isCurrent && override && !liveVisit ? '' : String(sp.port))
                       setPickerOpen(false)
                     }}
-                    style={{
-                      display: 'flex', alignItems: 'baseline', gap: 8, width: '100%', textAlign: 'left',
-                      padding: '6px 10px', background: 'transparent', border: 'none',
-                      borderBottom: '1px solid var(--border)', cursor: 'pointer', outline: 'none',
-                    }}
+                    style={pickerRow}
                   >
                     {/* The dot is alive vs not. A dead candidate is still LISTED — "the port
                         Operator reserved, which nothing is answering on" is information, and
@@ -1129,7 +1212,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
             {PRESETS.map((p) => (
               <button
                 key={p.id}
-                onClick={() => setPreset(p.id)}
+                onClick={() => changeView({ width: p.id })}
                 title={p.id === 'fit' ? 'Fit to panel' : `${p.id}px wide`}
                 style={{
                   fontFamily: "var(--font-body)", fontSize: 10, fontWeight: 600,
@@ -1159,7 +1242,9 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                     <button
                       key={m.id}
                       onClick={() => setPointerMode(m.id)}
-                      title={m.title}
+                      title={m.id === 'annotate' && annotations.length > 0
+                        ? `${m.title}. ${notesHere.length} ${notesHere.length === 1 ? 'note' : 'notes'} on this page, ${notesElsewhere} on other pages`
+                        : m.title}
                       style={{
                         height: 20, padding: '0 8px', border: 'none', borderRadius: 5,
                         background: on ? 'var(--overlay-subtle)' : 'transparent',
@@ -1167,7 +1252,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                         color: on ? 'var(--accent)' : OFF_INK,
                       }}
                     >
-                      {m.label}{m.id === 'annotate' && annotations.length > 0 ? ` ${annotations.length}` : ''}
+                      {m.label}{m.id === 'annotate' && notesHere.length > 0 ? ` ${notesHere.length}` : ''}
+                      {m.id === 'annotate' && notesElsewhere > 0 && (
+                        <span data-notes-elsewhere style={{ color: OFF_INK }}> +{notesElsewhere}</span>
+                      )}
                     </button>
                   )
                 })}
@@ -1414,7 +1502,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
 
           {/* Annotation markers — numbered pins / boxes over the preview. Only shown while
               annotating: switching to Interact reveals the clean app (no leftover boxes). */}
-          {annotating && !capturing && annotations.map((a, i) => (
+          {annotating && !capturing && notesHere.map((a, i) => (
             <div
               key={a.id}
               data-annotation-pin={a.id}
@@ -1451,13 +1539,24 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           )}
 
           {/* Note popover for the active draft (Enter saves, Esc cancels). */}
-          {draft && !capturing && (
-            <div data-annotation-card style={{
-              position: 'absolute', zIndex: 5,
-              left: `min(${draft.xPct}%, calc(100% - 234px))`,
-              top: `min(calc(${draft.yPct}% + 14px), calc(100% - 178px))`,
-              width: 222, padding: 8, borderRadius: 8, background: 'var(--bg-surface)', border: '1px solid var(--border)', boxShadow: '0 8px 28px rgba(0,0,0,0.4)',
-            }}>
+          {draft && !draftElsewhere && !capturing && (
+            <NoteCard
+              pin={{ x: (draft.xPct / 100) * drawnPage.w, y: (draft.yPct / 100) * drawnPage.h }}
+              area={{ w: drawnPage.w, h: box.h }}
+              actions={<>
+              {/* Send THIS note straight to the Console — self-contained, same as the Inspect card. */}
+              {onDispatch && (
+                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <button onClick={dispatchDraft} title="Send this note to the Console now" style={{ ...sendBtn, flex: 1, justifyContent: 'center' }}>→ Console</button>
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                <button onClick={saveDraft} title="Keep this note in the punch-list without sending" style={{ ...retryBtn, marginRight: 0, fontSize: 11, padding: '3px 9px' }}>Save</button>
+                {!draft.isNew && <button onClick={deleteDraft} style={{ ...retryBtn, marginRight: 0, fontSize: 11, padding: '3px 9px' }}>Delete</button>}
+                <button onClick={cancelDraft} style={{ ...retryBtn, marginRight: 0, marginLeft: 'auto', fontSize: 11, padding: '3px 9px', color: 'var(--fg-muted)' }}>Cancel</button>
+              </div>
+              </>}
+            >
               {/* Context this note will carry — device · page · pixel position — so it's visible
                   that annotate sends more than a coordinate. Mirrors composeMessage's header. */}
               <div style={{
@@ -1466,7 +1565,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               }}>
                 <span style={{ color: 'var(--accent)', flexShrink: 0 }}>{deviceLabel}</span>
                 <span style={{ opacity: 0.5, flexShrink: 0 }}>·</span>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{route}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{draft.route || route}</span>
                 {/* Against the PAGE's box, not the panel's. The percentages are page-relative now,
                     so `× box.w` would have quoted a coordinate off the end of a 375px page. */}
                 {pageBox.w > 0 && (
@@ -1492,7 +1591,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                 </button>
               )}
               <textarea
-                autoFocus
+                autoFocus={focusNoteRef.current === draft.id}
                 value={draft.note}
                 onChange={(e) => setDraft({ ...draft, note: e.target.value })}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveDraft() } if (e.key === 'Escape') cancelDraft() }}
@@ -1500,18 +1599,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                 rows={3}
                 style={{ width: '100%', boxSizing: 'border-box', resize: 'none', fontFamily: 'var(--font-body)', fontSize: 12, background: 'var(--overlay-subtle)', color: 'var(--fg)', border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px', outline: 'none' }}
               />
-              {/* Send THIS note straight to the Console — self-contained, same as the Inspect card. */}
-              {onDispatch && (
-                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                  <button onClick={dispatchDraft} title="Send this note to the Console now" style={{ ...sendBtn, flex: 1, justifyContent: 'center' }}>→ Console</button>
-                </div>
-              )}
-              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                <button onClick={saveDraft} title="Keep this note in the punch-list without sending" style={{ ...retryBtn, marginRight: 0, fontSize: 11, padding: '3px 9px' }}>Save</button>
-                {!draft.isNew && <button onClick={deleteDraft} style={{ ...retryBtn, marginRight: 0, fontSize: 11, padding: '3px 9px' }}>Delete</button>}
-                <button onClick={cancelDraft} style={{ ...retryBtn, marginRight: 0, marginLeft: 'auto', fontSize: 11, padding: '3px 9px', color: 'var(--fg-muted)' }}>Cancel</button>
-              </div>
-            </div>
+            </NoteCard>
           )}
           </div>
         </div>
@@ -1519,7 +1607,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
         <Centered title={
           pick.foreignServer && !pick.url
             ? 'No server for this lane yet'
-            : reach === 'checking' ? 'Looking for this session’s app…' : 'No app running for this session'
+            : reach === 'checking' ? 'Looking for this lane’s app…' : 'No app running for this lane'
         }>
           {/* IT NAMES WHAT IT IS REFUSING TO SHOW. Something answers on the reserved port but
               cannot be attributed to this lane — a stale dev server from a previous run, a
@@ -1560,8 +1648,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                 : override
                 ? `Nothing is answering at ${override}.`
                 : host
-                  ? `This session hasn’t started a server on ${host}. If its app runs on a different port, set it or scan for it.`
-                  : 'This session hasn’t started a dev server. If you have one running elsewhere, set its port or scan for it.'}
+                  ? `This lane hasn’t started a server on ${host}. If\u00a0its app runs on a different port, set it or scan for it.`
+                  : 'This lane hasn’t started a dev server. If\u00a0you have one running elsewhere, set its port or scan for it.'}
               <span style={{ display: 'block', marginTop: 12 }}>
                 <button onClick={() => setNonce((n) => n + 1)} style={retryBtn}>Retry</button>
                 <button onClick={() => setEditing(true)} style={retryBtn}>Set port…</button>
@@ -1646,6 +1734,11 @@ const linkBtn: React.CSSProperties = {
   font: 'inherit', padding: 0, flexShrink: 0,
 }
 
+const pickerRow: React.CSSProperties = {
+  display: 'flex', alignItems: 'baseline', gap: 8, width: '100%', textAlign: 'left',
+  padding: '6px 10px', background: 'transparent', border: 'none',
+  borderBottom: '1px solid var(--border)', cursor: 'pointer', outline: 'none',
+}
 const pickerAction: React.CSSProperties = {
   display: 'block', width: '100%', textAlign: 'left', padding: '7px 10px',
   background: 'transparent', border: 'none', borderBottom: '1px solid var(--border)',

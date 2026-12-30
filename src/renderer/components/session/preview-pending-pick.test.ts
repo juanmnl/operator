@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { forgetHeld } from '../../lib/preview-held'
 import { AppPreviewPanel } from './AppPreviewPanel'
 
 // THE PENDING INSPECT NOTE SHOWS EVERYTHING IT WILL SEND. Security review 2026-10-02, R1: the card
@@ -45,6 +46,7 @@ afterEach(() => {
   const g = globalThis as Record<string, unknown>
   for (const k of Object.keys(saved)) g[k] = saved[k]
   delete (window as { operator?: unknown }).operator
+  forgetHeld()
 })
 
 describe('the pending Inspect note card', () => {
