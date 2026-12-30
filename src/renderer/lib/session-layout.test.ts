@@ -113,13 +113,27 @@ describe('applyLayout — the Design board follows the same one-surface rule', (
 describe('coerceLayouts', () => {
   it('fills tools on a layout written before they existed, and drops a stored readingTab', () => {
     expect(coerceLayouts({ s1: { mainView: 'terminal', panelOpen: true, panelTab: 'preview', readingTab: 'diff' } })).toEqual({
-      s1: { mainView: 'terminal', panelOpen: true, panelTab: 'preview', tools: { grid: false, redlines: false } },
+      s1: { mainView: 'terminal', panelOpen: true, panelTab: 'preview', tools: { grid: false, redlines: false }, preview: DEFAULT_LAYOUT.preview },
     })
   })
 
   it('keeps stored tools', () => {
     expect(coerceLayouts({ s1: { mainView: 'terminal', panelOpen: true, panelTab: 'preview', tools: { grid: true, redlines: true } } }).s1)
-      .toEqual({ mainView: 'terminal', panelOpen: true, panelTab: 'preview', tools: { grid: true, redlines: true } })
+      .toEqual({ mainView: 'terminal', panelOpen: true, panelTab: 'preview', tools: { grid: true, redlines: true }, preview: DEFAULT_LAYOUT.preview })
+  })
+
+  it('keeps a stored preview setup, and gives each value it does not know its default', () => {
+    const stored = { width: 768, mode: 'inspect', source: 'electron' }
+    expect(coerceLayouts({ s1: { preview: stored } }).s1.preview).toEqual(stored)
+    expect(coerceLayouts({ s1: { preview: { width: 900, mode: 'annotate', source: 'tv' } } }).s1.preview)
+      .toEqual({ width: 'fit', mode: 'annotate', source: 'web' })
+    expect(coerceLayouts({ s1: { preview: 'x' } }).s1.preview).toEqual(DEFAULT_LAYOUT.preview)
+  })
+
+  it('a preview patch changes only the fields it names', () => {
+    const next = applyLayout(applyLayout(DEFAULT_LAYOUT, { preview: { width: 768 } }), { preview: { mode: 'annotate' } })
+    expect(next.preview).toEqual({ width: 768, mode: 'annotate', source: 'web' })
+    expect(next.tools).toEqual(DEFAULT_LAYOUT.tools)
   })
 
   it('resolves a stored layout with the preview in both slots to the Console beside the panel', () => {

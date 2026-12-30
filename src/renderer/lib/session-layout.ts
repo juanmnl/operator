@@ -2,6 +2,8 @@
 // panel is open and on which tab. Pure, so the rules below are tested without mounting
 // DashboardView, which owns the state and persists it under `operator.sessionLayouts`.
 
+import type { PointerMode } from './preview-toolbar'
+
 /** The main content area. Console = the raw terminal, always mounted underneath. */
 export type MainView = 'terminal' | 'design' | 'preview'
 /** The right side panel's tabs: the two that show the project's app (Preview, and the Design
@@ -14,6 +16,15 @@ export type PanelTab = 'preview' | 'design' | 'image'
 const APP_SURFACES: PanelTab[] = ['preview', 'design']
 const isAppSurface = (t: string): t is PanelTab => (APP_SURFACES as string[]).includes(t)
 
+/** How the session's Preview is set up. `source` is the one the user chose: a localhost link
+ *  opened from the terminal shows the web page without changing it. */
+export type PreviewView = {
+  width: 'fit' | 375 | 768 | 1280
+  mode: PointerMode
+  source: 'web' | 'electron'
+}
+export const DEFAULT_PREVIEW_VIEW: PreviewView = { width: 'fit', mode: 'interact', source: 'web' }
+
 export type SessionLayout = {
   mainView: MainView
   panelOpen: boolean
@@ -21,6 +32,7 @@ export type SessionLayout = {
   /** Design overlays over the preview (layout grid, redlines). Persisted per session; nothing
    *  draws them yet. */
   tools: { grid: boolean; redlines: boolean }
+  preview: PreviewView
 }
 
 export const DEFAULT_LAYOUT: SessionLayout = {
@@ -28,6 +40,7 @@ export const DEFAULT_LAYOUT: SessionLayout = {
   panelOpen: false,
   panelTab: 'preview',
   tools: { grid: false, redlines: false },
+  preview: DEFAULT_PREVIEW_VIEW,
 }
 
 /** THE PREVIEW IS ONE SURFACE PER SESSION: in the main view or in the side panel, never both.
@@ -53,11 +66,12 @@ export function surfaceInBothSlots(l: SessionLayout): boolean {
  *    or a stored layout): the panel keeps its placement and the main view shows the Console,
  *    because that is the state with both surfaces visible. `coerceLayouts` resolves it the same
  *    way. */
-/** A layout change. `tools` merges field by field, so turning the grid on leaves redlines alone. */
-export type LayoutPatch = Partial<Omit<SessionLayout, 'tools'>> & { tools?: Partial<SessionLayout['tools']> }
+/** A layout change. `tools` and `preview` merge field by field, so turning the grid on leaves
+ *  redlines alone. */
+export type LayoutPatch = Partial<Omit<SessionLayout, 'tools' | 'preview'>> & { tools?: Partial<SessionLayout['tools']>; preview?: Partial<PreviewView> }
 
 export function applyLayout(prev: SessionLayout, patch: LayoutPatch): SessionLayout {
-  const next: SessionLayout = { ...prev, ...patch, tools: { ...prev.tools, ...patch.tools } }
+  const next: SessionLayout = { ...prev, ...patch, tools: { ...prev.tools, ...patch.tools }, preview: { ...prev.preview, ...patch.preview } }
   for (const surface of APP_SURFACES) {
     if (patch.mainView === surface && next.panelTab === surface) {
       next.panelOpen = false
@@ -69,6 +83,8 @@ export function applyLayout(prev: SessionLayout, patch: LayoutPatch): SessionLay
 }
 
 const MAIN_VIEWS: MainView[] = ['terminal', 'design', 'preview']
+const PREVIEW_WIDTHS: PreviewView['width'][] = ['fit', 375, 768, 1280]
+const POINTER_MODES: PointerMode[] = ['interact', 'annotate', 'inspect']
 
 /** A layout as it shows while the Design view is turned off (lib/design-view): Design in the main
  *  view shows the Console; the panel on Design shows Preview, and closes if the main view already
@@ -142,7 +158,8 @@ export function panelOpenPatch(l: SessionLayout, design: boolean, image = false)
  *
  *  A panel stored on a tab this build no longer has (Plan and Diff, removed 2026-12-07) is
  *  closed, on the Preview tab, so the main view stays what the user left. Layouts written before
- *  the preview could sit in the panel have no `tools`; they get the defaults. A stored
+ *  the preview could sit in the panel have no `tools`, and those from before 2026-12-30 have no
+ *  `preview`; they get the defaults. A stored
  *  `readingTab` is dropped. A layout that shows the preview in both slots is resolved the way
  *  `applyLayout` resolves it.
  *
@@ -154,12 +171,18 @@ export function coerceLayouts(raw: unknown, opts: { design?: boolean } = {}): Re
     if (!v || typeof v !== 'object') continue
     const l = v as Record<string, unknown>
     const tools = l.tools && typeof l.tools === 'object' ? l.tools as Record<string, unknown> : {}
+    const preview = l.preview && typeof l.preview === 'object' ? l.preview as Record<string, unknown> : {}
     const tabKnown = isAppSurface(String(l.panelTab))
     const layout: SessionLayout = {
       mainView: MAIN_VIEWS.includes(l.mainView as MainView) ? l.mainView as MainView : DEFAULT_LAYOUT.mainView,
       panelTab: tabKnown ? l.panelTab as PanelTab : DEFAULT_LAYOUT.panelTab,
       panelOpen: tabKnown && typeof l.panelOpen === 'boolean' ? l.panelOpen : DEFAULT_LAYOUT.panelOpen,
       tools: { grid: tools.grid === true, redlines: tools.redlines === true },
+      preview: {
+        width: PREVIEW_WIDTHS.find((w) => w === preview.width) ?? DEFAULT_PREVIEW_VIEW.width,
+        mode: POINTER_MODES.find((m) => m === preview.mode) ?? DEFAULT_PREVIEW_VIEW.mode,
+        source: preview.source === 'electron' ? 'electron' : DEFAULT_PREVIEW_VIEW.source,
+      },
     }
     if (surfaceInBothSlots(layout)) layout.mainView = 'terminal'
     out[id] = opts.design === false ? withoutDesign(layout) : layout

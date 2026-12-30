@@ -2,9 +2,12 @@ import { act, createElement as h, useState, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { AppPreviewPanel } from './AppPreviewPanel'
 import type { SessionPort } from '../../../shared/types'
+import { endedVisit, startedVisit, type PreviewVisit } from '../../lib/preview-port'
+import { applyLayout, coerceLayouts, shownLayout, type PreviewView, type SessionLayout } from '../../lib/session-layout'
 
 // Test support for the real Preview panel, held the way DashboardView holds it: one panel that is not
-// remounted when the lane changes. Not a test file, so that several can import it.
+// remounted when the lane changes, is remounted when the Preview moves to the other slot, and has its
+// width, mode and source kept in the session layouts under the app's own key. Not a test file, so that several can import it.
 
 export interface HarnessLane { reserved: number; servers?: SessionPort[] }
 type PanelProps = ComponentProps<typeof AppPreviewPanel>
@@ -12,6 +15,10 @@ type PanelProps = ComponentProps<typeof AppPreviewPanel>
 export interface PanelHarness {
   host: HTMLDivElement
   setLane: (sid: string) => Promise<void>
+  /** Move the Preview between the side panel and the main view. */
+  moveSlot: () => Promise<void>
+  /** Click a localhost link in the shown lane's terminal. */
+  visit: (url: string) => Promise<void>
   frameSrc: () => string | null
   button: (text: string) => HTMLButtonElement
   byTitle: (title: string) => HTMLButtonElement
@@ -75,6 +82,13 @@ export function removePanelGlobals(): void {
   localStorage.clear()
 }
 
+const LAYOUT_KEY = 'operator.sessionLayouts'
+const loadLayouts = () => coerceLayouts(JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}'))
+export const storedView = (sid: string): PreviewView | undefined => loadLayouts()[sid]?.preview
+/** What a lane's Preview was left on, before the panel is mounted. */
+export const storeView = (sid: string, preview: Partial<PreviewView>): void =>
+  localStorage.setItem(LAYOUT_KEY, JSON.stringify({ ...loadLayouts(), [sid]: applyLayout(shownLayout(loadLayouts()[sid], false), { preview }) }))
+
 export async function mountPanel(lanes: Record<string, HarnessLane>, first: string, props: Partial<PanelProps> = {}): Promise<PanelHarness> {
   const operator = window.operator as unknown as Record<string, unknown>
   // Never in the same tick as the render that asked, as in the app.
@@ -83,10 +97,26 @@ export async function mountPanel(lanes: Record<string, HarnessLane>, first: stri
     return lanes[terminalId.slice(2)]?.servers ?? []
   }
   let choose: (sid: string) => void = () => {}
+  let move = () => {}
+  let open: (url: string) => void = () => {}
   function Harness() {
     const [sid, setSid] = useState(first)
+    const [slot, setSlot] = useState(0)
+    const [layouts, setLayouts] = useState<Record<string, SessionLayout>>(loadLayouts)
+    const [visits, setVisits] = useState<Record<string, PreviewVisit>>({})
     choose = setSid
+    move = () => setSlot((n) => n + 1)
+    open = (url) => setVisits((v) => startedVisit(v, sid, url))
     return h(AppPreviewPanel, {
+      key: slot,
+      view: shownLayout(layouts[sid], false).preview,
+      onViewChange: (preview: Partial<PreviewView>) => setLayouts((prev) => {
+        const next = { ...prev, [sid]: applyLayout(shownLayout(prev[sid], false), { preview }) }
+        localStorage.setItem(LAYOUT_KEY, JSON.stringify(next))
+        return next
+      }),
+      visit: visits[sid] ?? null,
+      onVisitEnd: () => setVisits((v) => endedVisit(v, sid)),
       url: `http://localhost:${lanes[sid].reserved}`, terminalId: `t-${sid}`, storageKey: `main-${sid}`, onDispatch: () => {}, ...props,
     })
   }
@@ -105,6 +135,8 @@ export async function mountPanel(lanes: Record<string, HarnessLane>, first: stri
   return {
     host, button, byTitle,
     setLane: async (sid) => { await act(async () => { choose(sid) }); await settle() },
+    moveSlot: async () => { await act(async () => { move() }); await settle() },
+    visit: async (url) => { await act(async () => { open(url) }); await settle() },
     frameSrc: () => host.querySelector('iframe')?.getAttribute('src') ?? null,
     stored: (what, sid = first) => localStorage.getItem(`operator.preview.${what}.main-${sid}`),
     setPort: async (text) => {

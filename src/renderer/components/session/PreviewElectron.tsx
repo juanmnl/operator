@@ -9,6 +9,8 @@ import { cdpButton, cdpModifiers, keyInput, toPage } from '../../lib/preview-ele
 export interface PreviewElectronState {
   /** The debugging port reserved for this lane; null when its project is not an Electron app. */
   port: number | null
+  /** Whether main has said yet if this lane has a port: until then, null is not an answer. */
+  asked: boolean
   targets: CdpTarget[]
   attachedId: string | null
   error: string | null
@@ -20,7 +22,13 @@ export interface PreviewElectronState {
 
 /** Polls the lane's app windows while `enabled`, and owns which one is attached. */
 export function usePreviewElectron(terminalId: string | undefined, enabled: boolean): PreviewElectronState {
+  // The lane all of the below was read for. The panel is not remounted when the lane changes, and
+  // the source is remembered per lane, so the next lane must not start with this one's window.
+  const [lane, setLane] = useState(terminalId)
+  const laneRef = useRef(terminalId)
+  laneRef.current = terminalId
   const [port, setPort] = useState<number | null>(null)
+  const [asked, setAnswered] = useState(false)
   const [targets, setTargets] = useState<CdpTarget[]>([])
   const [attachedId, setAttachedId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -29,13 +37,13 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
   // Whether this lane has a port at all decides whether the source is offered, so it is asked for
   // whatever `enabled` says; the windows are polled only while the source is chosen.
   useEffect(() => {
-    setPort(null); setTargets([])
-    if (!terminalId || !window.operator.previewCdpTargets) return
+    setLane(terminalId); setPort(null); setTargets([]); setAnswered(false)
+    if (!terminalId || !window.operator.previewCdpTargets) { setAnswered(true); return }
     let stopped = false
     const poll = () => {
       window.operator.previewCdpTargets!(terminalId)
-        .then((r) => { if (!stopped) { setPort(r.port); setTargets(r.targets) } })
-        .catch(() => { /* no answer is no windows */ })
+        .then((r) => { if (!stopped) { setPort(r.port); setTargets(r.targets); setAnswered(true) } })
+        .catch(() => { if (!stopped) setAnswered(true) /* no answer is no windows */ })
     }
     poll()
     const t = window.setInterval(poll, enabled ? 2000 : 10000)
@@ -48,7 +56,9 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
     })
     const unsubGone = window.operator.onPreviewCdpDetached?.((reason) => {
       setAttachedId(null)
-      if (reason !== 'switching') setError(`Disconnected: ${reason}.`)
+      // `detached` is this panel's own detach (the source or the lane changed), not a lost app. Shown
+      // as an error it also kept the window from being attached again on the way back.
+      if (reason !== 'switching' && reason !== 'detached') setError(`Disconnected: ${reason}.`)
     })
     return () => { unsubFrame?.(); unsubGone?.() }
   }, [])
@@ -57,6 +67,7 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
     if (!terminalId || !window.operator.previewCdpAttach) return
     setError(null)
     void window.operator.previewCdpAttach(terminalId, targetId).then((r) => {
+      if (laneRef.current !== terminalId) return
       if (r.ok) setAttachedId(targetId)
       else { setAttachedId(null); setError(r.error) }
     })
@@ -70,16 +81,20 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
 
   // Leaving the source, or the lane, lets go of the app.
   useEffect(() => { if (!enabled && attachedId) detach() }, [enabled, attachedId, detach])
-  useEffect(() => () => { window.operator.previewCdpDetach?.() }, [terminalId])
+  useEffect(() => {
+    setAttachedId(null); setError(null); setCss({ w: 0, h: 0 })
+    return () => { window.operator.previewCdpDetach?.() }
+  }, [terminalId])
 
   // A window that closed is no longer attachable; one that is the only window is attached at once.
   useEffect(() => {
-    if (!enabled || !port) return
+    if (!enabled || !port || lane !== terminalId) return
     if (attachedId && !targets.some((t) => t.id === attachedId)) { setAttachedId(null); return }
     if (!attachedId && targets.length === 1 && !error) attach(targets[0].id)
-  }, [enabled, port, targets, attachedId, error, attach])
+  }, [enabled, port, targets, attachedId, error, attach, lane, terminalId])
 
-  return { port, targets, attachedId, error, css, attach, detach }
+  if (lane !== terminalId) return { port: null, asked: false, targets: [], attachedId: null, error: null, css: { w: 0, h: 0 }, attach, detach }
+  return { port, asked, targets, attachedId, error, css, attach, detach }
 }
 
 const segBtn = (on: boolean): React.CSSProperties => ({
@@ -123,6 +138,8 @@ export function ElectronSourceControls({ state, source, onSource }: {
 /** Shown in the stage area while the Electron source is chosen but nothing is attached. */
 export function ElectronEmptyState({ state }: { state: PreviewElectronState }) {
   const port = state.port
+  // Not answered yet: a lane that opens on this source has nothing to say until its port is known.
+  if (port == null) return null
   return (
     <div style={{ padding: '24px 20px', fontSize: 12, lineHeight: 1.6, color: 'var(--fg-muted)', maxWidth: 520 }}>
       {state.error && <p style={{ margin: '0 0 10px', color: 'var(--fg)' }}>{state.error}</p>}

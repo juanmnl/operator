@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import type { Annotation } from '../../lib/annotations'
-import { click, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, type PanelHarness } from './preview-panel-harness'
+import { click, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, storeView, type PanelHarness } from './preview-panel-harness'
 
 // D6 of the Preview audit (2026-12-29): a note's pin was drawn on every page, at the same place.
 
@@ -13,7 +13,7 @@ const note = (id: string, route: string | undefined, more: Partial<Annotation> =
 const store = (...notes: unknown[]) => localStorage.setItem(KEY, JSON.stringify(notes))
 const pins = () => [...panel.host.querySelectorAll('[data-annotation-pin]')].map((p) => `${p.getAttribute('data-annotation-pin')}:${p.textContent}`)
 const annotate = () => [...panel.host.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Annotate'))!
-const mount = async () => { panel = await mountPanel({ a: { reserved: 1423 } }, 'a', { annotate: true }) }
+const mount = async () => { storeView('a', { mode: 'annotate' }); panel = await mountPanel({ a: { reserved: 1423 } }, 'a') }
 
 beforeEach(() => { installPanelGlobals(); undo = layOut({ w: 426, h: 535 }, 190) })
 afterEach(() => { panel.unmount(); undo(); removePanelGlobals() })

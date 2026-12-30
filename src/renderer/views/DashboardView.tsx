@@ -111,7 +111,7 @@ import { paneVisibility } from '../lib/pane-visibility'
 import {
   applyLayout, coerceLayouts, shownLayout, panelTabsFor, afterImageClosed, panelToggleBlocked, panelOpenPatch, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
   PREVIEW_PANEL_MIN_W, consoleMinWidth, placePanel,
-  type MainView, type PanelTab, type SessionLayout, type LayoutPatch,
+  type MainView, type PanelTab, type SessionLayout, type LayoutPatch, type PreviewView,
 } from '../lib/session-layout'
 import { applyGridPreset, coerceGridSpec, DEFAULT_GRID_SPEC, type GridSpec } from '../../shared/layout-grid'
 import {
@@ -594,8 +594,16 @@ export function DashboardView() {
   // the same one. `shellOwnerRef` is set below, once the active tab is known.
   const [shellOpenBy, setShellOpenBy] = useState<ShellOpenState>({})
   const shellOwnerRef = useRef<string | null>(null)
-  // Preview mode (Interact ↔ Annotate) — lifted here so ⌘E can toggle it globally.
-  const [previewAnnotate, setPreviewAnnotate] = useState(false)
+  // The Preview's device width, pointer mode and source, remembered per session. ⌘E and ⌘K switch
+  // Interact ↔ Annotate, so the toggle is here; it reads the layout when it runs.
+  const previewView = activeLayout.preview
+  const previewAnnotate = previewView.mode === 'annotate'
+  const changePreviewView = useCallback((preview: Partial<PreviewView>) => patchLayout({ preview }), [patchLayout])
+  const togglePreviewAnnotate = useCallback(() => {
+    const sid = activeSessionIdRef.current
+    const on = !!sid && shownLayout(sessionLayoutsRef.current[sid], designViewRef.current).preview.mode === 'annotate'
+    patchLayout({ preview: { mode: on ? 'interact' : 'annotate' } })
+  }, [patchLayout])
   const openShell = useCallback(() => setShellOpenBy((s) => withShellOpen(s, shellOwnerRef.current, true)), [])
   const closeShell = useCallback(() => setShellOpenBy((s) => withShellOpen(s, shellOwnerRef.current, false)), [])
 
@@ -6258,7 +6266,7 @@ export function DashboardView() {
       } else if (e.key === 'e' || e.key === 'E') {
         // Quick-switch the Preview between Interact and Annotate.
         e.preventDefault()
-        setPreviewAnnotate((v) => !v)
+        togglePreviewAnnotate()
       } else if (e.key === 'w' || e.key === 'W') {
         // ALWAYS preventDefault, even with nothing to close. The File menu's native
         // `performClose:` is also bound to ⌘W, so falling through here doesn't close a lane —
@@ -6294,7 +6302,7 @@ export function DashboardView() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [handleNewSession, handleCloseSession, handleSelectSession, toggleSidebar, allSidebarSessions, activeSessionId, localTerminalIds, shortcutTerminals, sessions, handleShowGallery, activeProjectId, roleOf, customNames, pushToast, dismissToast])
+  }, [handleNewSession, handleCloseSession, handleSelectSession, toggleSidebar, allSidebarSessions, activeSessionId, localTerminalIds, shortcutTerminals, sessions, handleShowGallery, activeProjectId, roleOf, customNames, pushToast, dismissToast, togglePreviewAnnotate])
 
   // The scratch shell on screen is the active lane's (lib/scratch-shell): keyed by the lane's key,
   // so a restart, suspend or wake keeps it.
@@ -7111,7 +7119,7 @@ export function DashboardView() {
           id: 'preview-annotate', group: 'View',
           label: previewAnnotate ? 'Preview: Interact mode' : 'Preview: Annotate mode',
           hint: '⌘E',
-          run: () => setPreviewAnnotate((v) => !v),
+          run: togglePreviewAnnotate,
         })
         // The layout grid. Picking a preset also turns it on, since it is picked to be seen.
         actions.push(
@@ -7246,7 +7254,7 @@ export function DashboardView() {
 
     return actions
   }, [allSidebarSessions, customNames, recentProjects, restorableSessions, resumeOffered, noTurnIds, currentTheme, handleSelectSession, handleOpenFolderPrefs, handleNewSession, handleNewSessionInFolder, handleRestoreSession, handleOpenAgents, handleOpenPrefs, handleOpenGlobalPrefs, handleToggleTheme, handleSelectTheme, runUpdateCheck,
-      activeSession, activeTerminalId, handleDumpBuffer, mainView, panelOpen, previewInPanel, previewAnnotate, sidebarCollapsed, projects, terminals,
+      activeSession, activeTerminalId, handleDumpBuffer, mainView, panelOpen, previewInPanel, previewAnnotate, togglePreviewAnnotate, sidebarCollapsed, projects, terminals,
       gridOn, gridSpec, toggleGrid, changeGridSpec, editGrid, redlinesOn, toggleRedlines, previewAnchored, designView,
       selectMainView, selectPanelTab, patchLayout, togglePanel, setPanelOpen, toggleSidebar, handleShowGallery, handleCloseSession, handleOpenProject, handleLaunchRole, startProjectTasks, handleResumeProject, restoreProject, handleOpenTuning,
       installedClaudeVersion, mcpNow, offerServerPorts, restartCandidateOf, handleRestartLane, sessions, projectActivities, activeProjectId, requestCloseProject])
@@ -7444,8 +7452,8 @@ export function DashboardView() {
           // the draft at once while the text waited (review F7).
           void submitQueue.submit(session.terminalId!, text, { images })
         } : undefined}
-        annotate={previewAnnotate}
-        onAnnotateChange={setPreviewAnnotate}
+        view={previewView}
+        onViewChange={changePreviewView}
         panelW={panelPlace.width}
         // R1: every renderer surface that can open over the stage hides the native inspect view
         // while it is open. The picker and port editor are the component's own.

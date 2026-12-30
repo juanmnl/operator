@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
-import { click, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, type PanelHarness } from './preview-panel-harness'
+import { click, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, storeView, type PanelHarness } from './preview-panel-harness'
 
 // D2 of the Preview audit (2026-12-29): a note made low on the page opened a card whose buttons were
 // below the panel's edge. The card's drawn height is stubbed (jsdom has no layout); its place is read
@@ -13,7 +13,8 @@ const CARD_W = 222
 
 const mount = async (area: { w: number; h: number }, card = CARD_H) => {
   undo = layOut(area, card)
-  panel = await mountPanel({ a: { reserved: 1423 } }, 'a', { annotate: true })
+  storeView('a', { mode: 'annotate' })
+  panel = await mountPanel({ a: { reserved: 1423 } }, 'a')
 }
 const stage = () => panel.host.querySelector<HTMLElement>('[data-preview-stage]')!
 const card = () => panel.host.querySelector<HTMLElement>('[data-annotation-card]')!
