@@ -314,7 +314,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const [annotations, setAnnotations] = useState<Annotation[]>(() => (annKey ? loadAnnotations(annKey) : []))
   // A note being authored: pending geometry + text (isNew distinguishes create vs edit). The lane's, like
   // the pick above.
-  const [draft, setDraft] = useHeldByLane<Pick<Annotation, 'id' | 'xPct' | 'yPct' | 'wPct' | 'hPct' | 'note' | 'shot'> & { isNew: boolean; thumb?: string }>(lane)
+  const [draft, setDraft] = useHeldByLane<Pick<Annotation, 'id' | 'xPct' | 'yPct' | 'wPct' | 'hPct' | 'note' | 'shot' | 'route' | 'url'> & { isNew: boolean; thumb?: string }>(lane)
   /** The lane on screen, for work that waits: a picture taken after a switch is of another lane's page. */
   const laneRef = useRef(lane)
   laneRef.current = lane
@@ -708,7 +708,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
       if (r && laneRef.current !== lane) void window.operator.previewShotDelete?.(shotProj, id)
       else if (r) { shot = { path: r.path, w: r.width, h: r.height }; thumb = r.thumb }
     }
-    setDraft({ id, ...geom, note: '', isNew: true, shot, thumb })
+    // The page it was started on: the address can change while the card is open.
+    setDraft({ id, ...geom, note: '', isNew: true, shot, thumb, route, url: display || undefined })
   }
   /** Close the card. A new note that was never kept takes its screenshot with it. */
   const cancelDraft = () => {
@@ -720,7 +721,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   /** Open an existing note, loading its thumbnail. */
   const openNote = (a: Annotation) => {
     focusNoteRef.current = a.id
-    setDraft({ id: a.id, xPct: a.xPct, yPct: a.yPct, wPct: a.wPct, hPct: a.hPct, note: a.note, shot: a.shot, isNew: false })
+    setDraft({ id: a.id, xPct: a.xPct, yPct: a.yPct, wPct: a.wPct, hPct: a.hPct, note: a.note, shot: a.shot, route: a.route, url: a.url, isNew: false })
     if (a.shot) {
       void window.operator.previewShotImage?.(shotProj, a.id).then((url) => {
         if (url) setDraft((d) => (d && d.id === a.id ? { ...d, thumb: url } : d))
@@ -919,7 +920,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
 
   const buildAnnotation = (d: NonNullable<typeof draft>): Annotation => ({
     id: d.id, xPct: d.xPct, yPct: d.yPct, wPct: d.wPct, hPct: d.hPct, note: d.note,
-    route, url: display || undefined, viewport: pageBox.w ? { w: pageBox.w, h: pageBox.h } : undefined,
+    route: d.route, url: d.url, viewport: pageBox.w ? { w: pageBox.w, h: pageBox.h } : undefined,
     // STAMPED, so the migration never touches a note written by this code. It happens to be a
     // no-op on one of these (the recorded viewport IS the page box, so the rebase factor is 1),
     // but relying on that coincidence is how a second rebase eventually lands on a note it
@@ -1563,7 +1564,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               }}>
                 <span style={{ color: 'var(--accent)', flexShrink: 0 }}>{deviceLabel}</span>
                 <span style={{ opacity: 0.5, flexShrink: 0 }}>·</span>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{route}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{draft.route || route}</span>
                 {/* Against the PAGE's box, not the panel's. The percentages are page-relative now,
                     so `× box.w` would have quoted a coordinate off the end of a 375px page. */}
                 {pageBox.w > 0 && (

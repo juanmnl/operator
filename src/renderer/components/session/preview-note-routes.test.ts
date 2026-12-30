@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import type { Annotation } from '../../lib/annotations'
-import { click, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, storeView, type PanelHarness } from './preview-panel-harness'
+import { click, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, storeView, type, type PanelHarness } from './preview-panel-harness'
 
 // D6 of the Preview audit (2026-12-29): a note's pin was drawn on every page, at the same place.
 
@@ -53,4 +53,24 @@ describe('D6: pins are drawn only on the page they were made on', () => {
     await settle()
     expect(JSON.parse(localStorage.getItem(KEY)!).map((a: Annotation) => `${a.id} ${a.route}`)).toEqual(['r1 /', 'a1 /admin'])
   })
+
+  // L1 of Review #6419: the note took the page that was loaded when it was saved.
+  for (const how of ['Save', '→ Console']) {
+    it(`a new note belongs to the page it was started on, with ${how} after the address changed`, async () => {
+      await mount()
+      await panel.clickPage(50, 60)
+      await panel.setPath('/other')
+      const card = panel.host.querySelector('[data-annotation-card]')!
+      expect(card.textContent).not.toContain('/other')
+      await type(card.querySelector('textarea')!, 'about the root')
+      await click(panel.button(how))
+      await settle()
+      expect(JSON.parse(localStorage.getItem(KEY)!).map((a: Annotation) => [a.route, a.url])).toEqual([['/', 'http://localhost:1423']])
+      expect(pins()).toEqual([])
+      expect(annotate().textContent).toBe('Annotate +1')
+      if (how !== 'Save') expect(panel.sent[0].text).not.toContain('/other')
+      await panel.setPath('/')
+      expect(pins()).toHaveLength(1)
+    })
+  }
 })
