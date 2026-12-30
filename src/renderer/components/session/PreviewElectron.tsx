@@ -10,7 +10,7 @@ export interface PreviewElectronState {
   /** The debugging port reserved for this lane; null when its project is not an Electron app. */
   port: number | null
   /** Whether main has said yet if this lane has a port: until then, null is not an answer. */
-  asked: boolean
+  answered: boolean
   targets: CdpTarget[]
   attachedId: string | null
   error: string | null
@@ -28,7 +28,7 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
   const laneRef = useRef(terminalId)
   laneRef.current = terminalId
   const [port, setPort] = useState<number | null>(null)
-  const [asked, setAnswered] = useState(false)
+  const [answered, setAnswered] = useState(false)
   const [targets, setTargets] = useState<CdpTarget[]>([])
   const [attachedId, setAttachedId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -93,8 +93,8 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
     if (!attachedId && targets.length === 1 && !error) attach(targets[0].id)
   }, [enabled, port, targets, attachedId, error, attach, lane, terminalId])
 
-  if (lane !== terminalId) return { port: null, asked: false, targets: [], attachedId: null, error: null, css: { w: 0, h: 0 }, attach, detach }
-  return { port, asked, targets, attachedId, error, css, attach, detach }
+  if (lane !== terminalId) return { port: null, answered: false, targets: [], attachedId: null, error: null, css: { w: 0, h: 0 }, attach, detach }
+  return { port, answered, targets, attachedId, error, css, attach, detach }
 }
 
 const segBtn = (on: boolean): React.CSSProperties => ({
