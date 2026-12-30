@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type Annotation, loadAnnotations, saveAnnotations, composeMessage, shotPaths, ANNOTATION_GEOM_VERSION } from '../../lib/annotations'
+import { NOTE_CARD_W, noteCardPlace } from '../../lib/preview-note-card'
 import { annotationTargets, pickShotRequest, pickTargets, withScreenshot, shotProject, parseRgb, pageToStage } from '../../lib/preview-shot'
 import { pickPreviewUrl, pickPreviewPort, portOf, parseTarget, typedPin, evidenceLabel, isWarnEvidence, EMPTY_TARGET, shownTarget, visitIsRedundant, type PreviewVisit } from '../../lib/preview-port'
 import {
@@ -87,6 +88,31 @@ const readStored = (key: string | null | undefined): string | null => {
 }
 const readStoredPath = (key: string | null | undefined): string => readStored(key) ?? ''
 const NO_SERVERS: SessionPort[] = []
+
+/** A note's card over the page, placed so that all of it stays inside `area` (lib/preview-note-card). Its
+ *  height depends on what it holds, so it is measured and placed before the first paint. In an area
+ *  shorter than the card the text scrolls and the buttons stay in view. */
+function NoteCard({ pin, area, actions, children }: {
+  /** Both in the stage's px. */
+  pin: { x: number; y: number }
+  area: { w: number; h: number }
+  actions: React.ReactNode
+  children: React.ReactNode
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [height, setHeight] = useState(0)
+  useLayoutEffect(() => { setHeight(ref.current?.offsetHeight ?? 0) })
+  return (
+    <div ref={ref} data-annotation-card style={{
+      position: 'absolute', zIndex: 5, ...noteCardPlace(pin, height, area),
+      width: NOTE_CARD_W, padding: 8, display: 'flex', flexDirection: 'column',
+      borderRadius: 8, background: 'var(--bg-surface)', border: '1px solid var(--border)', boxShadow: '0 8px 28px rgba(0,0,0,0.4)',
+    }}>
+      <div style={{ minHeight: 0, overflow: 'auto' }}>{children}</div>
+      <div style={{ flexShrink: 0 }}>{actions}</div>
+    </div>
+  )
+}
 
 export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onVisitEnd, projectId, projectName, onToast, onDispatch, annotate = false, onAnnotateChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
   url: string | null
@@ -735,6 +761,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
    *  would name a coordinate that does not exist on the page — `Annotation.viewport` is documented
    *  as "pixel viewport of the preview frame", and `lib/annotations.pxOf` multiplies by it. */
   const pageBox = fitting ? { w: box.w, h: box.h } : { w: preset, h: box.h / scale }
+  /** The page as it is drawn on the stage, in panel px: what a note's percentages are of there. */
+  const drawnPage = electronLive ? { w: electronFit.w, h: electronFit.h } : { w: stageW, h: box.h }
   const readout = scaleReadout(preset, box.w)
 
   // THE SCREENSHOT (src/shared/preview-screenshot.ts, lib/preview-screenshot.ts): the page at the size
@@ -1452,12 +1480,23 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
 
           {/* Note popover for the active draft (Enter saves, Esc cancels). */}
           {draft && !capturing && (
-            <div data-annotation-card style={{
-              position: 'absolute', zIndex: 5,
-              left: `min(${draft.xPct}%, calc(100% - 234px))`,
-              top: `min(calc(${draft.yPct}% + 14px), calc(100% - 178px))`,
-              width: 222, padding: 8, borderRadius: 8, background: 'var(--bg-surface)', border: '1px solid var(--border)', boxShadow: '0 8px 28px rgba(0,0,0,0.4)',
-            }}>
+            <NoteCard
+              pin={{ x: (draft.xPct / 100) * drawnPage.w, y: (draft.yPct / 100) * drawnPage.h }}
+              area={{ w: drawnPage.w, h: box.h }}
+              actions={<>
+              {/* Send THIS note straight to the Console — self-contained, same as the Inspect card. */}
+              {onDispatch && (
+                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <button onClick={dispatchDraft} title="Send this note to the Console now" style={{ ...sendBtn, flex: 1, justifyContent: 'center' }}>→ Console</button>
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                <button onClick={saveDraft} title="Keep this note in the punch-list without sending" style={{ ...retryBtn, marginRight: 0, fontSize: 11, padding: '3px 9px' }}>Save</button>
+                {!draft.isNew && <button onClick={deleteDraft} style={{ ...retryBtn, marginRight: 0, fontSize: 11, padding: '3px 9px' }}>Delete</button>}
+                <button onClick={cancelDraft} style={{ ...retryBtn, marginRight: 0, marginLeft: 'auto', fontSize: 11, padding: '3px 9px', color: 'var(--fg-muted)' }}>Cancel</button>
+              </div>
+              </>}
+            >
               {/* Context this note will carry — device · page · pixel position — so it's visible
                   that annotate sends more than a coordinate. Mirrors composeMessage's header. */}
               <div style={{
@@ -1500,18 +1539,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                 rows={3}
                 style={{ width: '100%', boxSizing: 'border-box', resize: 'none', fontFamily: 'var(--font-body)', fontSize: 12, background: 'var(--overlay-subtle)', color: 'var(--fg)', border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px', outline: 'none' }}
               />
-              {/* Send THIS note straight to the Console — self-contained, same as the Inspect card. */}
-              {onDispatch && (
-                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                  <button onClick={dispatchDraft} title="Send this note to the Console now" style={{ ...sendBtn, flex: 1, justifyContent: 'center' }}>→ Console</button>
-                </div>
-              )}
-              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                <button onClick={saveDraft} title="Keep this note in the punch-list without sending" style={{ ...retryBtn, marginRight: 0, fontSize: 11, padding: '3px 9px' }}>Save</button>
-                {!draft.isNew && <button onClick={deleteDraft} style={{ ...retryBtn, marginRight: 0, fontSize: 11, padding: '3px 9px' }}>Delete</button>}
-                <button onClick={cancelDraft} style={{ ...retryBtn, marginRight: 0, marginLeft: 'auto', fontSize: 11, padding: '3px 9px', color: 'var(--fg-muted)' }}>Cancel</button>
-              </div>
-            </div>
+            </NoteCard>
           )}
           </div>
         </div>

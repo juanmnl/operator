@@ -33,6 +33,29 @@ export const type = (el: HTMLInputElement | HTMLTextAreaElement, text: string) =
   el.dispatchEvent(new Event('input', { bubbles: true }))
 })
 
+/** Give the page area a size: jsdom lays nothing out. `card` is a note card's natural height. The stage
+ *  is as wide as the device width chosen, or as the page area when that is narrower. */
+export function layOut(area: { w: number; h: number }, card = 0): () => void {
+  const inWrap = (el: Element) => !!el.querySelector(':scope > [data-preview-stage]')
+  const props: Array<[keyof HTMLElement, object, (el: HTMLElement) => number]> = [
+    ['clientWidth', Element.prototype, (el) => (inWrap(el) ? area.w : 0)],
+    ['clientHeight', Element.prototype, (el) => (inWrap(el) ? area.h : 0)],
+    ['offsetHeight', HTMLElement.prototype, (el) => (el.matches('[data-annotation-card]') ? Math.min(card, parseFloat(el.style.maxHeight) || card) : 0)],
+  ]
+  const before = props.map(([name, proto]) => Object.getOwnPropertyDescriptor(proto, name)!)
+  for (const [name, proto, get] of props) Object.defineProperty(proto, name, { configurable: true, get() { return get(this as HTMLElement) } })
+  const rect = Element.prototype.getBoundingClientRect
+  Element.prototype.getBoundingClientRect = function () {
+    const stage = this.closest<HTMLElement>('[data-preview-stage]')
+    const w = stage ? parseFloat(stage.style.width) : 0
+    return new DOMRect(0, 0, stage ? (stage.style.width.endsWith('%') ? area.w : w) : 0, stage ? area.h : 0)
+  }
+  return () => {
+    props.forEach(([name, proto], i) => Object.defineProperty(proto, name, before[i]))
+    Element.prototype.getBoundingClientRect = rect
+  }
+}
+
 const savedGlobals: Record<string, unknown> = {}
 /** `answers`: whether an address answers. All of them do by default. */
 export function installPanelGlobals(operator: Record<string, unknown> = {}, answers: (url: string) => boolean = () => true): void {
