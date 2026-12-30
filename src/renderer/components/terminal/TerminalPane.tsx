@@ -311,7 +311,7 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
     const linkCacheReset = term.onWriteParsed(() => { forgetCachedRowLinks(term) })
     // Expose this live instance so app-level code (e.g. the ⌘K buffer-dump
     // diagnostic) can read its buffer. Unregistered on dispose below.
-    registerTerminal(terminalId, term)
+    registerTerminal(terminalId, term, { isActive: () => activeRef.current, heldOutput: () => bgBufferRef.current?.peek() ?? '' })
 
     // Key routing: app chords (Cmd+K/N/B/W, Cmd+1..9) are owned by the window
     // shortcut handler in DashboardView. Decline the Cmd (meta) variants here so

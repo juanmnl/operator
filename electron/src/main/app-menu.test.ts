@@ -30,6 +30,14 @@ describe('appMenuTemplate', () => {
     expect(send).toHaveBeenCalledWith('toggle-redlines')
   })
 
+  it('offers the lane output capture in View, with no shortcut to take from a lane', () => {
+    const send = vi.fn()
+    const item = viewItems(appMenuTemplate(send, true)).find((i) => i.label === 'Capture Lane Output…')!
+    expect(item.accelerator).toBeUndefined()
+    ;(item.click as () => void)()
+    expect(send).toHaveBeenCalledWith('capture-lane-output')
+  })
+
   it('keeps the default View menu\'s reload, devtools, zoom and full screen', () => {
     expect(viewItems(appMenuTemplate(() => {}, true)).map((i) => i.role).filter(Boolean))
       .toEqual(['reload', 'forceReload', 'toggleDevTools', 'resetZoom', 'zoomIn', 'zoomOut', 'togglefullscreen'])

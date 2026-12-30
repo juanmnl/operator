@@ -1,0 +1,196 @@
+// "Capture lane output…": the folder main writes, and the output it keeps for it. TerminalManager is the
+// real one, with node-pty faked.
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import type { LaneCaptureRequest } from '../../../src/shared/types'
+import { safeLaneName, writeLaneCapture } from './lane-capture'
+import { FLUSH_MS } from './pty-batch'
+
+const ptys: Array<{ data: (s: string) => void; exit: (code: number) => void }> = []
+vi.mock('electron', () => ({ app: { isPackaged: false, getAppPath: () => '/tmp', getPath: () => '/tmp' } }))
+vi.mock('node-pty', () => ({
+  spawn: () => {
+    let onData: (s: string) => void = () => {}
+    let onExit: (e: { exitCode: number }) => void = () => {}
+    ptys.push({ data: (s) => onData(s), exit: (exitCode) => onExit({ exitCode }) })
+    return {
+      pid: 0, onData: (cb: typeof onData) => { onData = cb }, onExit: (cb: typeof onExit) => { onExit = cb },
+      kill: () => { throw new Error('a capture must not kill') }, write: () => { throw new Error('a capture must not write') }, resize: () => { throw new Error('a capture must not resize') },
+    }
+  },
+}))
+vi.mock('./login-shell', () => ({ loginShell: () => '/bin/sh' }))
+
+const savedDir = process.env.OPERATOR_DIR
+let home: string
+beforeEach(() => { ptys.length = 0; home = mkdtempSync(join(tmpdir(), 'lane-capture-')); process.env.OPERATOR_DIR = home })
+afterEach(() => {
+  vi.useRealTimers()
+  if (savedDir === undefined) delete process.env.OPERATOR_DIR
+  else process.env.OPERATOR_DIR = savedDir
+  rmSync(home, { recursive: true, force: true })
+})
+
+const buffer = (text: string) => ({ length: 1, ybase: 0, ydisp: 0, text })
+const request = (over: Partial<LaneCaptureRequest> = {}): LaneCaptureRequest => ({
+  terminalId: 't1', lane: 'Code',
+  pane: { cols: 80, rows: 24, scrollback: 10000, bufferType: 'normal', active: true, heldOutput: '', buffers: { normal: buffer('  hello\n'), alternate: buffer('') } },
+  ...over,
+})
+const kept = (bytes: Buffer | null, trimmed = false) => ({ bytes, trimmed, claudeVersion: '2.1.358' })
+const mode = (p: string) => (statSync(p).mode & 0o777).toString(8)
+
+describe('the capture folder', () => {
+  it('is under OPERATOR_DIR, readable by this user only, with the lane, the versions and the pane in the JSON', async () => {
+    // A captures folder that was already there, open to everyone.
+    mkdirSync(join(home, 'captures')); chmodSync(join(home, 'captures'), 0o755)
+    const at = new Date('2026-12-30T18:00:01.234Z')
+    const dir = await writeLaneCapture(request(), kept(Buffer.from('out'), true), '0.33.0', at)
+    expect(dir).toBe(join(home, 'captures', 'Code-2026-12-30T18-00-01-234Z'))
+    expect([mode(join(home, 'captures')), mode(dir)]).toEqual(['700', '700'])
+    expect(readdirSync(dir).sort()).toEqual(['buffer-alternate.txt', 'buffer-normal.txt', 'capture.json', 'history.bin'])
+    for (const f of readdirSync(dir)) expect(mode(join(dir, f)), f).toBe('600')
+    const info = JSON.parse(readFileSync(join(dir, 'capture.json'), 'utf8'))
+    expect(info).toMatchObject({
+      lane: 'Code', terminalId: 't1', capturedAt: at.toISOString(), operatorVersion: '0.33.0', claudeCodeVersion: '2.1.358',
+      pane: { cols: 80, rows: 24, scrollback: 10000, bufferType: 'normal', active: true, heldOutputChars: 0, normal: { length: 1, ybase: 0, ydisp: 0 } },
+      history: { bytes: 3, olderOutputDropped: true },
+    })
+    // The rows are in the text files, not repeated here.
+    expect(JSON.stringify(info)).not.toContain('hello')
+  })
+
+  it('writes the bytes exactly, when they start inside an escape sequence and inside a UTF-8 character', async () => {
+    const bytes = Buffer.concat([Buffer.from([0x9f, 0x91, 0x80]), Buffer.from(';5;239mconst\r\n\x1b[2K\0'), Buffer.from([0xff, 0xfe, 0xc3])])
+    const dir = await writeLaneCapture(request(), kept(bytes, true), '0')
+    expect(readFileSync(join(dir, 'history.bin')).equals(bytes)).toBe(true)
+  })
+
+  it('writes the output a hidden pane is holding as its own file', async () => {
+    const req = request()
+    req.pane = { ...req.pane!, active: false, heldOutput: '\x1b[38;5;239mnot in the buffer ✳' }
+    const dir = await writeLaneCapture(req, kept(Buffer.from('x')), '0')
+    expect(readFileSync(join(dir, 'held-output.txt'), 'utf8')).toBe(req.pane.heldOutput)
+    expect(JSON.parse(readFileSync(join(dir, 'capture.json'), 'utf8')).pane).toMatchObject({ active: false, heldOutputChars: req.pane.heldOutput.length })
+  })
+
+  it('writes what there is when only one side has something', async () => {
+    const noPane = await writeLaneCapture(request({ pane: null }), kept(Buffer.from('x')), '0')
+    expect(readdirSync(noPane).sort()).toEqual(['capture.json', 'history.bin'])
+    const noBytes = await writeLaneCapture(request(), kept(null), '0')
+    expect(readdirSync(noBytes).sort()).toEqual(['buffer-alternate.txt', 'buffer-normal.txt', 'capture.json'])
+  })
+
+  it('gives two captures of the same moment their own folders', async () => {
+    const at = new Date('2026-12-30T18:00:00Z')
+    const dirs = [await writeLaneCapture(request(), kept(Buffer.from('1')), '0', at), await writeLaneCapture(request(), kept(Buffer.from('2')), '0', at)]
+    expect(dirs.map((d) => readFileSync(join(d, 'history.bin'), 'utf8'))).toEqual(['1', '2'])
+  })
+
+  it('leaves nothing behind when it cannot be written', async () => {
+    const bad = request()
+    ;(bad.pane!.buffers.alternate as { text: unknown }).text = 5 // writeFile refuses a number
+    await expect(writeLaneCapture(bad, kept(Buffer.from('x')), '0')).rejects.toThrow()
+    expect(readdirSync(join(home, 'captures'))).toEqual([])
+    // And with no folder to write in.
+    rmSync(join(home, 'captures'), { recursive: true }); writeFileSync(join(home, 'captures'), '')
+    await expect(writeLaneCapture(request(), kept(Buffer.from('x')), '0')).rejects.toThrow()
+  })
+})
+
+describe('the lane name in the folder name', () => {
+  it('is safe for any name', async () => {
+    const names = ['../../etc/passwd', '..', '.hidden', '/abs/olute', 'a\0b\nc', 'Diseño · móvil', '設計', '👀', '', ' ', '-rf', 'x'.repeat(400), 'con:aux*?"<>|\\', '$(touch x) `y` ; z']
+    for (const name of names) {
+      expect(safeLaneName(name), JSON.stringify(name)).toMatch(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,59}$/)
+      const dir = await writeLaneCapture(request({ lane: name }), kept(Buffer.from('x')), '0')
+      expect(dirname(dir)).toBe(join(home, 'captures'))
+      expect(existsSync(join(home, 'captures', basename(dir), 'history.bin'))).toBe(true)
+    }
+    expect(safeLaneName('Diseño · móvil')).toBe('Diseno-movil')
+  })
+})
+
+describe('what main keeps for a lane', () => {
+  async function manager() {
+    const { TerminalManager } = await import('./terminals')
+    const sent: string[] = []
+    const tm = new TerminalManager((_id, b64) => { sent.push(b64) }, () => {})
+    const id = tm.spawnShell('/tmp')
+    return { tm, id, sent, pty: ptys[ptys.length - 1] }
+  }
+  const all = (sent: string[]) => Buffer.concat(sent.map((b) => Buffer.from(b, 'base64')))
+  /** The replay as it was before the capture: 256KB, trimmed when it passes twice that. */
+  const replayBefore = (sent: string[]) => {
+    const kept: Buffer[] = []
+    let bytes = 0
+    for (const s of sent) {
+      const b = Buffer.from(s, 'base64'); kept.push(b); bytes += b.length
+      if (bytes <= 512 * 1024) continue
+      while (bytes > 256 * 1024 && kept.length > 1) bytes -= kept.shift()!.length
+    }
+    return Buffer.concat(kept).toString('base64')
+  }
+
+  it('is the newest 2MB or more, while a reload replays exactly what it did before', async () => {
+    vi.useFakeTimers()
+    const { tm, id, sent, pty } = await manager()
+    const MB = 1024 * 1024
+    // Uneven sizes, one of them larger than the replay window, with characters of 1 to 4 bytes.
+    const sizes = [7, 900, 40_000, 3, 65_000, 120_000, 700_000, 12, 30_000]
+    let n = 0, checked = 0
+    while (n < 400) {
+      pty.data(`${n}:` + 'aé✳👀'.repeat(Math.ceil(sizes[n % sizes.length] / 10)))
+      vi.advanceTimersByTime(FLUSH_MS)
+      n++
+      if (n % 7) continue
+      checked++
+      const got = tm.keptOutput(id)
+      const total = all(sent)
+      expect(tm.history(id)).toBe(replayBefore(sent))
+      expect(got.bytes!.equals(total.subarray(total.length - got.bytes!.length))).toBe(true)
+      expect(got.trimmed).toBe(got.bytes!.length < total.length)
+      if (got.trimmed) expect(got.bytes!.length).toBeGreaterThanOrEqual(2 * MB)
+      else expect(got.bytes!.length).toBe(total.length)
+      // The largest message here is 700KB; two of those over the cap is the most it can hold.
+      expect(got.bytes!.length).toBeLessThan(2 * MB + 2 * 1.2 * MB)
+    }
+    expect(checked).toBeGreaterThan(50)
+  }, 30_000)
+
+  it('a capture during heavy output neither flushes, delays nor reorders what the pane is sent', async () => {
+    vi.useFakeTimers()
+    const run = async (capture: boolean) => {
+      const { tm, id, sent, pty } = await manager()
+      const writes: Promise<string>[] = []
+      for (let i = 0; i < 3000; i++) {
+        pty.data(`line ${i} \x1b[38;5;239m✳\x1b[0m`.repeat(20))
+        if (capture && i % 500 === 250) {
+          const before = sent.length
+          const got = tm.keptOutput(id)
+          // Exactly what was sent: the reads that wait in the batcher stay there.
+          expect(got.bytes!.equals(all(sent).subarray(-got.bytes!.length))).toBe(true)
+          expect(sent.length).toBe(before)
+          writes.push(writeLaneCapture(request(), got, '0'))
+        }
+        vi.advanceTimersByTime(3)
+      }
+      vi.advanceTimersByTime(FLUSH_MS)
+      return { sent, writes }
+    }
+    const plain = await run(false)
+    const captured = await run(true)
+    expect(captured.sent).toEqual(plain.sent) // same messages, same boundaries, same order
+    vi.useRealTimers()
+    expect(new Set(await Promise.all(captured.writes)).size).toBe(6)
+  }, 30_000)
+
+  it('is still there after the process exits, and is nothing for a terminal it does not know', async () => {
+    const { tm, id, pty } = await manager()
+    pty.data('last words'); pty.exit(0)
+    expect(tm.keptOutput(id).bytes!.toString()).toBe('last words')
+    expect(tm.keptOutput('suspended:lane-1')).toEqual({ bytes: null, trimmed: false, claudeVersion: null })
+  })
+})

@@ -60,6 +60,7 @@ export const SPEC: Record<ApiMethod, MethodSpec> = {
   laneMemory:           { delivery: 'invoke', impl: 'native' },
   laneProcessesEnd:     { delivery: 'invoke', impl: 'native' },
   terminalHistory:      { delivery: 'invoke', impl: 'native', rust: 'lib.rs' },
+  captureLaneOutput:    { delivery: 'invoke', impl: 'native' },
   shellSpawn:           { delivery: 'invoke', impl: 'native', rust: 'lib.rs' },
   shellAttach:          { delivery: 'invoke', impl: 'native' },
   shellRelease:         { delivery: 'invoke', impl: 'native' },

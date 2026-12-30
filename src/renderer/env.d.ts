@@ -110,6 +110,9 @@ declare global {
       terminalList: () => Promise<ManagedTerminal[]>
       /** Base64 of a terminal's retained output, replayed on re-attach after reload. */
       terminalHistory: (id: string) => Promise<string>
+      /** Write what a lane's terminal holds to a private folder and return its path (main's
+       *  lane-capture.ts). Reads the lane only. Null when there is nothing to capture. Electron only. */
+      captureLaneOutput?: (req: import('../shared/types').LaneCaptureRequest) => Promise<string | null>
       /** Dev-port registry: terminal id → reserved port (OPERATOR_DEV_PORT). */
       getDevPorts: () => Promise<Record<string, number>>
       /** TCP ports this session is serving on: its reserved + sniffed ports, filtered to
@@ -351,7 +354,7 @@ declare global {
       onPreviewPick: (callback: (data: string) => void) => () => void
       /** A View-menu accelerator fired. Electron only. A menu accelerator reaches the app while
        *  the previewed page has focus; a window keydown listener does not. */
-      onMenuCommand?: (callback: (command: 'toggle-grid' | 'toggle-redlines') => void) => () => void
+      onMenuCommand?: (callback: (command: 'toggle-grid' | 'toggle-redlines' | 'capture-lane-output') => void) => () => void
       /** Whether a redline anchor is set in the inspector view's page. Reported false when the view
        *  closes or navigates. Electron only. */
       onPreviewAnchor?: (callback: (anchored: boolean) => void) => () => void
