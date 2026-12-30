@@ -72,3 +72,53 @@ were not run on the merged result.
 
 In the real app: two lanes with running Electron apps, both on "Electron app" in Preview. Switch quickly
 between them, then check that the picture, input and Inspect all belong to the lane shown.
+
+---
+
+# Fixes for Review #6436
+
+Date: 2026-12-30. Last code commit `b1051a7`. Not merged, not pushed. The Electron app was not run.
+H1 is fixed, and so are both optional nits.
+
+## H1. An attach slower than 2 seconds (`b8dc9ba`)
+- `PreviewElectron.tsx`: the panel remembers the window it is attaching and does not ask for the same one again
+  until main has answered. Another window, another lane or a detach still ends the attach under way. A call
+  that is rejected counts as an answer, so the panel cannot wait for ever.
+- `preview-cdp.ts`: all setup commands together have **10 seconds**. After that the connection is closed and the
+  panel shows "Could not attach: the app's page did not answer within 10 seconds". Opening the connection keeps
+  its own limit of 5 seconds. I chose 10 because an app that is still loading can take several seconds.
+- A setup that fails is no longer also reported as a detach. "Disconnected: setup failed" could replace the real
+  reason on screen.
+- After an error the automatic attach stops, as on main. Leaving the lane and returning tries again.
+
+## Nits (`6bfc99e`)
+- A lane closed while its note's screenshot is being taken gets no empty note back, for Annotate and Inspect. The
+  file is deleted.
+- A note keeps the folder its screenshot is in, so the file is deleted also when the project was removed first.
+
+## Tests
+`electron/src/main/preview-panel-attach.test.ts` (new, 8 tests) runs the real panel with the real
+`createPreviewCdp`. Only the app's debugging server and the clock are simulated. It is in the electron suite because it needs
+`electron` mocked.
+
+| Case | Result now | With the panel of `13df756` |
+|---|---|---|
+| Setup takes 2.4 s | attached, one attach | fails |
+| Connection never opens | "CDP connect timed out", one attach | fails |
+| Page never answers | the 10-second error, one attach | fails, and also without main's limit |
+| App restarted meanwhile, new window | the new window | fails |
+| #6427 order: A finishes first | B | fails |
+| #6427 order: B connects first, A finishes first | B | fails |
+| #6427 order: B finishes before A connects | B | passes |
+| Same lane left and entered again | attached | fails |
+
+The nits have two new tests in `preview-notes-by-lane.test.ts`, seen to fail without the fix, and
+`preview-held.test.ts` checks the folder.
+
+## Results
+- Root and electron typechecks: pass.
+- Electron suite, once: 90 files, 1745 tests, pass.
+- Preview tests in the renderer: the first run had 1 failure in 233, in an older test in
+  `preview-notes-by-lane.test.ts`. It looked for a card after a fixed 60 ms while this Mac was under heavy load. It
+  now waits for the card (`b1051a7`). Two runs after that: 24 files, 233 tests, pass.
+- The branch still merges into main without conflicts. The tests were not run on the merged result.
