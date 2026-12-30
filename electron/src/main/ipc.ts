@@ -52,6 +52,7 @@ import { createSubmitWriter } from './write-gate'
 import { readProjectConfig, laneProjectsDir, effectiveConfigDir, type ProjectLayers } from './project-config'
 import type { LastRunRecorder } from './last-run'
 import { laneInstructions } from './lane-instructions'
+import { writeLaneCapture } from './lane-capture'
 import { imageInfo, imagePreview, imagePathForSystem } from './image-preview'
 import { projectMemory, readProjectDoc, writeProjectDoc, deleteProjectMemory } from './project-memory'
 
@@ -252,6 +253,12 @@ export function registerIpc(d: Deps): void {
       return { ended }
     },
     terminalHistory: async (id) => d.terminals.history(id),
+    // Reads the lane and writes one private folder (lane-capture.ts). The bytes are copied before the
+    // first await. Null when there is nothing to capture: no pane, and no terminal here either.
+    captureLaneOutput: async (req) => {
+      const kept = d.terminals.keptOutput(req.terminalId)
+      return req.pane || kept.bytes ? writeLaneCapture(req, kept, app.getVersion()) : null
+    },
     shellSpawn: async (cwd) => d.terminals.spawnShell(cwd),
     shellAttach: async (owner, cwd) => d.terminals.attachShell(String(owner), String(cwd)),
     shellRelease: async (owner) => { await d.terminals.releaseShell(String(owner)) },

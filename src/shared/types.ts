@@ -1492,3 +1492,22 @@ export interface MemorySnapshot {
   app: { mainMb: number; rendererMb: number; helpersMb: number }
   lanes: LaneMemory[]
 }
+
+/** One xterm buffer as a capture writes it. `text` has one line per row, each after a two-column mark
+ *  that says whether the row continues the one above (src/renderer/lib/lane-capture.ts). */
+export interface LaneCaptureBuffer { length: number; ybase: number; ydisp: number; text: string }
+/** What a lane's pane holds at the moment of a capture. */
+export interface LaneCapturePane {
+  cols: number
+  rows: number
+  /** The `scrollback` setting, in lines. */
+  scrollback: number | null
+  bufferType: 'normal' | 'alternate'
+  /** The pane was on screen. A hidden pane keeps less scrollback and holds its new output back. */
+  active: boolean
+  /** Output that arrived while the pane was hidden and is not in the buffer yet. */
+  heldOutput: string
+  buffers: { normal: LaneCaptureBuffer; alternate: LaneCaptureBuffer }
+}
+/** `pane` is null for a lane whose pane is not mounted. */
+export interface LaneCaptureRequest { terminalId: string; lane: string; pane: LaneCapturePane | null }

@@ -53,6 +53,7 @@ import { ProjectRail, RAIL_W, RAIL_W_OPEN } from '../components/sidebar/ProjectR
 import { AppShell } from '../components/AppShell'
 import { TerminalSurface } from '../components/terminal/TerminalSurface'
 import { getTerminal } from '../lib/terminal-registry'
+import { captureLane } from '../lib/lane-capture'
 import { ShellSheet } from '../components/terminal/ShellSheet'
 import { scratchShellOwner, shellOwnersToKeep, withShellOpen, prunedShellState, type ShellOpenState } from '../lib/scratch-shell'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
@@ -6397,6 +6398,32 @@ export function DashboardView() {
     }
   }, [activeSessionKey, activeSessionTerminalId, activeTerminalId, pushToast])
 
+  // "Capture lane output…" (View menu and ⌘K): everything the focused lane's terminal holds, in one
+  // private folder, for finding out why rows are missing. The folder is revealed only after it is
+  // written: Finder takes focus from the lane. No dialog first, for the same reason.
+  const handleCaptureLane = useCallback(async () => {
+    const tid = activeSessionTerminalId ?? activeTerminalId
+    if (!tid) { pushToast({ about: 'app', text: 'No lane is open to capture', kind: 'error' }); return }
+    const about = { terminalId: tid }
+    const session = sessionsRef.current.find((s) => s.terminalId === tid)
+    const tab = terminalsRef.current.find((t) => t.id === tid)
+    const lane = session
+      ? sessionLabel({ session, role: roleOfRef.current(session), customName: customNamesRef.current[session.id], fallback: tab?.roleId ?? 'lane' })
+      : tab?.roleId ?? 'lane'
+    try {
+      const dir = await captureLane(tid, lane)
+      if (!dir) {
+        pushToast({ about, text: 'Nothing to capture', kind: 'error', detail: 'This lane has no terminal running. A suspended lane keeps no terminal output.' })
+        return
+      }
+      pushToast({ about, text: 'Lane output captured', kind: 'success',
+        detail: `It holds what this lane printed, so treat it as private. Only your user account can read it, and it was not sent anywhere. ${dir}` })
+      await window.operator.revealPath(dir)
+    } catch (e) {
+      pushToast({ about, text: 'The lane output was not captured', kind: 'error', detail: String(e) })
+    }
+  }, [activeSessionTerminalId, activeTerminalId, pushToast])
+
   // Adopt transcript-reported model CHANGES into the tab. The first report just fills the
   // blank for account-default launches (handled by the ?? merge in localSessions); a change
   // from one reported model to another means the model really switched mid-session (e.g. the
@@ -6997,9 +7024,10 @@ export function DashboardView() {
     const unsub = window.operator.onMenuCommand?.((command) => {
       if (command === 'toggle-grid') toggleGrid()
       else if (command === 'toggle-redlines') toggleRedlines()
+      else if (command === 'capture-lane-output') void handleCaptureLane()
     })
     return () => unsub?.()
-  }, [toggleGrid, toggleRedlines])
+  }, [toggleGrid, toggleRedlines, handleCaptureLane])
 
   const paletteActions: PaletteAction[] = useMemo(() => {
     const actions: PaletteAction[] = []
@@ -7229,6 +7257,11 @@ export function DashboardView() {
         label: 'Dump terminal buffer (debug)',
         detail: 'Writes the live xterm buffer to ~/.operator/terminal-dumps/',
         run: () => { void handleDumpBuffer() },
+      }, {
+        id: 'capture-lane-output', group: 'Settings',
+        label: 'Capture lane output…',
+        detail: 'Saves everything this lane\'s terminal holds to a private folder. The View menu has it too, and does not take focus from the lane.',
+        run: () => { void handleCaptureLane() },
       })
     }
 
@@ -7246,7 +7279,7 @@ export function DashboardView() {
 
     return actions
   }, [allSidebarSessions, customNames, recentProjects, restorableSessions, resumeOffered, noTurnIds, currentTheme, handleSelectSession, handleOpenFolderPrefs, handleNewSession, handleNewSessionInFolder, handleRestoreSession, handleOpenAgents, handleOpenPrefs, handleOpenGlobalPrefs, handleToggleTheme, handleSelectTheme, runUpdateCheck,
-      activeSession, activeTerminalId, handleDumpBuffer, mainView, panelOpen, previewInPanel, previewAnnotate, sidebarCollapsed, projects, terminals,
+      activeSession, activeTerminalId, handleDumpBuffer, handleCaptureLane, mainView, panelOpen, previewInPanel, previewAnnotate, sidebarCollapsed, projects, terminals,
       gridOn, gridSpec, toggleGrid, changeGridSpec, editGrid, redlinesOn, toggleRedlines, previewAnchored, designView,
       selectMainView, selectPanelTab, patchLayout, togglePanel, setPanelOpen, toggleSidebar, handleShowGallery, handleCloseSession, handleOpenProject, handleLaunchRole, startProjectTasks, handleResumeProject, restoreProject, handleOpenTuning,
       installedClaudeVersion, mcpNow, offerServerPorts, restartCandidateOf, handleRestartLane, sessions, projectActivities, activeProjectId, requestCloseProject])

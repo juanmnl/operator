@@ -14,6 +14,8 @@ export interface HiddenOutputBuffer {
   push: (data: string) => void
   /** Everything held, in order, and clears the buffer. */
   take: () => string
+  /** Everything held, in order, and keeps it. For a capture, which must not change the pane. */
+  peek: () => string
 }
 
 export function createHiddenOutputBuffer(cap: number, write: (data: string) => void): HiddenOutputBuffer {
@@ -32,5 +34,6 @@ export function createHiddenOutputBuffer(cap: number, write: (data: string) => v
       if (len >= cap) write(take())
     },
     take,
+    peek: () => chunks.join(''),
   }
 }

@@ -32,6 +32,7 @@ import { writeSessionSettings, writeSessionNote, type SkillMode } from './sessio
 import { prepareHeavySlots } from './heavy-slots'
 import { shellQuote } from './shell-quote'
 import { OutputBatcher } from './pty-batch'
+import type { KeptOutput } from './lane-capture'
 import { portRangesFor, type PortRanges } from './port-ranges'
 import { operatorDir } from './store'
 import type { McpLane } from './mcp-config'
@@ -40,7 +41,13 @@ import type { McpPrint } from '../../../src/shared/types'
 /** Same cap as `HISTORY_CAP` in lib.rs — 256KB of retained output per pty, replayed when a
  *  pane re-attaches after a renderer reload. Trimmed with the same hysteresis (let it reach
  *  2× then drain back to 1×) so the O(n) front-drain is rare during heavy streaming. */
-const HISTORY_CAP = 256 * 1024
+const REPLAY_CAP = 256 * 1024
+
+/** How much output is kept per pty in all, for a lane output capture (lane-capture.ts). What the replay
+ *  window drops moves to `older` as one block of about 256KB, and the oldest block goes once the rest
+ *  still holds this much, so a busy lane keeps between 2MB and about 2.5MB. It is not replayed: a reload
+ *  writes the same 256 to 512KB into the pane as before. */
+const HISTORY_CAP = 2 * 1024 * 1024
 
 /** How long we wait for the pane's `terminalStart` before launching anyway, so a race or an
  *  older renderer can't leave a session dark. Idempotent with the explicit call. */
@@ -99,8 +106,14 @@ interface Managed {
   pty: IPty | null
   /** Set while the pty is open but the command has not been exec'd (deferred launch). */
   pending: { spawn: (cols: number, rows: number) => void; timer: NodeJS.Timeout } | null
+  /** The replay window: the newest output, as it was sent. */
   history: Buffer[]
   historyBytes: number
+  /** Output from before the replay window, oldest first, kept for a capture only. */
+  older: Buffer[]
+  olderBytes: number
+  /** A block of `older` was dropped, so what is kept does not start at the lane's first byte. */
+  olderDropped: boolean
   devPort?: number
   /** Chrome DevTools Protocol port for an Electron project's app (preview-cdp-port.ts). */
   cdpPort?: number
@@ -406,7 +419,7 @@ export class TerminalManager {
     const cols = clamp(o.cols, 20, 500) ?? DEFAULT_COLS
     const rows = clamp(o.rows, 5, 200) ?? DEFAULT_ROWS
 
-    const managed: Managed = { id, laneKey: o.laneKey, projectId: o.projectId ?? undefined, startedAt: new Date().toISOString(), cwd: o.cwd, sessionId: o.sessionId, pty: null, pending: null, history: [], historyBytes: 0, devPort, cdpPort, sniffedPorts: new Set(), claudeVersion: o.claudeVersion ?? null, roleId: o.roleId ?? undefined, out: this.outputFor(() => managed), exited: false, mcpInput: { env, enabledPlugins: o.enabledPlugins } }
+    const managed: Managed = { id, laneKey: o.laneKey, projectId: o.projectId ?? undefined, startedAt: new Date().toISOString(), cwd: o.cwd, sessionId: o.sessionId, pty: null, pending: null, history: [], historyBytes: 0, older: [], olderBytes: 0, olderDropped: false, devPort, cdpPort, sniffedPorts: new Set(), claudeVersion: o.claudeVersion ?? null, roleId: o.roleId ?? undefined, out: this.outputFor(() => managed), exited: false, mcpInput: { env, enabledPlugins: o.enabledPlugins } }
     this.terminals.set(id, managed)
     if (cdpPort) this.cdpReserving.delete(cdpPort)
 
@@ -461,7 +474,7 @@ export class TerminalManager {
    *  is no startup banner wrapped to the wrong width to protect. */
   spawnShell(cwd: string): string {
     const id = this.nextId('sh')
-    const managed: Managed = { id, cwd, pty: null, pending: null, history: [], historyBytes: 0, sniffedPorts: new Set(), claudeVersion: null, out: this.outputFor(() => managed), exited: false }
+    const managed: Managed = { id, cwd, pty: null, pending: null, history: [], historyBytes: 0, older: [], olderBytes: 0, olderDropped: false, sniffedPorts: new Set(), claudeVersion: null, out: this.outputFor(() => managed), exited: false }
     this.terminals.set(id, managed)
     const shell = loginShell()
     const p = ptySpawn(shell, ['-il'], {
@@ -740,6 +753,15 @@ export class TerminalManager {
     return t ? Buffer.concat(t.history).toString('base64') : ''
   }
 
+  /** Everything kept for a terminal, for a capture. A copy, taken in one go, of what has been sent.
+   *  Output still waiting in the batcher is left there: flushing it would change its delivery. */
+  keptOutput(id: string): KeptOutput {
+    const t = this.terminals.get(id)
+    return t
+      ? { bytes: Buffer.concat([...t.older, ...t.history]), trimmed: t.olderDropped, claudeVersion: t.claudeVersion }
+      : { bytes: null, trimmed: false, claudeVersion: null }
+  }
+
   /** Record a dev-server port sniffed from this session's own terminal output.
    *
    *  This is what REPLACED the per-pid `lsof` walk, which fired a macOS TCC prompt ("would
@@ -998,11 +1020,23 @@ export class TerminalManager {
   private pushHistory(t: Managed, buf: Buffer): void {
     t.history.push(buf)
     t.historyBytes += buf.length
-    if (t.historyBytes <= HISTORY_CAP * 2) return
+    if (t.historyBytes <= REPLAY_CAP * 2) return
     // Drain whole chunks off the front until we are back under the cap. Clipping a partial
     // escape sequence on the oldest chunk is harmless — it has scrolled away.
-    while (t.historyBytes > HISTORY_CAP && t.history.length > 1) {
-      t.historyBytes -= t.history.shift()!.length
+    const drained: Buffer[] = []
+    while (t.historyBytes > REPLAY_CAP && t.history.length > 1) {
+      const chunk = t.history.shift()!
+      t.historyBytes -= chunk.length
+      drained.push(chunk)
+    }
+    // One block, not the chunks: a lane that prints a few bytes at a time would otherwise keep tens
+    // of thousands of small Buffers, each costing more than it holds.
+    const block = Buffer.concat(drained)
+    t.older.push(block)
+    t.olderBytes += block.length
+    while (t.older.length && t.olderBytes - t.older[0].length + t.historyBytes >= HISTORY_CAP) {
+      t.olderBytes -= t.older.shift()!.length
+      t.olderDropped = true
     }
   }
 }
