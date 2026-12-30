@@ -18,7 +18,7 @@ const saved: Record<string, unknown> = {}
 const realSetInterval = window.setInterval
 const settle = (ms = 100) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 const held = () => ['main-s-code', 'main-s-res', 'main-s-enc', 'main-local-t2'].filter((l) => heldDrafts.get(l))
-const hold = (lane: string) => act(() => heldDrafts.set(lane, { id: `note-${lane}`, xPct: 1, yPct: 1, note: 'text', route: '/', isNew: true, shot: { path: '/s.png', w: 1, h: 1 } }))
+const hold = (lane: string) => act(() => heldDrafts.set(lane, { id: `note-${lane}`, xPct: 1, yPct: 1, note: 'text', route: '/', shotProject: 'p', isNew: true, shot: { path: '/s.png', w: 1, h: 1 } }))
 const phase = (id: string, patch: object) => act(async () => { (window as unknown as { __mockPhase: (id: string, patch: object) => void }).__mockPhase(id, patch) })
 const row = (id: string) => [...document.querySelectorAll<HTMLElement>('[data-rail-session]')].find((e) => e.dataset.railSession === id)!
 const menuItem = async (on: HTMLElement, item: string) => {

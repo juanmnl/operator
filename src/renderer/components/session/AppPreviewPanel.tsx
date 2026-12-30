@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { type Annotation, loadAnnotations, notesOnRoute, saveAnnotations, composeMessage, shotPaths, ANNOTATION_GEOM_VERSION } from '../../lib/annotations'
 import { NOTE_CARD_W, noteCardPlace } from '../../lib/preview-note-card'
-import { heldDrafts, heldPicks, pickTaken, type HeldByLane } from '../../lib/preview-held'
+import { draftStarting, heldDrafts, heldPicks, pickTaken, type HeldByLane } from '../../lib/preview-held'
 import { DEFAULT_PREVIEW_VIEW, type PreviewView } from '../../lib/session-layout'
 import { holdEscape } from '../../lib/preview-picker-escape'
 import { annotationTargets, pickShotRequest, pickTargets, withScreenshot, shotProject, parseRgb, pageToStage } from '../../lib/preview-shot'
@@ -638,7 +638,11 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
             shot = req && window.operator.previewShotCapture ? await window.operator.previewShotCapture(req).catch(() => null) : null
           }
           if (shot && leftRef.current !== left) { void window.operator.previewShotDelete?.(shotProj, id); shot = null }
-          setPendingPick({ id, msg: withScreenshot(formatPick(p), shot?.path), shot: shot?.path ?? null })
+          if (!pickTaken.has(lane)) { // the lane was closed meanwhile
+            if (shot) void window.operator.previewShotDelete?.(shotProj, id)
+            return
+          }
+          setPendingPick({ id, shotProject: shotProj, msg: withScreenshot(formatPick(p), shot?.path), shot: shot?.path ?? null })
           shown = true
         } catch {
           // Dropped: a pick that cannot become a note has nothing to show the user.
@@ -694,6 +698,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
     const id = crypto.randomUUID()
     focusNoteRef.current = id
     const left = leftRef.current
+    draftStarting.set(lane, id)
     const stage = stageRef.current?.getBoundingClientRect()
     let shot: Annotation['shot']
     let thumb: string | undefined
@@ -710,20 +715,25 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
       if (r && leftRef.current !== left) void window.operator.previewShotDelete?.(shotProj, id)
       else if (r) { shot = { path: r.path, w: r.width, h: r.height }; thumb = r.thumb }
     }
+    if (draftStarting.get(lane) !== id) { // the lane was closed meanwhile, or another note was started
+      if (shot) void window.operator.previewShotDelete?.(shotProj, id)
+      return
+    }
+    draftStarting.delete(lane)
     // The page it was started on: the address can change while the card is open.
-    setDraft({ id, ...geom, note: '', isNew: true, shot, thumb, route, url: display || undefined })
+    setDraft({ id, ...geom, note: '', isNew: true, shot, thumb, shotProject: shotProj, route, url: display || undefined })
   }
   /** Close the card. A new note that was never kept takes its screenshot with it. */
   const cancelDraft = () => {
     if (draft?.isNew && draft.shot && !annotations.some((a) => a.id === draft.id)) {
-      void window.operator.previewShotDelete?.(shotProj, draft.id)
+      void window.operator.previewShotDelete?.(draft.shotProject, draft.id)
     }
     setDraft(null)
   }
   /** Open an existing note, loading its thumbnail. */
   const openNote = (a: Annotation) => {
     focusNoteRef.current = a.id
-    setDraft({ id: a.id, xPct: a.xPct, yPct: a.yPct, wPct: a.wPct, hPct: a.hPct, note: a.note, shot: a.shot, route: a.route, url: a.url, isNew: false })
+    setDraft({ id: a.id, xPct: a.xPct, yPct: a.yPct, wPct: a.wPct, hPct: a.hPct, note: a.note, shot: a.shot, shotProject: shotProj, route: a.route, url: a.url, isNew: false })
     if (a.shot) {
       void window.operator.previewShotImage?.(shotProj, a.id).then((url) => {
         if (url) setDraft((d) => (d && d.id === a.id ? { ...d, thumb: url } : d))
