@@ -16,6 +16,8 @@ const LANES = { a: { reserved: 1423 }, b: { reserved: 1424 } }
 const card = () => panel.host.querySelector<HTMLElement>('[data-annotation-card]')
 const pickCard = () => panel.host.querySelector<HTMLElement>('[data-pending-pick]')
 const text = () => card()!.querySelector('textarea')!
+/** The card is drawn once the page has answered, which on a busy machine takes longer than `settle`. */
+const cardIsBack = async () => { for (let i = 0; i < 40 && !card(); i++) await settle() }
 const notes = (sid: string) => JSON.parse(localStorage.getItem(`operator.preview.annotations.main-main-${sid}`) ?? '[]') as { note: string; url: string; shot?: unknown }[]
 
 beforeEach(() => {
@@ -49,6 +51,7 @@ describe('M2: a note that was not sent stays with its lane', () => {
       expect(card()).toBeNull()
       expect(panel.host.textContent).not.toContain('about lane a')
       await panel.setLane('a')
+      await cardIsBack()
       expect(text().value).toBe('about lane a')
       // Coming back does not take the keyboard: the user may be about to type in the Console.
       expect(document.activeElement).not.toBe(text())
