@@ -31,6 +31,14 @@ describe('isAppChord', () => {
     expect(isAppChord(chord('1', { ctrlKey: true }))).toBe(true)
   })
 
+  it('claims Cmd + E (Preview: Interact / Annotate), and never Ctrl + E, which is end of line', () => {
+    expect(isAppChord(chord('e', { metaKey: true }))).toBe(true)
+    expect(isAppChord(chord('E', { metaKey: true }))).toBe(true)
+    expect(isAppChord(chord('e', { ctrlKey: true }))).toBe(false)
+    expect(isAppChord(chord('e', { ctrlKey: true, metaKey: true }))).toBe(false)
+    expect(isAppChord(chord('e'))).toBe(false)
+  })
+
   it('requires a modifier — bare keys are terminal input', () => {
     expect(isAppChord(chord('k'))).toBe(false)
     expect(isAppChord(chord('1'))).toBe(false)
