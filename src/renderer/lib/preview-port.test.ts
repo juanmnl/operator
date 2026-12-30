@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { SessionPort } from '../../shared/types'
 import {
-  portOf, parseTarget, formatTarget, visitTarget, shownTarget, visitIsRedundant, startedVisit, endedVisit, pickPreviewPort, pickPreviewUrl, EMPTY_TARGET,
+  portOf, parseTarget, typedPin, formatTarget, visitTarget, shownTarget, visitIsRedundant, startedVisit, endedVisit, pickPreviewPort, pickPreviewUrl, EMPTY_TARGET,
   isAutoSelectable, evidenceLabel,
 } from './preview-port'
 
@@ -96,6 +96,41 @@ describe('parseTarget — one box, four jobs', () => {
     for (const s of ['3000', '5173/admin', '/admin', 'https://app.example.com/x']) {
       expect(formatTarget(parseTarget(s))).toBe(s)
     }
+  })
+})
+
+describe('typedPin — what "Set port…" stores', () => {
+  const stored = { pin: '4000', path: '/admin' }
+  it('a port alone changes the server and carries the stored path over', () => {
+    for (const raw of ['5173', ' 5173 ', 'localhost:5173', '127.0.0.1:5173', 'http://localhost:5173']) {
+      expect(typedPin(raw, stored), raw).toEqual({ pin: '5173', path: '/admin' })
+    }
+  })
+  it('a port with a path stores both', () => {
+    for (const raw of ['5173/x?q=1#h', 'localhost:5173/x?q=1#h', 'http://localhost:5173/x?q=1#h']) {
+      expect(typedPin(raw, stored), raw).toEqual({ pin: '5173', path: '/x?q=1#h' })
+    }
+  })
+  it('a port with a bare slash names the root', () => {
+    for (const raw of ['5173/', 'localhost:5173/', 'http://localhost:5173/']) {
+      expect(typedPin(raw, stored), raw).toEqual({ pin: '5173', path: '' })
+    }
+  })
+  it('a path alone keeps the pinned server', () => {
+    expect(typedPin('/x', stored)).toEqual({ pin: '4000', path: '/x' })
+    expect(typedPin('/x', { pin: null, path: '' })).toEqual({ pin: null, path: '/x' })
+    // Pins stored before the split could hold a path of their own, or only a path.
+    expect(typedPin('/x', { pin: '4000/old', path: '' })).toEqual({ pin: '4000', path: '/x' })
+    expect(typedPin('/x', { pin: '/old', path: '' })).toEqual({ pin: null, path: '/x' })
+    // A path cannot follow another site's address, so that pin goes.
+    expect(typedPin('/x', { pin: 'https://app.co/y', path: '' })).toEqual({ pin: null, path: '/x' })
+  })
+  it('an address elsewhere is taken whole and leaves the path for the way back', () => {
+    expect(typedPin('https://app.co/y', stored)).toEqual({ pin: 'https://app.co/y', path: '/admin' })
+    expect(typedPin('https://localhost:8443/y', stored)).toEqual({ pin: 'https://localhost:8443/y', path: '/admin' })
+  })
+  it('nothing typed removes the pin and keeps the path', () => {
+    expect(typedPin('  ', stored)).toEqual({ pin: null, path: '/admin' })
   })
 })
 

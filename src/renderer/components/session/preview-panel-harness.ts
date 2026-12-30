@@ -1,0 +1,95 @@
+import { act, createElement as h, useState, type ComponentProps } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { AppPreviewPanel } from './AppPreviewPanel'
+import type { SessionPort } from '../../../shared/types'
+
+// Test support for the real Preview panel, held the way DashboardView holds it: one panel that is not
+// remounted when the lane changes. Not a test file, so that several can import it.
+
+export interface HarnessLane { reserved: number; servers?: SessionPort[] }
+type PanelProps = ComponentProps<typeof AppPreviewPanel>
+
+export interface PanelHarness {
+  host: HTMLDivElement
+  setLane: (sid: string) => Promise<void>
+  frameSrc: () => string | null
+  button: (text: string) => HTMLButtonElement
+  byTitle: (title: string) => HTMLButtonElement
+  stored: (what: 'port' | 'path', sid?: string) => string | null
+  /** Open the server picker, choose "Other port or URL…", type and press Enter. */
+  setPort: (text: string) => Promise<void>
+  unmount: () => void
+}
+
+export const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
+export const settle = () => wait(60)
+export const click = (el: Element) => act(async () => { (el as HTMLElement).click() })
+export const press = (el: Element, key: string) => act(async () => {
+  el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+})
+/** Type into a field React does or does not control. */
+export const type = (el: HTMLInputElement | HTMLTextAreaElement, text: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!.call(el, text)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+})
+
+const savedGlobals: Record<string, unknown> = {}
+/** `answers`: whether an address answers. All of them do by default. */
+export function installPanelGlobals(operator: Record<string, unknown> = {}, answers: (url: string) => boolean = () => true): void {
+  const g = globalThis as Record<string, unknown>
+  for (const k of ['ResizeObserver', 'fetch']) savedGlobals[k] = g[k]
+  g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  g.fetch = async (url: string) => { if (!answers(String(url))) throw new Error('refused'); return new Response('') }
+  ;(window as { operator?: unknown }).operator = operator
+  localStorage.clear()
+}
+export function removePanelGlobals(): void {
+  const g = globalThis as Record<string, unknown>
+  for (const k of Object.keys(savedGlobals)) g[k] = savedGlobals[k]
+  delete (window as { operator?: unknown }).operator
+  localStorage.clear()
+}
+
+export async function mountPanel(lanes: Record<string, HarnessLane>, first: string, props: Partial<PanelProps> = {}): Promise<PanelHarness> {
+  const operator = window.operator as unknown as Record<string, unknown>
+  // Never in the same tick as the render that asked, as in the app.
+  operator.sessionPorts ??= async (terminalId: string) => {
+    await new Promise((r) => setTimeout(r, 5))
+    return lanes[terminalId.slice(2)]?.servers ?? []
+  }
+  let choose: (sid: string) => void = () => {}
+  function Harness() {
+    const [sid, setSid] = useState(first)
+    choose = setSid
+    return h(AppPreviewPanel, {
+      url: `http://localhost:${lanes[sid].reserved}`, terminalId: `t-${sid}`, storageKey: `main-${sid}`, onDispatch: () => {}, ...props,
+    })
+  }
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root: Root = createRoot(host)
+  await act(async () => { root.render(h(Harness)) })
+  await settle()
+  const find = (what: string, ok: (b: HTMLButtonElement) => boolean) => {
+    const b = [...host.querySelectorAll('button')].find(ok)
+    if (!b) throw new Error(`no button ${what}`)
+    return b
+  }
+  const button = (text: string) => find(`"${text}"`, (b) => b.textContent?.trim() === text)
+  const byTitle = (title: string) => find(`titled "${title}"`, (b) => b.title === title)
+  return {
+    host, button, byTitle,
+    setLane: async (sid) => { await act(async () => { choose(sid) }); await settle() },
+    frameSrc: () => host.querySelector('iframe')?.getAttribute('src') ?? null,
+    stored: (what, sid = first) => localStorage.getItem(`operator.preview.${what}.main-${sid}`),
+    setPort: async (text) => {
+      await click(byTitle('Choose which server to preview'))
+      await click(button('Other port or URL…'))
+      const field = host.querySelector<HTMLInputElement>('input[placeholder="port, /path, or URL"]')!
+      await type(field, text)
+      await press(field, 'Enter')
+      await settle()
+    },
+    unmount: () => { act(() => root.unmount()); host.remove() },
+  }
+}

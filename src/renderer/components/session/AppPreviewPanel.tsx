@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type Annotation, loadAnnotations, saveAnnotations, composeMessage, shotPaths, ANNOTATION_GEOM_VERSION } from '../../lib/annotations'
 import { annotationTargets, pickShotRequest, pickTargets, withScreenshot, shotProject, parseRgb, pageToStage } from '../../lib/preview-shot'
-import { pickPreviewUrl, pickPreviewPort, portOf, parseTarget, formatTarget, evidenceLabel, isWarnEvidence, EMPTY_TARGET, shownTarget, visitIsRedundant, type PreviewVisit } from '../../lib/preview-port'
+import { pickPreviewUrl, pickPreviewPort, portOf, parseTarget, typedPin, evidenceLabel, isWarnEvidence, EMPTY_TARGET, shownTarget, visitIsRedundant, type PreviewVisit } from '../../lib/preview-port'
 import {
   emptyHistory, pushEntry, goBack, goForward, canGoBack, canGoForward, currentEntry,
   type PreviewHistory,
@@ -132,10 +132,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   onAnchorChange?: (anchored: boolean) => void
 }) {
   const overrideKey = storageKey ? `operator.preview.port.${storageKey}` : null
-  // A pinned target, stored as the STRING THE USER TYPED — a port, a port and a path
-  // ("5173/admin"), a bare path ("/admin"), or a full URL. Kept as text rather than as a record
-  // so the existing per-session storage keys keep working unchanged: every value ever written
-  // there parses correctly under `parseTarget`, and there is no migration to get wrong.
+  // The pinned server: a port, or a full URL. A path typed with it is stored under `pathKey`
+  // (`typedPin`). Kept as text rather than as a record so the existing per-session storage keys
+  // keep working unchanged: every value ever written there, a port with a path included, parses
+  // under `parseTarget`, and there is no migration to get wrong.
   // This panel isn't remounted per session, so the pin is held with the key it was read for
   // (`useLaneValue`): session B never shows A's pinned URL, not even for one render. Within a
   // session the key is stable, so an in-session commitOverride isn't clobbered.
@@ -151,13 +151,15 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const [pathInput, setPathInput] = useLaneValue<string>(pathKey, readStoredPath)
   /** A visit is on screen (set below, where the target is worked out). */
   const visitingRef = useRef(false)
+  const storePath = useCallback((next: string) => {
+    setPathInput(next)
+    try { if (pathKey) { if (next) localStorage.setItem(pathKey, next); else localStorage.removeItem(pathKey) } } catch { /* quota */ }
+  }, [pathKey, setPathInput])
   const commitPath = useCallback((raw: string) => {
     // During a visit the field shows the visit's path and is read-only: it is not the lane's.
     if (visitingRef.current) return
-    const next = raw.trim() && !raw.trim().startsWith('/') ? `/${raw.trim()}` : raw.trim()
-    setPathInput(next)
-    try { if (pathKey) { if (next) localStorage.setItem(pathKey, next); else localStorage.removeItem(pathKey) } } catch { /* quota */ }
-  }, [pathKey])
+    storePath(raw.trim() && !raw.trim().startsWith('/') ? `/${raw.trim()}` : raw.trim())
+  }, [storePath])
 
   /** Operator's OWN address history — see lib/preview-history. It cannot be the iframe's: the
    *  preview is cross-origin, so `contentWindow.history` throws. */
@@ -420,10 +422,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
     setEditing(false)
     // The user chose an address here: that ends a visit.
     onVisitEnd?.()
-    // Normalised through the parser so what gets stored is what the box will show back, and so
-    // `5173/admin`, `/admin` and `localhost:5173` all land in the same shape.
-    const parsed = parseTarget(raw)
-    const next = raw.trim() ? formatTarget(parsed) || null : null
+    const { pin: next, path } = typedPin(raw, { pin: override, path: pathInput })
+    if (path !== pathInput) storePath(path)
     setOverride(next)
     try {
       if (!overrideKey) return
