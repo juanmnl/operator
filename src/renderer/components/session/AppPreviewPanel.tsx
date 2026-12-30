@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { type Annotation, loadAnnotations, notesOnRoute, saveAnnotations, composeMessage, shotPaths, ANNOTATION_GEOM_VERSION } from '../../lib/annotations'
 import { NOTE_CARD_W, noteCardPlace } from '../../lib/preview-note-card'
-import { heldDrafts, heldPicks, pickTaken, type HeldByLane } from '../../lib/preview-held'
+import { draftStarting, heldDrafts, heldPicks, pickTaken, type HeldByLane } from '../../lib/preview-held'
 import { DEFAULT_PREVIEW_VIEW, type PreviewView } from '../../lib/session-layout'
 import { holdEscape } from '../../lib/preview-picker-escape'
 import { annotationTargets, pickShotRequest, pickTargets, withScreenshot, shotProject, parseRgb, pageToStage } from '../../lib/preview-shot'
@@ -311,15 +311,14 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // A note being authored: pending geometry + text (isNew distinguishes create vs edit). The lane's, like
   // the pick above.
   const [draft, setDraft] = useHeld(heldDrafts, lane)
-  /** The lane on screen, null once the panel is gone, for work that waits: a picture taken after a switch
-   *  is not of this lane's page. */
-  const laneRef = useRef<string | null>(lane)
+  /** Counts the times a lane was left, for work that waits: a picture finished after a switch may not be
+   *  of this lane's page, also when the user is back in it by then. */
+  const leftRef = useRef(0)
   /** The note whose card takes focus when it opens. Not on the way back to its lane, where the user may
    *  be about to type in the Console. */
   const focusNoteRef = useRef<string | null>(null)
   useEffect(() => {
-    laneRef.current = lane
-    return () => { laneRef.current = null; focusNoteRef.current = null; setEnlargedIn(null) }
+    return () => { leftRef.current++; focusNoteRef.current = null; setEnlargedIn(null) }
   }, [lane])
   // SCREENSHOTS ON NOTES (lib/preview-shot, electron/src/main/preview-shots.ts). While a capture is
   // in flight the pins, the overlay tint and the card are not drawn, so they are not in the picture.
@@ -613,6 +612,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
       const p = acceptPick(data, { inspecting: inspectingRef.current, pending: pickTaken.has(lane) })
       if (!p) return
       pickTaken.add(lane)
+      const left = leftRef.current
       void (async () => {
         // THE REF IS RESET WHEN NO CARD COMES UP. Only the card's buttons clear it otherwise, so a
         // throw anywhere below (review R2) would leave it set with nothing on screen, and every later
@@ -637,8 +637,12 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
             const req = stage && stage.width > 0 ? pickShotRequest(p, shotProj, id, stage, cssRgb('--measure')) : null
             shot = req && window.operator.previewShotCapture ? await window.operator.previewShotCapture(req).catch(() => null) : null
           }
-          if (laneRef.current !== lane) shot = null
-          setPendingPick({ msg: withScreenshot(formatPick(p), shot?.path), shot: shot?.path ?? null })
+          if (shot && leftRef.current !== left) { void window.operator.previewShotDelete?.(shotProj, id); shot = null }
+          if (!pickTaken.has(lane)) { // the lane was closed meanwhile
+            if (shot) void window.operator.previewShotDelete?.(shotProj, id)
+            return
+          }
+          setPendingPick({ id, shotProject: shotProj, msg: withScreenshot(formatPick(p), shot?.path), shot: shot?.path ?? null })
           shown = true
         } catch {
           // Dropped: a pick that cannot become a note has nothing to show the user.
@@ -693,6 +697,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const startDraft = async (geom: { xPct: number; yPct: number; wPct?: number; hPct?: number }) => {
     const id = crypto.randomUUID()
     focusNoteRef.current = id
+    const left = leftRef.current
+    draftStarting.set(lane, id)
     const stage = stageRef.current?.getBoundingClientRect()
     let shot: Annotation['shot']
     let thumb: string | undefined
@@ -700,29 +706,34 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
       setCapturing(true)
       await nextFrames(2)
       const { targets, margin } = annotationTargets(geom, stage)
-      const r = laneRef.current !== lane ? null : await window.operator.previewShotCapture({
+      const r = leftRef.current !== left ? null : await window.operator.previewShotCapture({
         source: 'window', project: shotProj, id, targets, margin,
         clip: { x: stage.left, y: stage.top, w: stage.width, h: stage.height },
         outline: cssRgb('--accent'),
       }).catch(() => null)
       setCapturing(false)
-      if (r && laneRef.current !== lane) void window.operator.previewShotDelete?.(shotProj, id)
+      if (r && leftRef.current !== left) void window.operator.previewShotDelete?.(shotProj, id)
       else if (r) { shot = { path: r.path, w: r.width, h: r.height }; thumb = r.thumb }
     }
+    if (draftStarting.get(lane) !== id) { // the lane was closed meanwhile, or another note was started
+      if (shot) void window.operator.previewShotDelete?.(shotProj, id)
+      return
+    }
+    draftStarting.delete(lane)
     // The page it was started on: the address can change while the card is open.
-    setDraft({ id, ...geom, note: '', isNew: true, shot, thumb, route, url: display || undefined })
+    setDraft({ id, ...geom, note: '', isNew: true, shot, thumb, shotProject: shotProj, route, url: display || undefined })
   }
   /** Close the card. A new note that was never kept takes its screenshot with it. */
   const cancelDraft = () => {
     if (draft?.isNew && draft.shot && !annotations.some((a) => a.id === draft.id)) {
-      void window.operator.previewShotDelete?.(shotProj, draft.id)
+      void window.operator.previewShotDelete?.(draft.shotProject, draft.id)
     }
     setDraft(null)
   }
   /** Open an existing note, loading its thumbnail. */
   const openNote = (a: Annotation) => {
     focusNoteRef.current = a.id
-    setDraft({ id: a.id, xPct: a.xPct, yPct: a.yPct, wPct: a.wPct, hPct: a.hPct, note: a.note, shot: a.shot, route: a.route, url: a.url, isNew: false })
+    setDraft({ id: a.id, xPct: a.xPct, yPct: a.yPct, wPct: a.wPct, hPct: a.hPct, note: a.note, shot: a.shot, shotProject: shotProj, route: a.route, url: a.url, isNew: false })
     if (a.shot) {
       void window.operator.previewShotImage?.(shotProj, a.id).then((url) => {
         if (url) setDraft((d) => (d && d.id === a.id ? { ...d, thumb: url } : d))
@@ -1592,6 +1603,9 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               )}
               <textarea
                 autoFocus={focusNoteRef.current === draft.id}
+                // Taken once. The card is drawn again when the server comes back, and the keyboard may
+                // be in the Console by then (Review #6427 F3).
+                ref={(el) => { if (el && focusNoteRef.current === draft.id) focusNoteRef.current = null }}
                 value={draft.note}
                 onChange={(e) => setDraft({ ...draft, note: e.target.value })}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveDraft() } if (e.key === 'Escape') cancelDraft() }}

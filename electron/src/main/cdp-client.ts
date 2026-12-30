@@ -60,6 +60,8 @@ export class CdpConnection {
   }
 
   private onMessage(raw: string): void {
+    // The socket still delivers what was on its way when it was closed: a frame of the app just left.
+    if (this.closed) return
     let msg: { id?: number; result?: Record<string, unknown>; error?: { message?: string }; method?: string; params?: Record<string, unknown> }
     try { msg = JSON.parse(raw) } catch { return }
     if (typeof msg.id === 'number') {

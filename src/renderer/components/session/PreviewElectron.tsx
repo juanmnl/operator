@@ -25,8 +25,11 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
   // The lane all of the below was read for. The panel is not remounted when the lane changes, and
   // the source is remembered per lane, so the next lane must not start with this one's window.
   const [lane, setLane] = useState(terminalId)
-  /** The lane whose window may be attached: undefined once this panel is gone. */
-  const shownRef = useRef<string | undefined>(undefined)
+  /** Counts attaches and detaches, as main does: only the last attach's result is this panel's. */
+  const askedRef = useRef(0)
+  /** The window whose attach has no answer yet. The list of windows is read again meanwhile, and asking for
+   *  the same window once more would end the attach under way: one slower than the reads never finished. */
+  const pendingRef = useRef<string | null>(null)
   const [port, setPort] = useState<number | null>(null)
   const [answered, setAnswered] = useState(false)
   const [targets, setTargets] = useState<CdpTarget[]>([])
@@ -66,20 +69,20 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
   const attach = useCallback((targetId: string) => {
     if (!terminalId || !window.operator.previewCdpAttach) return
     setError(null)
-    void window.operator.previewCdpAttach(terminalId, targetId).then((r) => {
-      if (shownRef.current !== terminalId) {
-        // The detach on the way out came before main had a connection to drop, so this one would stay:
-        // main sends every lane's Inspect and redlines to the attached app (Review #6419 L2). If the
-        // next lane has attached its own window by now it goes too, and is attached again below.
-        if (r.ok) window.operator.previewCdpDetach?.()
-        return
-      }
+    const mine = ++askedRef.current
+    pendingRef.current = targetId
+    void window.operator.previewCdpAttach(terminalId, targetId).catch((e) => ({ ok: false as const, error: String(e) })).then((r) => {
+      // The lane was left, or another window was chosen: main has dropped this one already.
+      if (mine !== askedRef.current) return
+      pendingRef.current = null
       if (r.ok) setAttachedId(targetId)
       else { setAttachedId(null); setError(r.error) }
     })
   }, [terminalId])
 
   const detach = useCallback(() => {
+    askedRef.current++
+    pendingRef.current = null
     window.operator.previewCdpDetach?.()
     setAttachedId(null)
     setCss({ w: 0, h: 0 })
@@ -88,16 +91,15 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
   // Leaving the source, or the lane, lets go of the app.
   useEffect(() => { if (!enabled && attachedId) detach() }, [enabled, attachedId, detach])
   useEffect(() => {
-    shownRef.current = terminalId
     setAttachedId(null); setError(null); setCss({ w: 0, h: 0 })
-    return () => { shownRef.current = undefined; window.operator.previewCdpDetach?.() }
+    return () => { askedRef.current++; pendingRef.current = null; window.operator.previewCdpDetach?.() }
   }, [terminalId])
 
   // A window that closed is no longer attachable; one that is the only window is attached at once.
   useEffect(() => {
     if (!enabled || !port || lane !== terminalId) return
     if (attachedId && !targets.some((t) => t.id === attachedId)) { setAttachedId(null); return }
-    if (!attachedId && targets.length === 1 && !error) attach(targets[0].id)
+    if (!attachedId && targets.length === 1 && !error && pendingRef.current !== targets[0].id) attach(targets[0].id)
   }, [enabled, port, targets, attachedId, error, attach, lane, terminalId])
 
   if (lane !== terminalId) return { port: null, answered: false, targets: [], attachedId: null, error: null, css: { w: 0, h: 0 }, attach, detach }
