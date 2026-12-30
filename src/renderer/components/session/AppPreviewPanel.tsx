@@ -530,6 +530,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const electronLiveRef = useRef(false)
   electronLiveRef.current = electronLive
   const nativeHost = !!pageKey && (electronLive || inspecting || (redlinesOn && !annotating))
+  /** `nativeHost`, and the page it is for is on the stage. Inspect and redlines are remembered, so a lane
+   *  can want them before its page has answered; and in the first render after a lane switch `resolved`
+   *  is still the last lane's page. */
+  const hostUp = nativeHost && pageUp && (electronLive || !resolved || resolved === pick.url)
   const host = display ? addressText(display) : null
   // Best-effort route (the iframe is cross-origin — this is the URL WE loaded, not any
   // in-app navigation the user did afterwards).
@@ -543,9 +547,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
 
   // Inspect embeds a native webview OVER the frame (inline). It reads the app's DOM (a cross-origin
   // iframe can't) → hover-outline + a floating compose card next to the clicked element. Close on
-  // toggle-off / url change / unmount. Re-runs on `display` so it follows a URL change.
+  // toggle-off / url change / unmount, and while there is no page. Re-runs on `display` so it follows a
+  // URL change, and when the page comes up: the stage is drawn only then.
   useEffect(() => {
-    if (!nativeHost || !pageKey) { window.operator.previewInspectClose?.(); return }
+    if (!hostUp || !pageKey) { window.operator.previewInspectClose?.(); return }
     // THE STAGE'S rect, not the wrapper's. The wrapper is the whole panel, so at any preset
     // narrower than it the inspector was laid over the empty gutter as well as the page — every
     // hover outline offset by half the slack.
@@ -554,7 +559,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
     const r = el.getBoundingClientRect()
     void window.operator.previewInspectOpen?.(pageKey, r.left, r.top, r.width, r.height)
     return () => { window.operator.previewInspectClose?.() }
-  }, [nativeHost, pageKey])
+  }, [hostUp, pageKey])
   // Keep the embedded inspector aligned to the frame as the panel resizes — and as the PRESET
   // changes, which is new: the stage now moves and resizes without `box` changing at all, so a
   // preset switch that the wrapper never noticed would have stranded the webview at the old width.
@@ -880,12 +885,13 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // the page cannot read Operator's CSS variables; `overlayTokens` changes with the theme.
   const overlayTokens = useOverlayTokens()
   const overlayGrid = grid?.on ? grid.spec : null
+  // After every open, because a close drops the configuration (electron/src/main/preview-inspect.ts).
   useEffect(() => {
-    if (!nativeHost) return
+    if (!hostUp) return
     window.operator.previewInspectConfigure?.({
       scale: electronLive ? electronFit.scale : scale, inspect: inspecting, redlines: redlinesOn && !annotating, grid: overlayGrid, tokens: overlayTokens,
     })
-  }, [nativeHost, scale, electronLive, electronFit.scale, inspecting, redlinesOn, annotating, overlayGrid, overlayTokens])
+  }, [hostUp, pageKey, scale, electronLive, electronFit.scale, inspecting, redlinesOn, annotating, overlayGrid, overlayTokens])
 
   const buildAnnotation = (d: NonNullable<typeof draft>): Annotation => ({
     id: d.id, xPct: d.xPct, yPct: d.yPct, wPct: d.wPct, hPct: d.hPct, note: d.note,
