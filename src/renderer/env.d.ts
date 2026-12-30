@@ -110,6 +110,9 @@ declare global {
       terminalList: () => Promise<ManagedTerminal[]>
       /** Base64 of a terminal's retained output, replayed on re-attach after reload. */
       terminalHistory: (id: string) => Promise<string>
+      /** All the output main kept for a terminal (up to about 2 MB), as base64, and whether older
+       *  output had already been dropped. Null when main has no such terminal. Electron only. */
+      terminalKeptOutput?: (id: string) => Promise<{ data: string; trimmed: boolean } | null>
       /** Write what a lane's terminal holds to a private folder and return its path (main's
        *  lane-capture.ts). Reads the lane only. Null when there is nothing to capture. Electron only. */
       captureLaneOutput?: (req: import('../shared/types').LaneCaptureRequest) => Promise<string | null>

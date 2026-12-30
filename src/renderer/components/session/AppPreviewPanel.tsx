@@ -133,7 +133,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
    *  in place of the stored pin and path, which are left as they are. */
   visit?: PreviewVisit | null
   /** The visit is over: the user went back, kept the address, or chose another one here. */
-  onVisitEnd?: () => void
+  /** `left`: by the visit's Back control, not by choosing an address or keeping the page. */
+  onVisitEnd?: (left?: boolean) => void
   /** The lane's project, for where note screenshots are stored (`~/.operator/preview-shots/<project>`). */
   projectId?: string | null
   /** The lane's project name, for the screenshot's file name (`<project>-<W>x<H>-<time>.png`). */
@@ -491,7 +492,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   /** The way out of a visit that keeps nothing: the strip's "Back to the lane's address" and the
    *  bar's Back arrow. The stored pin and path were never changed, so ending it restores the
    *  address, and the source with it. */
-  const leaveVisit = () => { onVisitEnd?.() }
+  const leaveVisit = () => { onVisitEnd?.(true) }
 
   /** The best server we CAN attribute, for the strip's "use this lane's" offer. */
   const ourBest = useMemo(() => pickPreviewPort(servers), [servers])
@@ -1321,13 +1322,13 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5,
         }}>
           <span style={{ flex: 1, minWidth: 220 }}>
-            Showing a link opened from the terminal. The{'\u00a0'}lane’s own address is{'\u00a0'}kept.
+            Showing a link opened from {liveVisit.fromList ? 'Artifacts' : 'the terminal'}. The{'\u00a0'}lane’s own address is{'\u00a0'}kept.
           </span>
           {/* The two buttons wrap as one group, so a narrow panel never leaves one beside the text
               and the other alone on the next line. */}
           <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: 10, flexShrink: 0 }}>
           <button data-preview-visit-back onClick={leaveVisit} style={{ ...linkBtn, color: 'var(--accent)' }}>
-            Back to the lane’s address
+            {liveVisit.fromList ? 'Back to Artifacts' : 'Back to the lane’s address'}
           </button>
           <button
             data-preview-visit-keep

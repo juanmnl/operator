@@ -253,6 +253,12 @@ export function registerIpc(d: Deps): void {
       return { ended }
     },
     terminalHistory: async (id) => d.terminals.history(id),
+    // Everything main kept of a lane's output, for the side panel's Artifacts tab after a window
+    // reload (src/renderer/lib/lane-links-collector). Null for a terminal main does not have.
+    terminalKeptOutput: async (id) => {
+      const kept = d.terminals.keptOutput(id)
+      return kept.bytes ? { data: kept.bytes.toString('base64'), trimmed: kept.trimmed } : null
+    },
     // Reads the lane and writes one private folder (lane-capture.ts). The bytes are copied before the
     // first await. Null when there is nothing to capture: no pane, and no terminal here either.
     captureLaneOutput: async (req) => {
