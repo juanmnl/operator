@@ -6429,13 +6429,14 @@ export function DashboardView() {
       ? sessionLabel({ session, role: roleOfRef.current(session), customName: customNamesRef.current[session.id], fallback: tab?.roleId ?? 'lane' })
       : tab?.roleId ?? 'lane'
     try {
-      const dir = await captureLane(tid, lane)
-      if (!dir) {
-        pushToast({ about, text: 'Nothing to capture', kind: 'error', detail: 'This lane has no terminal running. A suspended lane keeps no terminal output.' })
+      const captured = await captureLane(tid, lane)
+      if (!captured) {
+        pushToast({ about, text: 'Nothing to capture', kind: 'error', detail: 'This lane has had no terminal since Operator started, so there is no output to read.' })
         return
       }
-      pushToast({ about, text: 'Lane output captured', kind: 'success',
-        detail: `It holds what this lane printed, so treat it as private. Only your user account can read it, and it was not sent anywhere. ${dir}` })
+      const { dir, rawOutputGone } = captured
+      pushToast({ about, text: rawOutputGone ? 'Only the terminal buffers were captured' : 'Lane output captured', kind: 'success',
+        detail: `${rawOutputGone ? 'The raw output is gone, because the lane was suspended or closed. ' : ''}It holds what this lane printed, so treat it as private. Only your user account can read it, and it was not sent anywhere. ${dir}` })
       await window.operator.revealPath(dir)
     } catch (e) {
       pushToast({ about, text: 'The lane output was not captured', kind: 'error', detail: String(e) })

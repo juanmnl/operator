@@ -1511,3 +1511,5 @@ export interface LaneCapturePane {
 }
 /** `pane` is null for a lane whose pane is not mounted. */
 export interface LaneCaptureRequest { terminalId: string; lane: string; pane: LaneCapturePane | null }
+/** `rawOutputGone`: main no longer had the lane's bytes, so only what the pane holds was written. */
+export interface LaneCaptureResult { dir: string; rawOutputGone: boolean }

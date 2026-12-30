@@ -47,7 +47,7 @@ describe('the capture folder', () => {
     // A captures folder that was already there, open to everyone.
     mkdirSync(join(home, 'captures')); chmodSync(join(home, 'captures'), 0o755)
     const at = new Date('2026-12-30T18:00:01.234Z')
-    const dir = await writeLaneCapture(request(), kept(Buffer.from('out'), true), '0.33.0', at)
+    const { dir } = await writeLaneCapture(request(), kept(Buffer.from('out'), true), '0.33.0', at)
     expect(dir).toBe(join(home, 'captures', 'Code-2026-12-30T18-00-01-234Z'))
     expect([mode(join(home, 'captures')), mode(dir)]).toEqual(['700', '700'])
     expect(readdirSync(dir).sort()).toEqual(['buffer-alternate.txt', 'buffer-normal.txt', 'capture.json', 'history.bin'])
@@ -64,29 +64,35 @@ describe('the capture folder', () => {
 
   it('writes the bytes exactly, when they start inside an escape sequence and inside a UTF-8 character', async () => {
     const bytes = Buffer.concat([Buffer.from([0x9f, 0x91, 0x80]), Buffer.from(';5;239mconst\r\n\x1b[2K\0'), Buffer.from([0xff, 0xfe, 0xc3])])
-    const dir = await writeLaneCapture(request(), kept(bytes, true), '0')
+    const { dir } = await writeLaneCapture(request(), kept(bytes, true), '0')
     expect(readFileSync(join(dir, 'history.bin')).equals(bytes)).toBe(true)
   })
 
   it('writes the output a hidden pane is holding as its own file', async () => {
     const req = request()
     req.pane = { ...req.pane!, active: false, heldOutput: '\x1b[38;5;239mnot in the buffer ✳' }
-    const dir = await writeLaneCapture(req, kept(Buffer.from('x')), '0')
+    const { dir } = await writeLaneCapture(req, kept(Buffer.from('x')), '0')
     expect(readFileSync(join(dir, 'held-output.txt'), 'utf8')).toBe(req.pane.heldOutput)
     expect(JSON.parse(readFileSync(join(dir, 'capture.json'), 'utf8')).pane).toMatchObject({ active: false, heldOutputChars: req.pane.heldOutput.length })
   })
 
   it('writes what there is when only one side has something', async () => {
-    const noPane = await writeLaneCapture(request({ pane: null }), kept(Buffer.from('x')), '0')
+    const { dir: noPane } = await writeLaneCapture(request({ pane: null }), kept(Buffer.from('x')), '0')
     expect(readdirSync(noPane).sort()).toEqual(['capture.json', 'history.bin'])
-    const noBytes = await writeLaneCapture(request(), kept(null), '0')
+    const gone = await writeLaneCapture(request(), kept(null), '0')
+    const noBytes = gone.dir
     expect(readdirSync(noBytes).sort()).toEqual(['buffer-alternate.txt', 'buffer-normal.txt', 'capture.json'])
+    // A reader of the folder must not take the missing history.bin for a lane that printed nothing.
+    expect(gone.rawOutputGone).toBe(true)
+    const info = JSON.parse(readFileSync(join(noBytes, 'capture.json'), 'utf8'))
+    expect(info.history.gone).toContain('Only what its pane held was written')
+    expect(Object.keys(info.files)).not.toContain('history.bin')
   })
 
   it('gives two captures of the same moment their own folders', async () => {
     const at = new Date('2026-12-30T18:00:00Z')
     const dirs = [await writeLaneCapture(request(), kept(Buffer.from('1')), '0', at), await writeLaneCapture(request(), kept(Buffer.from('2')), '0', at)]
-    expect(dirs.map((d) => readFileSync(join(d, 'history.bin'), 'utf8'))).toEqual(['1', '2'])
+    expect(dirs.map(({ dir: d }) => readFileSync(join(d, 'history.bin'), 'utf8'))).toEqual(['1', '2'])
   })
 
   it('leaves nothing behind when it cannot be written', async () => {
@@ -105,7 +111,7 @@ describe('the lane name in the folder name', () => {
     const names = ['../../etc/passwd', '..', '.hidden', '/abs/olute', 'a\0b\nc', 'Diseño · móvil', '設計', '👀', '', ' ', '-rf', 'x'.repeat(400), 'con:aux*?"<>|\\', '$(touch x) `y` ; z']
     for (const name of names) {
       expect(safeLaneName(name), JSON.stringify(name)).toMatch(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,59}$/)
-      const dir = await writeLaneCapture(request({ lane: name }), kept(Buffer.from('x')), '0')
+      const { dir } = await writeLaneCapture(request({ lane: name }), kept(Buffer.from('x')), '0')
       expect(dirname(dir)).toBe(join(home, 'captures'))
       expect(existsSync(join(home, 'captures', basename(dir), 'history.bin'))).toBe(true)
     }
@@ -173,7 +179,7 @@ describe('what main keeps for a lane', () => {
           // Exactly what was sent: the reads that wait in the batcher stay there.
           expect(got.bytes!.equals(all(sent).subarray(-got.bytes!.length))).toBe(true)
           expect(sent.length).toBe(before)
-          writes.push(writeLaneCapture(request(), got, '0'))
+          writes.push(writeLaneCapture(request(), got, '0').then((c) => c.dir))
         }
         vi.advanceTimersByTime(3)
       }

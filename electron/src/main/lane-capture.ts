@@ -10,7 +10,7 @@
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { operatorDir } from './store'
-import type { LaneCaptureRequest } from '../../../src/shared/types'
+import type { LaneCaptureRequest, LaneCaptureResult } from '../../../src/shared/types'
 
 export const capturesDir = (): string => join(operatorDir(), 'captures')
 
@@ -23,7 +23,8 @@ export function safeLaneName(name: string): string {
   return plain.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+/, '').slice(0, NAME_MAX).replace(/[-.]+$/, '') || 'lane'
 }
 
-/** What main holds for the lane. `bytes` is null when it has no such terminal. */
+/** What main holds for the lane. `bytes` is null when it has no such terminal: suspending or closing a
+ *  lane drops them, while a suspended lane's pane stays. */
 export interface KeptOutput {
   bytes: Buffer | null
   /** Older output was already dropped, so the bytes can start inside an escape sequence. */
@@ -31,9 +32,9 @@ export interface KeptOutput {
   claudeVersion: string | null
 }
 
-/** Write the capture and return its folder. The caller reads `kept` before its first await, so output
+/** Write the capture. The caller reads `kept` before its first await, so output
  *  that arrives while the files are written is not in it and is delivered as usual. */
-export async function writeLaneCapture(req: LaneCaptureRequest, kept: KeptOutput, operatorVersion: string, now = new Date()): Promise<string> {
+export async function writeLaneCapture(req: LaneCaptureRequest, kept: KeptOutput, operatorVersion: string, now = new Date()): Promise<LaneCaptureResult> {
   const root = capturesDir()
   await mkdir(root, { recursive: true, mode: 0o700 })
   await chmod(root, 0o700) // `mode` does nothing for a folder that was already there
@@ -58,7 +59,9 @@ export async function writeLaneCapture(req: LaneCaptureRequest, kept: KeptOutput
       alternate: { length: buffers!.alternate.length, ybase: buffers!.alternate.ybase, ydisp: buffers!.alternate.ydisp },
       heldOutputChars: heldOutput.length,
     } : null,
-    history: kept.bytes ? { bytes: kept.bytes.length, olderOutputDropped: kept.trimmed } : null,
+    history: kept.bytes
+      ? { bytes: kept.bytes.length, olderOutputDropped: kept.trimmed }
+      : { gone: 'Operator had already dropped this lane\'s raw output, as it does when a lane is suspended or closed. Only what its pane held was written.' },
     files: {
       ...(kept.bytes ? { 'history.bin': 'The bytes main keeps for this lane, oldest first, undecoded.' } : {}),
       ...(req.pane ? {
@@ -81,5 +84,5 @@ export async function writeLaneCapture(req: LaneCaptureRequest, kept: KeptOutput
     await rm(dir, { recursive: true, force: true }).catch(() => {})
     throw e
   }
-  return dir
+  return { dir, rawOutputGone: !kept.bytes }
 }

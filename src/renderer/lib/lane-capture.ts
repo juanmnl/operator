@@ -1,5 +1,5 @@
 import type { IBuffer, Terminal } from '@xterm/xterm'
-import type { LaneCapturePane, LaneCaptureBuffer } from '../../shared/types'
+import type { LaneCapturePane, LaneCaptureBuffer, LaneCaptureResult } from '../../shared/types'
 import { getPane } from './terminal-registry'
 
 // The renderer's half of "Capture lane output…" (main's is electron/src/main/lane-capture.ts): what xterm
@@ -31,9 +31,9 @@ export function readPane(term: Terminal, state: { active: boolean; heldOutput: s
   }
 }
 
-/** Capture a lane and return the folder. Null when nothing is left to capture: a suspended lane has no
- *  pane and no process, and its output went with them. */
-export async function captureLane(terminalId: string, lane: string): Promise<string | null> {
+/** Capture a lane. A lane suspended while the app runs still has its pane, but main has dropped its bytes
+ *  (`rawOutputGone`). Null when there is neither: a lane restored as suspended after a restart. */
+export async function captureLane(terminalId: string, lane: string): Promise<LaneCaptureResult | null> {
   const pane = getPane(terminalId)
   const read = pane ? readPane(pane.term, { active: pane.isActive(), heldOutput: pane.heldOutput() }) : null
   return (await window.operator.captureLaneOutput?.({ terminalId, lane, pane: read })) ?? null
