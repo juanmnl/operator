@@ -83,6 +83,17 @@ function useLaneValue<T>(key: string | null | undefined, read: (key: string | nu
   return [value, set]
 }
 
+/** Something the user has open in a lane (a note being written, a pick waiting to be sent), kept for that
+ *  lane while another is shown. The setter is the lane's it was rendered for, so work that finishes
+ *  after a switch still lands in its own lane. */
+function useHeldByLane<T>(lane: string): [T | null, (next: T | null | ((prev: T | null) => T | null)) => void] {
+  const [held, setHeld] = useState<Record<string, T | null>>({})
+  const set = useCallback((next: T | null | ((prev: T | null) => T | null)) => {
+    setHeld((h) => ({ ...h, [lane]: typeof next === 'function' ? (next as (prev: T | null) => T | null)(h[lane] ?? null) : next }))
+  }, [lane])
+  return [held[lane] ?? null, set]
+}
+
 const readStored = (key: string | null | undefined): string | null => {
   if (!key) return null
   try { return localStorage.getItem(key) || null } catch { return null }
@@ -290,23 +301,32 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   inspectingRef.current = inspecting
   // AN INSPECT NOTE WAITING ON THE USER. A pick never sends itself (lib/preview-pick, H1): it lands
   // here, in a card Operator draws outside the page, and goes to the Console only on a click there. The ref is set the moment a pick is accepted, before its screenshot is taken, so a
-  // second pick in that gap is dropped too.
-  const [pendingPick, setPendingPick] = useState<null | { msg: string; shot: string | null }>(null)
-  const pickPendingRef = useRef(false)
-  const clearPendingPick = () => { pickPendingRef.current = false; setPendingPick(null) }
+  // second pick in that gap is dropped too. Both are the lane's: the note goes to the agent whose page it
+  // is about (Review #6419 M2).
+  const [pendingPick, setPendingPick] = useHeldByLane<{ msg: string; shot: string | null }>(lane)
+  const pickPendingRef = useRef(new Set<string>())
+  const clearPendingPick = () => { pickPendingRef.current.delete(lane); setPendingPick(null) }
   const sendPendingPick = () => {
     if (!pendingPick) return
     onDispatch?.(pendingPick.msg, pendingPick.shot ? [pendingPick.shot] : undefined)
     clearPendingPick()
   }
   const [annotations, setAnnotations] = useState<Annotation[]>(() => (annKey ? loadAnnotations(annKey) : []))
-  // A note being authored: pending geometry + text (isNew distinguishes create vs edit).
-  const [draft, setDraft] = useState<null | (Pick<Annotation, 'id' | 'xPct' | 'yPct' | 'wPct' | 'hPct' | 'note' | 'shot'> & { isNew: boolean; thumb?: string })>(null)
+  // A note being authored: pending geometry + text (isNew distinguishes create vs edit). The lane's, like
+  // the pick above.
+  const [draft, setDraft] = useHeldByLane<Pick<Annotation, 'id' | 'xPct' | 'yPct' | 'wPct' | 'hPct' | 'note' | 'shot'> & { isNew: boolean; thumb?: string }>(lane)
+  /** The lane on screen, for work that waits: a picture taken after a switch is of another lane's page. */
+  const laneRef = useRef(lane)
+  laneRef.current = lane
+  /** The note whose card takes focus when it opens. Not on the way back to its lane, where the user may
+   *  be about to type in the Console. */
+  const focusNoteRef = useRef<string | null>(null)
+  useEffect(() => { focusNoteRef.current = null }, [lane])
   // SCREENSHOTS ON NOTES (lib/preview-shot, electron/src/main/preview-shots.ts). While a capture is
   // in flight the pins, the overlay tint and the card are not drawn, so they are not in the picture.
   const [capturing, setCapturing] = useState(false)
   /** A note's screenshot, full size, over the window. */
-  const [enlarged, setEnlarged] = useState<string | null>(null)
+  const [enlarged, setEnlarged] = useHeldByLane<string>(lane)
   /** Whether the press now held began on the enlarged screenshot's backdrop. */
   const enlargedPressRef = useRef(false)
   const shotProj = shotProject(projectId)
@@ -589,9 +609,9 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // is on and no other note is waiting (lib/preview-pick `acceptPick`).
   useEffect(() => {
     const handlePick = (data: string) => {
-      const p = acceptPick(data, { inspecting: inspectingRef.current, pending: pickPendingRef.current })
+      const p = acceptPick(data, { inspecting: inspectingRef.current, pending: pickPendingRef.current.has(lane) })
       if (!p) return
-      pickPendingRef.current = true
+      pickPendingRef.current.add(lane)
       void (async () => {
         // THE REF IS RESET WHEN NO CARD COMES UP. Only the card's buttons clear it otherwise, so a
         // throw anywhere below (review R2) would leave it set with nothing on screen, and every later
@@ -616,12 +636,13 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
             const req = stage && stage.width > 0 ? pickShotRequest(p, shotProj, id, stage, cssRgb('--measure')) : null
             shot = req && window.operator.previewShotCapture ? await window.operator.previewShotCapture(req).catch(() => null) : null
           }
+          if (laneRef.current !== lane) shot = null
           setPendingPick({ msg: withScreenshot(formatPick(p), shot?.path), shot: shot?.path ?? null })
           shown = true
         } catch {
           // Dropped: a pick that cannot become a note has nothing to show the user.
         } finally {
-          if (!shown) pickPendingRef.current = false
+          if (!shown) pickPendingRef.current.delete(lane)
         }
       })()
     }
@@ -642,7 +663,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
     }
     window.addEventListener('message', onMessage)
     return () => { unsub?.(); window.removeEventListener('message', onMessage) }
-  }, [onAnchorChange, shotProj])
+  }, [onAnchorChange, shotProj, lane, setPendingPick])
 
   const onOverlayDown = (e: React.MouseEvent) => {
     const r = overlayRef.current?.getBoundingClientRect(); if (!r) return
@@ -670,6 +691,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
    *  card. A failed or unavailable capture still opens the card; the note just has no picture. */
   const startDraft = async (geom: { xPct: number; yPct: number; wPct?: number; hPct?: number }) => {
     const id = crypto.randomUUID()
+    focusNoteRef.current = id
     const stage = stageRef.current?.getBoundingClientRect()
     let shot: Annotation['shot']
     let thumb: string | undefined
@@ -677,13 +699,14 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
       setCapturing(true)
       await nextFrames(2)
       const { targets, margin } = annotationTargets(geom, stage)
-      const r = await window.operator.previewShotCapture({
+      const r = laneRef.current !== lane ? null : await window.operator.previewShotCapture({
         source: 'window', project: shotProj, id, targets, margin,
         clip: { x: stage.left, y: stage.top, w: stage.width, h: stage.height },
         outline: cssRgb('--accent'),
       }).catch(() => null)
       setCapturing(false)
-      if (r) { shot = { path: r.path, w: r.width, h: r.height }; thumb = r.thumb }
+      if (r && laneRef.current !== lane) void window.operator.previewShotDelete?.(shotProj, id)
+      else if (r) { shot = { path: r.path, w: r.width, h: r.height }; thumb = r.thumb }
     }
     setDraft({ id, ...geom, note: '', isNew: true, shot, thumb })
   }
@@ -696,6 +719,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   }
   /** Open an existing note, loading its thumbnail. */
   const openNote = (a: Annotation) => {
+    focusNoteRef.current = a.id
     setDraft({ id: a.id, xPct: a.xPct, yPct: a.yPct, wPct: a.wPct, hPct: a.hPct, note: a.note, shot: a.shot, isNew: false })
     if (a.shot) {
       void window.operator.previewShotImage?.(shotProj, a.id).then((url) => {
@@ -1565,7 +1589,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                 </button>
               )}
               <textarea
-                autoFocus
+                autoFocus={focusNoteRef.current === draft.id}
                 value={draft.note}
                 onChange={(e) => setDraft({ ...draft, note: e.target.value })}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveDraft() } if (e.key === 'Escape') cancelDraft() }}

@@ -14,6 +14,10 @@ type PanelProps = ComponentProps<typeof AppPreviewPanel>
 
 export interface PanelHarness {
   host: HTMLDivElement
+  /** What was sent to a lane's agent. */
+  sent: { lane: string; text: string; images?: string[] }[]
+  /** Click a point of the page, in stage px, while annotating. */
+  clickPage: (x: number, y: number) => Promise<void>
   setLane: (sid: string) => Promise<void>
   /** Move the Preview between the side panel and the main view. */
   moveSlot: () => Promise<void>
@@ -96,6 +100,7 @@ export async function mountPanel(lanes: Record<string, HarnessLane>, first: stri
     await new Promise((r) => setTimeout(r, 5))
     return lanes[terminalId.slice(2)]?.servers ?? []
   }
+  const sent: PanelHarness['sent'] = []
   let choose: (sid: string) => void = () => {}
   let move = () => {}
   let open: (url: string) => void = () => {}
@@ -117,7 +122,9 @@ export async function mountPanel(lanes: Record<string, HarnessLane>, first: stri
       }),
       visit: visits[sid] ?? null,
       onVisitEnd: () => setVisits((v) => endedVisit(v, sid)),
-      url: `http://localhost:${lanes[sid].reserved}`, terminalId: `t-${sid}`, storageKey: `main-${sid}`, onDispatch: () => {}, ...props,
+      url: `http://localhost:${lanes[sid].reserved}`, terminalId: `t-${sid}`, storageKey: `main-${sid}`,
+      // To the shown lane's agent, as DashboardView sends it.
+      onDispatch: (text: string, images?: string[]) => { sent.push({ lane: sid, text, images }) }, ...props,
     })
   }
   const host = document.createElement('div')
@@ -133,8 +140,13 @@ export async function mountPanel(lanes: Record<string, HarnessLane>, first: stri
   const button = (text: string) => find(`"${text}"`, (b) => b.textContent?.trim() === text)
   const byTitle = (title: string) => find(`titled "${title}"`, (b) => b.title === title)
   return {
-    host, button, byTitle,
+    host, button, byTitle, sent,
     setLane: async (sid) => { await act(async () => { choose(sid) }); await settle() },
+    clickPage: async (x, y) => {
+      const overlay = host.querySelector('[data-annotate-overlay]')!
+      for (const type of ['mousedown', 'mouseup']) await act(async () => { overlay.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })) })
+      await settle()
+    },
     moveSlot: async () => { await act(async () => { move() }); await settle() },
     visit: async (url) => { await act(async () => { open(url) }); await settle() },
     frameSrc: () => host.querySelector('iframe')?.getAttribute('src') ?? null,
