@@ -76,6 +76,24 @@ describe('M2: a note that was not sent stays with its lane', () => {
     expect([notes('a'), notes('b')].map((l) => l.map((n) => [n.note, n.url]))).toEqual([[['for a', 'http://localhost:1423']], [['for b', 'http://localhost:1424']]])
   })
 
+  // The next lane may show no Preview at all, and the Preview may be moved: the panel is then unmounted.
+  it('the card is there after the panel was unmounted', async () => {
+    storeView('a', { mode: 'annotate' })
+    panel = await mountPanel(LANES, 'a')
+    await panel.clickPage(50, 60)
+    await type(text(), 'about lane a')
+    await panel.moveSlot()
+    expect(text().value).toBe('about lane a')
+    panel.unmount()
+    panel = await mountPanel(LANES, 'b')
+    expect(card()).toBeNull()
+    await panel.setLane('a')
+    expect(text().value).toBe('about lane a')
+    await click(panel.button('Cancel'))
+    await panel.moveSlot()
+    expect(card()).toBeNull()
+  })
+
   it('a note whose screenshot is still being taken opens in its own lane, without a picture of the other', async () => {
     holdShots = true
     storeView('a', { mode: 'annotate' })
@@ -101,6 +119,8 @@ describe('M2: a note that was not sent stays with its lane', () => {
     expect(panel.host.querySelector('[data-shot-enlarged]')).not.toBeNull()
     await panel.setLane('b')
     expect(panel.host.querySelector('[data-shot-enlarged]')).toBeNull()
+    await panel.setLane('a')
+    expect(panel.host.querySelector('[data-shot-enlarged]')).toBeNull()
   })
 })
 
@@ -109,6 +129,19 @@ describe('M2: an Inspect note that waits stays with its lane', () => {
     await act(async () => { pick(JSON.stringify({ message, tag: 'div' })) })
     await settle()
   }
+
+  it('is there after the panel was unmounted, and still holds back a second pick', async () => {
+    storeView('a', { mode: 'inspect' })
+    panel = await mountPanel(LANES, 'a')
+    await send('for a')
+    await panel.moveSlot()
+    expect(pickCard()!.textContent).toContain('for a')
+    await send('swapped')
+    expect(pickCard()!.textContent).toContain('for a')
+    await click(panel.button('Discard'))
+    await send('next')
+    expect(pickCard()!.textContent).toContain('next')
+  })
 
   it('is gone in lane B, which can take one of its own, and is sent to lane A', async () => {
     storeView('a', { mode: 'inspect' })

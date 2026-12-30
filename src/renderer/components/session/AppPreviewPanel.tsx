@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { type Annotation, loadAnnotations, notesOnRoute, saveAnnotations, composeMessage, shotPaths, ANNOTATION_GEOM_VERSION } from '../../lib/annotations'
 import { NOTE_CARD_W, noteCardPlace } from '../../lib/preview-note-card'
+import { heldDrafts, heldPicks, pickTaken, type HeldByLane } from '../../lib/preview-held'
 import { DEFAULT_PREVIEW_VIEW, type PreviewView } from '../../lib/session-layout'
 import { holdEscape } from '../../lib/preview-picker-escape'
 import { annotationTargets, pickShotRequest, pickTargets, withScreenshot, shotProject, parseRgb, pageToStage } from '../../lib/preview-shot'
@@ -83,15 +84,12 @@ function useLaneValue<T>(key: string | null | undefined, read: (key: string | nu
   return [value, set]
 }
 
-/** Something the user has open in a lane (a note being written, a pick waiting to be sent), kept for that
- *  lane while another is shown. The setter is the lane's it was rendered for, so work that finishes
- *  after a switch still lands in its own lane. */
-function useHeldByLane<T>(lane: string): [T | null, (next: T | null | ((prev: T | null) => T | null)) => void] {
-  const [held, setHeld] = useState<Record<string, T | null>>({})
-  const set = useCallback((next: T | null | ((prev: T | null) => T | null)) => {
-    setHeld((h) => ({ ...h, [lane]: typeof next === 'function' ? (next as (prev: T | null) => T | null)(h[lane] ?? null) : next }))
-  }, [lane])
-  return [held[lane] ?? null, set]
+/** What `store` holds for this lane, and the lane's own setter: work that finishes after a switch still
+ *  lands in the lane it was started in. */
+function useHeld<T>(store: HeldByLane<T>, lane: string): [T | null, (next: T | null | ((prev: T | null) => T | null)) => void] {
+  const value = useSyncExternalStore(store.subscribe, () => store.get(lane))
+  const set = useCallback((next: T | null | ((prev: T | null) => T | null)) => store.set(lane, next), [store, lane])
+  return [value, set]
 }
 
 const readStored = (key: string | null | undefined): string | null => {
@@ -300,12 +298,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const inspectingRef = useRef(false)
   inspectingRef.current = inspecting
   // AN INSPECT NOTE WAITING ON THE USER. A pick never sends itself (lib/preview-pick, H1): it lands
-  // here, in a card Operator draws outside the page, and goes to the Console only on a click there. The ref is set the moment a pick is accepted, before its screenshot is taken, so a
-  // second pick in that gap is dropped too. Both are the lane's: the note goes to the agent whose page it
-  // is about (Review #6419 M2).
-  const [pendingPick, setPendingPick] = useHeldByLane<{ msg: string; shot: string | null }>(lane)
-  const pickPendingRef = useRef(new Set<string>())
-  const clearPendingPick = () => { pickPendingRef.current.delete(lane); setPendingPick(null) }
+  // here, in a card Operator draws outside the page, and goes to the Console only on a click there. It is
+  // held by lane, so it goes to the agent whose page it is about (lib/preview-held).
+  const [pendingPick, setPendingPick] = useHeld(heldPicks, lane)
+  const clearPendingPick = () => { pickTaken.delete(lane); setPendingPick(null) }
   const sendPendingPick = () => {
     if (!pendingPick) return
     onDispatch?.(pendingPick.msg, pendingPick.shot ? [pendingPick.shot] : undefined)
@@ -314,19 +310,24 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const [annotations, setAnnotations] = useState<Annotation[]>(() => (annKey ? loadAnnotations(annKey) : []))
   // A note being authored: pending geometry + text (isNew distinguishes create vs edit). The lane's, like
   // the pick above.
-  const [draft, setDraft] = useHeldByLane<Pick<Annotation, 'id' | 'xPct' | 'yPct' | 'wPct' | 'hPct' | 'note' | 'shot' | 'route' | 'url'> & { isNew: boolean; thumb?: string }>(lane)
-  /** The lane on screen, for work that waits: a picture taken after a switch is of another lane's page. */
-  const laneRef = useRef(lane)
-  laneRef.current = lane
+  const [draft, setDraft] = useHeld(heldDrafts, lane)
+  /** The lane on screen, null once the panel is gone, for work that waits: a picture taken after a switch
+   *  is not of this lane's page. */
+  const laneRef = useRef<string | null>(lane)
   /** The note whose card takes focus when it opens. Not on the way back to its lane, where the user may
    *  be about to type in the Console. */
   const focusNoteRef = useRef<string | null>(null)
-  useEffect(() => { focusNoteRef.current = null }, [lane])
+  useEffect(() => {
+    laneRef.current = lane
+    return () => { laneRef.current = null; focusNoteRef.current = null; setEnlargedIn(null) }
+  }, [lane])
   // SCREENSHOTS ON NOTES (lib/preview-shot, electron/src/main/preview-shots.ts). While a capture is
   // in flight the pins, the overlay tint and the card are not drawn, so they are not in the picture.
   const [capturing, setCapturing] = useState(false)
   /** A note's screenshot, full size, over the window. */
-  const [enlarged, setEnlarged] = useHeldByLane<string>(lane)
+  const [enlargedIn, setEnlargedIn] = useState<{ lane: string; src: string } | null>(null)
+  const enlarged = enlargedIn?.lane === lane ? enlargedIn.src : null
+  const setEnlarged = (src: string | null) => setEnlargedIn(src ? { lane, src } : null)
   /** Whether the press now held began on the enlarged screenshot's backdrop. */
   const enlargedPressRef = useRef(false)
   const shotProj = shotProject(projectId)
@@ -609,9 +610,9 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // is on and no other note is waiting (lib/preview-pick `acceptPick`).
   useEffect(() => {
     const handlePick = (data: string) => {
-      const p = acceptPick(data, { inspecting: inspectingRef.current, pending: pickPendingRef.current.has(lane) })
+      const p = acceptPick(data, { inspecting: inspectingRef.current, pending: pickTaken.has(lane) })
       if (!p) return
-      pickPendingRef.current.add(lane)
+      pickTaken.add(lane)
       void (async () => {
         // THE REF IS RESET WHEN NO CARD COMES UP. Only the card's buttons clear it otherwise, so a
         // throw anywhere below (review R2) would leave it set with nothing on screen, and every later
@@ -642,7 +643,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
         } catch {
           // Dropped: a pick that cannot become a note has nothing to show the user.
         } finally {
-          if (!shown) pickPendingRef.current.delete(lane)
+          if (!shown) pickTaken.delete(lane)
         }
       })()
     }

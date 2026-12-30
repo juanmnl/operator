@@ -2,6 +2,7 @@ import { act, createElement as h, useState, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { AppPreviewPanel } from './AppPreviewPanel'
 import type { SessionPort } from '../../../shared/types'
+import { forgetHeld } from '../../lib/preview-held'
 import { endedVisit, startedVisit, type PreviewVisit } from '../../lib/preview-port'
 import { applyLayout, coerceLayouts, shownLayout, type PreviewView, type SessionLayout } from '../../lib/session-layout'
 
@@ -84,6 +85,7 @@ export function removePanelGlobals(): void {
   for (const k of Object.keys(savedGlobals)) g[k] = savedGlobals[k]
   delete (window as { operator?: unknown }).operator
   localStorage.clear()
+  forgetHeld()
 }
 
 const LAYOUT_KEY = 'operator.sessionLayouts'

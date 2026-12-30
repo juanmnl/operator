@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { forgetHeld } from '../../lib/preview-held'
 import { AppPreviewPanel } from './AppPreviewPanel'
 import { DEFAULT_PREVIEW_VIEW } from '../../lib/session-layout'
 
@@ -72,6 +73,7 @@ afterEach(() => {
   for (const k of Object.keys(saved)) g[k] = saved[k]
   if (rectSaved) Object.defineProperty(Element.prototype, 'getBoundingClientRect', rectSaved)
   delete (window as { operator?: unknown }).operator
+  forgetHeld()
   localStorage.clear()
 })
 
