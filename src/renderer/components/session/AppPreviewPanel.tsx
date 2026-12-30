@@ -1575,7 +1575,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
         <Centered title={
           pick.foreignServer && !pick.url
             ? 'No server for this lane yet'
-            : reach === 'checking' ? 'Looking for this session’s app…' : 'No app running for this session'
+            : reach === 'checking' ? 'Looking for this lane’s app…' : 'No app running for this lane'
         }>
           {/* IT NAMES WHAT IT IS REFUSING TO SHOW. Something answers on the reserved port but
               cannot be attributed to this lane — a stale dev server from a previous run, a
@@ -1616,8 +1616,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                 : override
                 ? `Nothing is answering at ${override}.`
                 : host
-                  ? `This session hasn’t started a server on ${host}. If its app runs on a different port, set it or scan for it.`
-                  : 'This session hasn’t started a dev server. If you have one running elsewhere, set its port or scan for it.'}
+                  ? `This lane hasn’t started a server on ${host}. If\u00a0its app runs on a different port, set it or scan for it.`
+                  : 'This lane hasn’t started a dev server. If\u00a0you have one running elsewhere, set its port or scan for it.'}
               <span style={{ display: 'block', marginTop: 12 }}>
                 <button onClick={() => setNonce((n) => n + 1)} style={retryBtn}>Retry</button>
                 <button onClick={() => setEditing(true)} style={retryBtn}>Set port…</button>
