@@ -33,7 +33,7 @@ export async function buildHarness() {
     root: ROOT, configFile: false, logLevel: 'error', publicDir: false,
     esbuild: { jsx: 'automatic', jsxDev: false },
     define: { 'process.env.NODE_ENV': '"production"' },
-    build: { write: false, minify: false, lib: { entry: join(ROOT, 'src/renderer/components/terminal/terminal-scroll-harness.tsx'), formats: ['iife'], name: 'harness' } },
+    build: { write: false, minify: false, lib: { entry: join(import.meta.dirname, 'harness.tsx'), formats: ['iife'], name: 'harness' } },
   })
   const files = [out].flat().flatMap((o) => o.output)
   return { js: files.find((f) => f.type === 'chunk').code, css: files.filter((f) => f.fileName.endsWith('.css')).map((f) => f.source).join('\n') }

@@ -1,14 +1,15 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
-import { TerminalPane } from './TerminalPane'
-import { TerminalLinkCard } from './TerminalLinkCard'
-import { getTerminal } from '../../lib/terminal-registry'
-import { requestFind } from '../../lib/terminal-find'
+import { TerminalPane } from '../../src/renderer/components/terminal/TerminalPane'
+import { TerminalLinkCard } from '../../src/renderer/components/terminal/TerminalLinkCard'
+import { getTerminal } from '../../src/renderer/lib/terminal-registry'
+import { requestFind } from '../../src/renderer/lib/terminal-find'
 
-// Test support for terminal-scroll.browser.test.ts: the real TerminalPane in a real browser, sized by its
-// container, with `window.operator` standing in for main. Built into one script by the test. Not a test
-// file and not part of the app.
+// Test support for src/renderer/components/terminal/terminal-scroll.browser.test.ts: the real TerminalPane
+// in a real browser, sized by its container, with `window.operator` standing in for main. Built into one
+// script by the test. It is here and not in src/renderer because approval-gates.test.ts allows no other
+// mention of `terminalWrite` there.
 
 const ID = 't1'
 const dataCbs = new Set<(id: string, data: string) => void>()

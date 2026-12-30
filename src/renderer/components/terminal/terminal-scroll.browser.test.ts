@@ -1,14 +1,14 @@
 // @vitest-environment node
 //
 // A scrolled-up terminal stays where the user put it. In headless Chromium, because jsdom has no scroll
-// viewport: the real TerminalPane with the repo's xterm (terminal-scroll-harness.tsx). The cases are those of
+// viewport: the real TerminalPane with the repo's xterm (scripts/terminal-scroll/harness.tsx). The cases are those of
 // dev/results/terminal-scroll-bounces-to-bottom-2026-12-30.md. Skipped where no Chromium is found
 // (scripts/terminal-scroll/browser.mjs says where it looks).
 import { describe, it as base, expect, beforeAll, afterAll } from 'vitest'
 import type { Browser, Page } from 'playwright'
 // @ts-expect-error -- plain JS
 import { buildHarness, findChromium, launch } from '../../../../scripts/terminal-scroll/browser.mjs'
-import type { Lab } from './terminal-scroll-harness'
+import type { Lab } from '../../../../scripts/terminal-scroll/harness'
 
 declare const lab: Lab
 let browser: Browser
