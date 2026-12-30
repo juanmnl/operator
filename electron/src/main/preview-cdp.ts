@@ -162,6 +162,11 @@ export async function listTargets(port: number): Promise<CdpTarget[]> {
   }
 }
 
+/** How long an app's page may take over all of the setup commands. A page stopped at a breakpoint answers
+ *  none of them, and without a limit the attach would wait for ever with nothing shown. Generous, because
+ *  an app that is still loading or on a busy machine takes seconds. */
+export const SETUP_LIMIT_MS = 10_000
+
 export function createPreviewCdp(cb: PreviewCdpCallbacks) {
   let conn: CdpConnection | null = null
   /** Counts attaches and the renderer's detaches. An attach that finds it changed after waiting is no
@@ -236,7 +241,7 @@ export function createPreviewCdp(cb: PreviewCdpCallbacks) {
       cb.frame({ data: String(params.data ?? ''), cssWidth: viewport.width, cssHeight: viewport.height })
     })
     c.on('Inspector.detached', () => detach('the window was closed'))
-    try {
+    const setUp = async () => {
       await c.send('Page.enable')
       await c.send('Runtime.enable')
       // Keys reach only a focused page, and the app's window is behind Operator's. Focus emulation
@@ -248,11 +253,22 @@ export function createPreviewCdp(cb: PreviewCdpCallbacks) {
       const metrics = await c.send('Page.getLayoutMetrics') as { cssLayoutViewport?: { clientWidth: number; clientHeight: number } }
       if (metrics.cssLayoutViewport) viewport = { width: metrics.cssLayoutViewport.clientWidth, height: metrics.cssLayoutViewport.clientHeight }
       await c.send('Page.startScreencast', { format: 'jpeg', quality: 80, everyNthFrame: 1 })
+    }
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([setUp(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`the app's page did not answer within ${SETUP_LIMIT_MS / 1000} seconds`)), SETUP_LIMIT_MS)
+      })])
     } catch (e) {
       // Whoever moved on has closed this connection, and what is held now is theirs.
       if (mine !== latest) return replaced
+      // The reason is this attach's answer. Reported as a detach too, "Disconnected: setup failed" could
+      // take its place on screen.
+      attached = null
       detach('setup failed')
       return { ok: false, error: `Could not attach: ${e instanceof Error ? e.message : e}` }
+    } finally {
+      clearTimeout(timer)
     }
     return { ok: true }
   }

@@ -27,6 +27,9 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
   const [lane, setLane] = useState(terminalId)
   /** Counts attaches and detaches, as main does: only the last attach's result is this panel's. */
   const askedRef = useRef(0)
+  /** The window whose attach has no answer yet. The list of windows is read again meanwhile, and asking for
+   *  the same window once more would end the attach under way: one slower than the reads never finished. */
+  const pendingRef = useRef<string | null>(null)
   const [port, setPort] = useState<number | null>(null)
   const [answered, setAnswered] = useState(false)
   const [targets, setTargets] = useState<CdpTarget[]>([])
@@ -67,9 +70,11 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
     if (!terminalId || !window.operator.previewCdpAttach) return
     setError(null)
     const mine = ++askedRef.current
-    void window.operator.previewCdpAttach(terminalId, targetId).then((r) => {
+    pendingRef.current = targetId
+    void window.operator.previewCdpAttach(terminalId, targetId).catch((e) => ({ ok: false as const, error: String(e) })).then((r) => {
       // The lane was left, or another window was chosen: main has dropped this one already.
       if (mine !== askedRef.current) return
+      pendingRef.current = null
       if (r.ok) setAttachedId(targetId)
       else { setAttachedId(null); setError(r.error) }
     })
@@ -77,6 +82,7 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
 
   const detach = useCallback(() => {
     askedRef.current++
+    pendingRef.current = null
     window.operator.previewCdpDetach?.()
     setAttachedId(null)
     setCss({ w: 0, h: 0 })
@@ -86,14 +92,14 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
   useEffect(() => { if (!enabled && attachedId) detach() }, [enabled, attachedId, detach])
   useEffect(() => {
     setAttachedId(null); setError(null); setCss({ w: 0, h: 0 })
-    return () => { askedRef.current++; window.operator.previewCdpDetach?.() }
+    return () => { askedRef.current++; pendingRef.current = null; window.operator.previewCdpDetach?.() }
   }, [terminalId])
 
   // A window that closed is no longer attachable; one that is the only window is attached at once.
   useEffect(() => {
     if (!enabled || !port || lane !== terminalId) return
     if (attachedId && !targets.some((t) => t.id === attachedId)) { setAttachedId(null); return }
-    if (!attachedId && targets.length === 1 && !error) attach(targets[0].id)
+    if (!attachedId && targets.length === 1 && !error && pendingRef.current !== targets[0].id) attach(targets[0].id)
   }, [enabled, port, targets, attachedId, error, attach, lane, terminalId])
 
   if (lane !== terminalId) return { port: null, answered: false, targets: [], attachedId: null, error: null, css: { w: 0, h: 0 }, attach, detach }
