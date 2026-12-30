@@ -196,6 +196,13 @@ describe('applyPaneActivation — the viewport follows the scrollback trim', () 
     t.dispose()
   })
 
+  it('CANARY: the row height the wheel reads (lib/terminal-wheel) is there', async () => {
+    const t = await longPane(10)
+    const cell = (t as unknown as { _core?: { _renderService?: { dimensions?: { css?: { cell?: { height?: unknown } } } } } })._core?._renderService?.dimensions?.css?.cell
+    expect(cell?.height, 'dimensions.css.cell.height is gone: the wheel scrolls by a guessed row height').toBe(CELL_H)
+    t.dispose()
+  })
+
   // THE SECOND CANARY (Review #4814 M3). `forgetCachedRowLinks` writes two private fields of
   // xterm's Linkifier and does nothing when they are missing. A rename would bring back "a
   // rewritten row keeps its old links" with every other test passing, so the behaviour is tested

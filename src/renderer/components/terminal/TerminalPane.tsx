@@ -10,6 +10,7 @@ import { isLightBackground, detectDevServerPort, stripOrnaments, LINK_RE } from 
 import { bufferRangeOf, classifyLink, findLinksInWrappedRows, forgetCachedRowLinks, readWrappedRows, type BufferRange, type TerminalMetrics } from '../../lib/terminal-links'
 import { attachLinkCard, closeLinkCard, openLink, type LinkCardAttachment } from '../../lib/terminal-link-card'
 import { applyPaneActivation, buildTerminalOptions, getMacOptionIsMeta, planDeferredFit, shouldFitOnResize } from '../../lib/terminal-options'
+import { createWheelRows, scrollByWheel } from '../../lib/terminal-wheel'
 import { registerTerminal, unregisterTerminal } from '../../lib/terminal-registry'
 import { ghostProbeEnabled, installGhostProbe } from '../../lib/ghost-probe'
 import { isAppChord } from '../../lib/key-routing'
@@ -652,23 +653,21 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
     observer.observe(containerRef.current)
     window.addEventListener('resize', handleResize)
 
-    // Claude Code enables mouse tracking, which makes xterm forward the wheel to
-    // the app instead of scrolling. When that's on (and we're not in an
-    // alt-screen app that owns the screen), scroll the scrollback ourselves.
+    // The wheel scrolls the scrollback here, not in xterm (lib/terminal-wheel): xterm throws a
+    // gentle scroll back to the bottom while lines arrive, and with mouse tracking on it would
+    // send the wheel to the app. An alt-screen app owns the screen and still gets it from xterm.
     const container = containerRef.current
+    const wheelRows = createWheelRows()
     const onWheelCapture = (e: WheelEvent) => {
       const t = termRef.current
-      if (!t || t.modes.mouseTrackingMode === 'none') return
-      if (t.buffer.active.type !== 'normal') return
-      const lines = e.deltaMode === 1 ? e.deltaY : e.deltaY / 24
-      t.scrollLines(Math.round(lines) || (e.deltaY > 0 ? 1 : -1))
+      if (!t || !scrollByWheel(t, e, wheelRows)) return
       e.preventDefault()
       e.stopPropagation()
     }
     container.addEventListener('wheel', onWheelCapture, { capture: true, passive: false })
 
     // Link clicks: when Claude Code has mouse tracking on (the common case — see
-    // the wheel workaround above), xterm forwards the click to the pty as a mouse
+    // the wheel handler above), xterm forwards the click to the pty as a mouse
     // report, so WebLinksAddon's own click never fires. The link still *hovers*
     // (decoration), but clicking does nothing. So when tracking is active we
     // resolve the link under the pointer ourselves and activate it, swallowing the
