@@ -164,6 +164,9 @@ export async function listTargets(port: number): Promise<CdpTarget[]> {
 
 export function createPreviewCdp(cb: PreviewCdpCallbacks) {
   let conn: CdpConnection | null = null
+  /** Counts attaches and the renderer's detaches. An attach that finds it changed after waiting is no
+   *  longer wanted: it closes its own connection and leaves the current one alone (Review #6427 F1). */
+  let latest = 0
   let attached: { port: number; targetId: string } | null = null
   let config: PreviewOverlayConfig | null = null
   let viewport = { width: 0, height: 0 }
@@ -197,17 +200,21 @@ export function createPreviewCdp(cb: PreviewCdpCallbacks) {
   }
 
   const attach = async (port: number, targetId: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const mine = ++latest
+    const replaced = { ok: false as const, error: 'The Preview moved on before this window was attached.' }
     detach('switching')
     let targets
     try { targets = parseTargets(await fetchJson(`http://127.0.0.1:${port}/json/list`)) } catch (e) {
       return { ok: false, error: `Nothing answers on port ${port}. Is the app running with --remote-debugging-port=${port}?` }
     }
+    if (mine !== latest) return replaced
     const target = targets.find((t) => t.id === targetId)
     if (!target) return { ok: false, error: 'That window is no longer open.' }
     let c: CdpConnection
     try { c = await CdpConnection.connect(target.webSocketDebuggerUrl) } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) }
     }
+    if (mine !== latest) { c.close(); return replaced }
     conn = c
     attached = { port, targetId }
     c.onClosed(() => { if (conn === c) detach('the app closed the connection') })
@@ -242,6 +249,8 @@ export function createPreviewCdp(cb: PreviewCdpCallbacks) {
       if (metrics.cssLayoutViewport) viewport = { width: metrics.cssLayoutViewport.clientWidth, height: metrics.cssLayoutViewport.clientHeight }
       await c.send('Page.startScreencast', { format: 'jpeg', quality: 80, everyNthFrame: 1 })
     } catch (e) {
+      // Whoever moved on has closed this connection, and what is held now is theirs.
+      if (mine !== latest) return replaced
       detach('setup failed')
       return { ok: false, error: `Could not attach: ${e instanceof Error ? e.message : e}` }
     }
@@ -325,7 +334,7 @@ export function createPreviewCdp(cb: PreviewCdpCallbacks) {
   return {
     listTargets,
     attach,
-    detach: () => detach(),
+    detach: () => { latest++; detach() },
     isAttached: () => !!conn,
     attachedTo: () => attached,
     configure,
