@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type Annotation, loadAnnotations, saveAnnotations, composeMessage, shotPaths, ANNOTATION_GEOM_VERSION } from '../../lib/annotations'
 import { NOTE_CARD_W, noteCardPlace } from '../../lib/preview-note-card'
+import { holdEscape } from '../../lib/preview-picker-escape'
 import { annotationTargets, pickShotRequest, pickTargets, withScreenshot, shotProject, parseRgb, pageToStage } from '../../lib/preview-shot'
 import { pickPreviewUrl, pickPreviewPort, portOf, parseTarget, typedPin, evidenceLabel, isWarnEvidence, EMPTY_TARGET, shownTarget, visitIsRedundant, type PreviewVisit } from '../../lib/preview-port'
 import {
@@ -192,6 +193,11 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const [history, setHistory] = useState<PreviewHistory>(emptyHistory)
   useEffect(() => { setHistory(emptyHistory()) }, [storageKey])
   const [pickerOpen, setPickerOpen] = useState(false)
+  const chipRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!pickerOpen) return
+    return holdEscape(() => { setPickerOpen(false); chipRef.current?.focus() })
+  }, [pickerOpen])
   /** Per session + port, so dismissing one stranger does not silence the next. */
   const [dismissedWarn, setDismissedWarn] = useState<number | null>(null)
   useEffect(() => { setDismissedWarn(null) }, [storageKey])
@@ -474,6 +480,11 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   /** What the origin chip says. Narrow drops `localhost` but NEVER the port — the port is the
    *  identity. An external target shows its host. */
   const originLabel = originChipLabel(target.url, pick.port, tier)
+
+  /** The pin, when it answers and `servers` does not list it: that list holds only what is attributed
+   *  to the lane, so a pin on another port left the menu saying nothing answers. Not during a
+   *  visit, when `reach` is about the visit's address. */
+  const pinAnswers = !liveVisit && reach === 'up' && (!!storedTarget.url || (storedTarget.port != null && !servers.some((s) => s.port === storedTarget.port)))
 
   /** Load a history entry — the one place back/forward turn into an address. */
   const applyEntry = useCallback((h: PreviewHistory) => {
@@ -988,6 +999,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
         {/* THE ORIGIN CHIP. Opens the picker; never editable inline. That split is what makes
             "changing the server never touches the path" structural. */}
         <button
+          ref={chipRef}
           onClick={() => setPickerOpen((v) => !v)}
           title="Choose which server to preview"
           style={{
@@ -1057,7 +1069,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               onClick={() => setPickerOpen(false)}
               style={{ position: 'fixed', inset: 0, zIndex: 99 }}
             />
-            <div data-no-drag style={{
+            <div data-no-drag data-preview-picker style={{
               position: 'absolute', top: PANEL_SUBHEAD_H + 2, left: tier === 'narrow' ? 8 : 60, zIndex: 100,
               width: 320, maxWidth: 'calc(100% - 16px)',
               background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 8,
@@ -1066,10 +1078,20 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               <div style={{ padding: '7px 10px', borderBottom: '1px solid var(--border)', fontFamily: 'var(--font-mono)', fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.14em', color: 'var(--fg-muted)' }}>
                 Servers for this lane
               </div>
-              {servers.length === 0 && (
+              {servers.length === 0 && reach !== 'up' && (
                 <div style={{ padding: '8px 10px', fontSize: 11, color: 'var(--fg-muted)' }}>
                   Nothing is answering yet.
                 </div>
+              )}
+              {/* Lit, so choosing it unpins, as with any lit row below. */}
+              {pinAnswers && (
+                <button data-preview-pin-row onClick={() => { commitOverride(''); setPickerOpen(false) }} style={pickerRow}>
+                  <StatusDot color="var(--color-success)" />
+                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {storedTarget.url ? originChipLabel(storedTarget.url, null, tier) : `:${storedTarget.port}`}
+                  </span>
+                  <span style={{ marginLeft: 'auto', flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--fg-muted)' }}>pinned</span>
+                </button>
               )}
               {servers.map((sp) => {
                 const warn = isWarnEvidence(sp)
@@ -1090,11 +1112,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                       commitOverride(isCurrent && override && !liveVisit ? '' : String(sp.port))
                       setPickerOpen(false)
                     }}
-                    style={{
-                      display: 'flex', alignItems: 'baseline', gap: 8, width: '100%', textAlign: 'left',
-                      padding: '6px 10px', background: 'transparent', border: 'none',
-                      borderBottom: '1px solid var(--border)', cursor: 'pointer', outline: 'none',
-                    }}
+                    style={pickerRow}
                   >
                     {/* The dot is alive vs not. A dead candidate is still LISTED — "the port
                         Operator reserved, which nothing is answering on" is information, and
@@ -1674,6 +1692,11 @@ const linkBtn: React.CSSProperties = {
   font: 'inherit', padding: 0, flexShrink: 0,
 }
 
+const pickerRow: React.CSSProperties = {
+  display: 'flex', alignItems: 'baseline', gap: 8, width: '100%', textAlign: 'left',
+  padding: '6px 10px', background: 'transparent', border: 'none',
+  borderBottom: '1px solid var(--border)', cursor: 'pointer', outline: 'none',
+}
 const pickerAction: React.CSSProperties = {
   display: 'block', width: '100%', textAlign: 'left', padding: '7px 10px',
   background: 'transparent', border: 'none', borderBottom: '1px solid var(--border)',
