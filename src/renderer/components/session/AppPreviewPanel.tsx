@@ -1592,6 +1592,9 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               )}
               <textarea
                 autoFocus={focusNoteRef.current === draft.id}
+                // Taken once. The card is drawn again when the server comes back, and the keyboard may
+                // be in the Console by then (Review #6427 F3).
+                ref={(el) => { if (el && focusNoteRef.current === draft.id) focusNoteRef.current = null }}
                 value={draft.note}
                 onChange={(e) => setDraft({ ...draft, note: e.target.value })}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveDraft() } if (e.key === 'Escape') cancelDraft() }}
