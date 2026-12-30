@@ -190,6 +190,8 @@ describe('applyPaneActivation — the viewport follows the scrollback trim', () 
     expect(viewport, 'Terminal._core._viewport is gone: resyncViewport is now a no-op and the scrollback freeze is back').toBeDefined()
     expect(typeof viewport!.scrollToLine, 'Viewport.scrollToLine is gone').toBe('function')
     expect(typeof viewport!.queueSync, 'Viewport.queueSync is gone').toBe('function')
+    // `fitKeepingView` also calls this one.
+    expect(typeof viewport!._sync, 'Viewport._sync is gone: a fit no longer keeps a scrolled-up view').toBe('function')
     // The two-argument form: `scrollToLine(line, disableSmoothScroll)`. The one-argument
     // `scrollToLine` on the public Terminal is RELATIVE and cannot do the repair.
     expect((viewport!.scrollToLine as (...a: unknown[]) => void).length, 'Viewport.scrollToLine changed shape').toBe(2)

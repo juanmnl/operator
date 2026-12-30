@@ -9,7 +9,7 @@ import type { ITheme } from '@xterm/xterm'
 import { isLightBackground, detectDevServerPort, stripOrnaments, LINK_RE } from '../../lib/terminal'
 import { bufferRangeOf, classifyLink, findLinksInWrappedRows, forgetCachedRowLinks, readWrappedRows, type BufferRange, type TerminalMetrics } from '../../lib/terminal-links'
 import { attachLinkCard, closeLinkCard, openLink, type LinkCardAttachment } from '../../lib/terminal-link-card'
-import { applyPaneActivation, buildTerminalOptions, getMacOptionIsMeta, planDeferredFit, shouldFitOnResize } from '../../lib/terminal-options'
+import { applyPaneActivation, buildTerminalOptions, fitKeepingView, getMacOptionIsMeta, planDeferredFit, shouldFitOnResize } from '../../lib/terminal-options'
 import { createWheelRows, scrollByWheel } from '../../lib/terminal-wheel'
 import { registerTerminal, unregisterTerminal } from '../../lib/terminal-registry'
 import { ghostProbeEnabled, installGhostProbe } from '../../lib/ghost-probe'
@@ -161,9 +161,11 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
     // re-render its TUI narrow, which then sticks in the scrollback.
     const el = containerRef.current
     if (!el || el.offsetWidth < 50 || el.offsetHeight < 20) return
-    if (fitRef.current) {
+    const term = termRef.current
+    const fit = fitRef.current
+    if (term && fit) {
       try {
-        fitRef.current.fit() // no-op unless the computed cols/rows actually changed
+        fitKeepingView(term, () => fit.fit()) // no-op unless the computed cols/rows actually changed
       } catch {
         // ignore fit errors during teardown
       }
@@ -778,7 +780,7 @@ export function TerminalPane({ terminalId, theme, active = true, replayHistory =
     // Scrollback trim, hidden-output flush, fit, scroll to bottom, repaint, focus. The order
     // matters and the reasons are on `applyPaneActivation`.
     applyPaneActivation(term, active, {
-      fit: () => fitRef.current?.fit(),
+      fit: () => { const fit = fitRef.current; if (fit) fitKeepingView(term, () => fit.fit()) },
       isActive: () => activeRef.current,
       // Output buffered while this pane was hidden (it didn't render in the background to keep
       // WKWebView load off the visible pane), taken in order.

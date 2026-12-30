@@ -116,6 +116,104 @@ describe.skipIf(!findChromium())('a scrolled-up terminal, in Chromium', { concur
     })
   })
 
+  describe('a change of size', () => {
+    const NARROW = 600
+    const WIDE = 1060
+    const sizes: Array<[string, [number, number], [number, number]]> = [
+      ['taller', [800, 560], [800, 920]], ['shorter', [800, 560], [800, 340]],
+      ['wider', [NARROW, 560], [WIDE, 560]], ['narrower', [WIDE, 560], [NARROW, 560]],
+    ]
+    for (const [name, from, to] of sizes) {
+      it(`${name}: the same text stays at the top, and the next step is a normal one`, async ({ page }) => {
+        await page.evaluate(async (from) => { await lab.resize(...from); await lab.fill(600); lab.term().scrollLines(-300); await lab.frames() }, from)
+        expect(await stepUp(page)).toBe(STEP)
+        const before = await page.evaluate(() => ({ ...lab.view(), markers: lab.term().markers.length, size: `${lab.term().cols}x${lab.term().rows}` }))
+        await page.evaluate((to) => lab.resize(...to), to)
+        const after = await page.evaluate(() => ({ ...lab.view(), markers: lab.term().markers.length, size: `${lab.term().cols}x${lab.term().rows}` }))
+        expect(after.size).not.toBe(before.size)
+        expect(after.text).toBe(before.text)
+        expect(after.markers).toBe(before.markers)
+        await inSync(page)
+        expect(await stepUp(page)).toBe(STEP)
+      })
+
+      it(`${name}: a view at the bottom stays there and follows`, async ({ page }) => {
+        await page.evaluate(async ([from, to]) => { await lab.resize(...from); await lab.fill(600); await lab.resize(...to) }, [from, to])
+        expect((await view(page)).up).toBe(0)
+        await inSync(page)
+        await page.evaluate(async () => { await lab.feed('more\r\n'.repeat(5)); await lab.frames() })
+        expect((await view(page)).up).toBe(0)
+        expect(await stepUp(page)).toBe(STEP)
+      })
+    }
+
+    it('wider, with the second row of a wrapped line at the top: that line stays', async ({ page }) => {
+      const r = await page.evaluate(async ([from, to]) => {
+        await lab.resize(from, 560); await lab.fill(600); lab.term().scrollLines(-300)
+        while (!lab.term().buffer.active.getLine(lab.view().row)!.isWrapped) lab.term().scrollLines(-1)
+        await lab.frames()
+        const before = lab.view()
+        await lab.resize(to, 560)
+        return { before, after: lab.view() }
+      }, [NARROW, WIDE])
+      expect(r.after.text).toBe(r.before.text)
+      await inSync(page)
+    })
+
+    it('a few rows up, a taller pane shows the bottom and follows new output', async ({ page }) => {
+      await page.evaluate(async () => { await lab.fill(600); lab.term().scrollLines(-5); await lab.frames(); await lab.resize(800, 920) })
+      expect((await view(page)).up).toBe(0)
+      await page.evaluate(async () => { await lab.feed('more\r\n'.repeat(5)); await lab.frames() })
+      expect((await view(page)).up).toBe(0)
+    })
+
+    it('during heavy output', async ({ page }) => {
+      const r = await page.evaluate(async () => {
+        await lab.fill(600); lab.term().scrollLines(-300); await lab.frames()
+        const before = lab.view()
+        let on = true
+        const printing = (async () => { for (let i = 0; on; i++) { await lab.feed(`busy ${i} ${'word '.repeat(30)}\r\n`.repeat(20)); await new Promise((r) => setTimeout(r, 5)) } })()
+        await lab.resize(560, 700); await lab.resize(900, 420)
+        on = false; await printing; await lab.frames()
+        return { before, after: lab.view(), markers: lab.term().markers.length }
+      })
+      expect(r.after.text).toBe(r.before.text)
+      expect(r.after.up).toBeGreaterThan(300)
+      expect(r.markers).toBe(0)
+      await inSync(page)
+    })
+
+    it('that drops the text being read from a full buffer shows the oldest text left', async ({ page }) => {
+      const r = await page.evaluate(async () => {
+        await lab.resize(1060, 560); lab.term().options.scrollback = 300
+        await lab.fill(600); lab.term().scrollLines(-1000); await lab.frames()
+        await lab.resize(420, 560)
+        return { ...lab.view(), markers: lab.term().markers.length }
+      })
+      expect(r.row).toBe(0)
+      expect(r.markers).toBe(0)
+      await inSync(page)
+    })
+
+    it('does not reach a hidden pane, and coming back shows the bottom', async ({ page }) => {
+      const r = await page.evaluate(async () => {
+        await lab.fill(600); lab.term().scrollLines(-300); await lab.frames()
+        lab.resized.length = 0
+        lab.show({ active: false }); lab.show({ w: 500, h: 300 }); await new Promise((r) => setTimeout(r, 400))
+        const hidden = lab.resized.length
+        lab.show({ active: true }); await new Promise((r) => setTimeout(r, 300))
+        return { hidden, shown: lab.resized.length, up: lab.view().up }
+      })
+      expect(r).toEqual({ hidden: 0, shown: 1, up: 0 })
+      await inSync(page)
+      expect(await stepUp(page)).toBe(STEP)
+    })
+
+    it('unmounting right after one leaves no error', async ({ page }) => {
+      await page.evaluate(async () => { await lab.fill(600); lab.term().scrollLines(-300); lab.show({ h: 900 }); lab.show({ mounted: false }); await new Promise((r) => setTimeout(r, 400)) })
+    })
+  })
+
   describe('the other ways to scroll', () => {
     const filled = (page: Page) => page.evaluate(async () => { await lab.fill(600); await lab.frames() })
 
