@@ -18,6 +18,8 @@ export interface PanelHarness {
   stored: (what: 'port' | 'path', sid?: string) => string | null
   /** Open the server picker, choose "Other port or URL…", type and press Enter. */
   setPort: (text: string) => Promise<void>
+  /** Type in the path field and press Enter. */
+  setPath: (path: string) => Promise<void>
   unmount: () => void
 }
 
@@ -110,6 +112,12 @@ export async function mountPanel(lanes: Record<string, HarnessLane>, first: stri
       await click(button('Other port or URL…'))
       const field = host.querySelector<HTMLInputElement>('input[placeholder="port, /path, or URL"]')!
       await type(field, text)
+      await press(field, 'Enter')
+      await settle()
+    },
+    setPath: async (path) => {
+      const field = host.querySelector<HTMLInputElement>('input[placeholder="/"]')!
+      await type(field, path)
       await press(field, 'Enter')
       await settle()
     },

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { type Annotation, loadAnnotations, saveAnnotations, composeMessage, shotPaths, ANNOTATION_GEOM_VERSION } from '../../lib/annotations'
+import { type Annotation, loadAnnotations, notesOnRoute, saveAnnotations, composeMessage, shotPaths, ANNOTATION_GEOM_VERSION } from '../../lib/annotations'
 import { NOTE_CARD_W, noteCardPlace } from '../../lib/preview-note-card'
 import { holdEscape } from '../../lib/preview-picker-escape'
 import { annotationTargets, pickShotRequest, pickTargets, withScreenshot, shotProject, parseRgb, pageToStage } from '../../lib/preview-shot'
@@ -535,6 +535,12 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // Best-effort route (the iframe is cross-origin — this is the URL WE loaded, not any
   // in-app navigation the user did afterwards).
   const route = useMemo(() => { try { return display ? new URL(display).pathname : '/' } catch { return '/' } }, [display])
+
+  /** The notes whose pins belong on this page, and how many were made on other pages. */
+  const notesHere = useMemo(() => notesOnRoute(annotations, route), [annotations, route])
+  const notesElsewhere = annotations.length - notesHere.length
+  /** The open note is one made on another page (the address changed under its card). */
+  const draftElsewhere = !!draft && !draft.isNew && !notesHere.some((a) => a.id === draft.id)
 
   // Inspect embeds a native webview OVER the frame (inline). It reads the app's DOM (a cross-origin
   // iframe can't) → hover-outline + a floating compose card next to the clicked element. Close on
@@ -1205,7 +1211,9 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                     <button
                       key={m.id}
                       onClick={() => setPointerMode(m.id)}
-                      title={m.title}
+                      title={m.id === 'annotate' && annotations.length > 0
+                        ? `${m.title}. ${notesHere.length} ${notesHere.length === 1 ? 'note' : 'notes'} on this page, ${notesElsewhere} on other pages`
+                        : m.title}
                       style={{
                         height: 20, padding: '0 8px', border: 'none', borderRadius: 5,
                         background: on ? 'var(--overlay-subtle)' : 'transparent',
@@ -1213,7 +1221,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                         color: on ? 'var(--accent)' : OFF_INK,
                       }}
                     >
-                      {m.label}{m.id === 'annotate' && annotations.length > 0 ? ` ${annotations.length}` : ''}
+                      {m.label}{m.id === 'annotate' && notesHere.length > 0 ? ` ${notesHere.length}` : ''}
+                      {m.id === 'annotate' && notesElsewhere > 0 && (
+                        <span data-notes-elsewhere style={{ color: OFF_INK }}> +{notesElsewhere}</span>
+                      )}
                     </button>
                   )
                 })}
@@ -1460,7 +1471,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
 
           {/* Annotation markers — numbered pins / boxes over the preview. Only shown while
               annotating: switching to Interact reveals the clean app (no leftover boxes). */}
-          {annotating && !capturing && annotations.map((a, i) => (
+          {annotating && !capturing && notesHere.map((a, i) => (
             <div
               key={a.id}
               data-annotation-pin={a.id}
@@ -1497,7 +1508,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           )}
 
           {/* Note popover for the active draft (Enter saves, Esc cancels). */}
-          {draft && !capturing && (
+          {draft && !draftElsewhere && !capturing && (
             <NoteCard
               pin={{ x: (draft.xPct / 100) * drawnPage.w, y: (draft.yPct / 100) * drawnPage.h }}
               area={{ w: drawnPage.w, h: box.h }}

@@ -129,6 +129,15 @@ export function saveAnnotations(storageKey: string, list: Annotation[]): void {
   try { localStorage.setItem(keyOf(storageKey), JSON.stringify(list)) } catch { /* quota */ }
 }
 
+/** `/admin/` and `/admin` are one page. */
+const sameRoute = (a: string, b: string) => a.replace(/(.)\/$/, '$1') === b.replace(/(.)\/$/, '$1')
+
+/** The notes made on `route`, whose pins point at something there. A note with no route stored could
+ *  be from any page, so it is shown on all of them. */
+export function notesOnRoute(list: Annotation[], route: string): Annotation[] {
+  return list.filter((a) => !a.route || sameRoute(a.route, route))
+}
+
 /** A coarse human zone from a point — "top-left", "center", "bottom-right", … */
 export function zoneLabel(xPct: number, yPct: number): string {
   const col = xPct < 34 ? 'left' : xPct < 67 ? 'center' : 'right'
