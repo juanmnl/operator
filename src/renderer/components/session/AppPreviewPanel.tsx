@@ -638,7 +638,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
             shot = req && window.operator.previewShotCapture ? await window.operator.previewShotCapture(req).catch(() => null) : null
           }
           if (laneRef.current !== lane) shot = null
-          setPendingPick({ msg: withScreenshot(formatPick(p), shot?.path), shot: shot?.path ?? null })
+          setPendingPick({ id, msg: withScreenshot(formatPick(p), shot?.path), shot: shot?.path ?? null })
           shown = true
         } catch {
           // Dropped: a pick that cannot become a note has nothing to show the user.

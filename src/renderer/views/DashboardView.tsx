@@ -66,6 +66,8 @@ import { ImagePanel } from '../components/session/ImagePanel'
 import { TerminalLinkCard } from '../components/terminal/TerminalLinkCard'
 import { onPanelRequest } from '../lib/terminal-link-card'
 import { startedVisit, endedVisit, type PreviewVisit } from '../lib/preview-port'
+import { forgetHeldLane } from '../lib/preview-held'
+import { shotProject } from '../lib/preview-shot'
 import { openPanelImage, closedPanelImage, createPanelImageViews, type PanelImage } from '../lib/panel-image'
 import { SidePanelSlot } from '../components/session/SidePanelSlot'
 import { terminalCellWidth } from '../lib/terminal-options'
@@ -4172,6 +4174,14 @@ export function DashboardView() {
     })
   }, [])
 
+  /** A lane that is gone for good takes the note it had open in the Preview, under either id its panel
+   *  was keyed by. Not for a lane that is suspended: it comes back under the same id, with its note. */
+  const forgetPreviewNotes = useCallback((terminalId?: string, sessionId?: string, projectId?: string) => {
+    for (const id of new Set([sessionId, terminalId && `local-${terminalId}`])) {
+      if (id) forgetHeldLane(`main-${id}`, shotProject(projectId))
+    }
+  }, [])
+
   /** Close a lane.
    *
    *  `suspend` is what makes lanes task-scoped: the automatic path passes it, and then close
@@ -4296,6 +4306,7 @@ export function DashboardView() {
     } else if (tab) {
       forgetSavedSession(tab.key)
     }
+    if (!suspend) forgetPreviewNotes(session.terminalId, session.id, session.projectId)
     terminalsRef.current = terminalsRef.current.filter((t) => t.id !== terminalId)
     setTerminals((prev) => prev.filter((t) => t.id !== terminalId))
     setActiveTerminalId((current) => (current === terminalId ? null : current))
@@ -4308,7 +4319,7 @@ export function DashboardView() {
     // area returns to the workspace instead of staying stuck in settings.
     setActiveFolderPrefs(null)
     return 'closed'
-  }, [forgetSavedSession, completeTerminalTasks, pushToast])
+  }, [forgetSavedSession, forgetPreviewNotes, completeTerminalTasks, pushToast])
 
   /** Close a lane (`closeLane`). A LANE SUSPENDED WHILE IDLE is closed with its gate held (review
    *  N2), as the released-lane close registers in `retiringRef`: the close awaits two IPC calls
@@ -7864,6 +7875,7 @@ export function DashboardView() {
             // Worktree is already gone (merge or discard handled it). Kill the pty and drop the tab.
             if (tab) {
               await window.operator.terminalKill(tab.id)
+              forgetPreviewNotes(tab.id, sessions.find((s) => s.terminalId === tab.id)?.id, tab.projectId)
               setTerminals((prev) => prev.filter((t) => t.id !== tab.id))
               setActiveTerminalId((c) => c === tab.id ? null : c)
               setActiveSessionId((c) => c === `local-${tab.id}` ? null : c)
@@ -7976,6 +7988,7 @@ export function DashboardView() {
                       const s = allSidebarSessions.find((x) => x.terminalId === t.id)
                       if (s) handleCloseSession(s)
                       else {
+                        forgetPreviewNotes(t.id, undefined, t.projectId)
                         setTerminals((prev) => prev.filter((x) => x.id !== t.id))
                         setActiveTerminalId((c) => (c === t.id ? null : c))
                         setActiveSessionId((c) => (c === `local-${t.id}` ? null : c))
@@ -8045,7 +8058,11 @@ export function DashboardView() {
             restorableSessions={restorableSessions}
             recentProjects={recentProjects}
             onRestore={handleRestoreSession}
-            onForget={forgetSavedSession}
+            onForget={(key) => {
+              const row = savedSessions.find((s) => s.key === key)
+              if (row) forgetPreviewNotes(row.terminalId, row.claudeSessionId, row.projectId)
+              forgetSavedSession(key)
+            }}
             onOpenFolderPath={openProjectOrFolder}
           />
         )}
