@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { act } from 'react'
 import { click, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, storeView, type PanelHarness } from './preview-panel-harness'
 
 // M1 of Review #6419: a lane restored in Inspect showed Inspect as on and never opened the inspector,
@@ -89,4 +90,40 @@ describe('M1: the inspector starts for a lane that is already in Inspect', () =>
     expect(main.opens).toEqual(['http://localhost:1423'])
     expect(running()).toEqual({ inspect: true, redlines: false })
   })
+})
+
+// `pageKey` in the effect that sends the settings: with an Electron app the page changes with the attached
+// window, while everything else the effect looks at stays the same.
+it('another window of an Electron app gets the settings too', async () => {
+  let detached: (reason: string) => void = () => {}
+  let answer: () => void = () => {}
+  const windows = ['w1', 'w2']
+  let app: { window: string | null; config: unknown } = { window: null, config: null }
+  Object.assign(window.operator, {
+    previewCdpTargets: async () => ({ port: 9333, targets: windows.map((id) => ({ id, title: id, url: 'app://x' })) }),
+    // As electron/src/main/preview-cdp.ts: an attach drops the connection before it, with its settings.
+    previewCdpAttach: (_t: string, id: string) => new Promise((done) => {
+      answer = () => { if (app.window) detached('switching'); app = { window: id, config: null }; done({ ok: true }) }
+    }),
+    previewCdpDetach: () => { app = { window: null, config: null } },
+    onPreviewCdpDetached: (cb: (reason: string) => void) => { detached = cb; return () => {} },
+    previewInspectClose: () => {},
+    previewInspectConfigure: (c: { inspect: boolean }) => { app.config = c.inspect },
+  })
+  storeView('a', { mode: 'inspect', source: 'electron' })
+  panel = await mountPanel(LANES, 'a')
+  const choose = async (id: string) => {
+    const select = [...panel.host.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === id))!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, id)
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    // Main's two messages, the old window gone and the new one attached, arrive before the next render.
+    await act(async () => { answer() })
+    await settle()
+  }
+  for (const id of windows) {
+    await choose(id)
+    expect(app).toEqual({ window: id, config: true })
+  }
 })
