@@ -52,8 +52,9 @@ conversion.
 
 **D8.** The three values are in the session layout, beside the grid and redlines. Unknown stored values
 get their defaults. Annotate used to be one switch for all lanes and is now per lane. A localhost link
-opened from the terminal still shows the web page without changing the remembered source; keeping its
-address, or choosing another, stays on Web. A lane with no debugging port shows the web page.
+opened from the terminal shows the web page. The remembered source changes to Web, for good, when that
+address is kept, when another is chosen, and at once when the link is the address the lane already has.
+Any other link leaves the remembered source as it was. (Corrected after Review #6419.) A lane with no debugging port shows the web page.
 
 Restoring the Electron source needed two fixes in `PreviewElectron.tsx`: its attach state is held with the
 lane it was read for, and the panel's own detach is no longer shown as "Disconnected: detached.", which
