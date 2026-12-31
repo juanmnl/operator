@@ -416,6 +416,8 @@ function changesOf(argv: ReadonlyArray<string | null>, texts: readonly string[],
   }
   const inPlace = WRITES_IN_PLACE[name] && args.some((a) => a !== null && WRITES_IN_PLACE[name].test(a))
   if (READS_ONLY.has(name) && !inPlace) return null
+  // `./suite.sh`, like `bash suite.sh`: what its commands change was noted when its text was judged.
+  if (SHELL_FILE.test(name)) return null
   if (WRITES_FILES.has(name) || inPlace) {
     // A name that is not known, names from a pipe, and an archive's contents can be any file.
     if (args.includes(null) || argv.slice(0, k).includes('xargs') || (name === 'tar' && !args.some((a) => /^-?[a-zA-Z]*[ct]/.test(a ?? '')))) return () => true
