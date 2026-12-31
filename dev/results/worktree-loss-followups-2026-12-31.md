@@ -2,6 +2,8 @@
 
 2026-12-31. Branch `operator/worktree-loss-followups`, from main `249f8f1`. Not merged, not pushed. Not run in the Electron app. No real worktree was touched.
 
+The last section, "After Review #6544", changes parts of V1 and V2 below.
+
 ## Result
 
 V1 to V6 and the toast timer are fixed, one commit each, plus one small commit for a slow test.
@@ -51,10 +53,6 @@ Everything else still counts, so the doubt is always on the side of keeping the 
 - **V6:** only the overview read right after the refused removal keeps the mark. "Refresh sizes" clears it.
 - **Toast:** a card that newer ones push out of the stack while it closes is dismissed at once; with the timer only cancelled it would have come back. "Dismiss all" had the same timer and is fixed too.
 
-## Still open from the review
-
-Resuming a lane whose folder was deleted outside Operator removes git's record of it, with unpushed submodule commits in it (point 6 of the review). It was not in this task. Recommended for Code: keep the old record when it holds such commits, and start on a new branch.
-
 ## Checks
 
 - Root and electron typechecks: pass.
@@ -66,3 +64,65 @@ Resuming a lane whose folder was deleted outside Operator removes git's record o
 New tests on real git in temporary folders: `submodule-loss.test.ts` (V1, V3) and `large-worktree.test.ts` (V2: 4,100 files, a folder that cannot be read, a clone in ignored output, Discard).
 
 Not run: the full renderer suite and the Electron app. "Ready for review" was tested in the app with a mocked bridge and real git.
+
+## After Review #6544
+
+Main `c4e9611` is merged in. One commit per point; W2 includes the open point 6 of #6533.
+
+| Point | Now |
+|---|---|
+| W1 | A lane's own commit in a submodule it added keeps the folder |
+| W2, point 6 | Discard finishes when the folder is already gone. A record with unpushed submodule commits is kept, and a resumed lane continues on a new branch |
+| W3 | Discard's confirmation says when the check for another checkout was not made. A rescue with an empty bundle does not count |
+| W4 | Downloaded checkouts can go after a confirmation that names them |
+| W5 | A tag packed in the second of the checkout counts as the lane's |
+| W6 | A commit that only HEAD's log names counts |
+| W7 | A clone in `node_modules` with work of its own keeps the folder |
+
+### W1: not decided by time
+
+The checkout line must have the full commit id, as asked. In place of "within a few seconds of the clone" the id must be one that the project already pointed at when the worktree was made (the first line of the worktree's log).
+
+- Git clones every submodule before it checks out the first, so with several submodules the time between the two lines can be long, and unchanged submodules would keep the folder again.
+- The time rule also accepted a lane's own commit, checked out by its full id right after `git submodule add`. The new rule does not; there is a test for it.
+- A submodule that came in later, by merging main into the lane, and is pinned to a commit on no branch and no tag still needs the confirmation.
+
+### W2 and point 6 of #6533
+
+- The record is deleted only when its submodules have nothing that is on no remote. When they do, or git cannot say, it is kept.
+- **Resume:** the lane gets a new branch from the same commit. A toast and the lane's instructions name both branches and the folder of the record. This holds for a suspended lane and for a closed one.
+- **Discard:** it fails, keeps the branch and the record, and names the folder of the record.
+- **Limit:** git itself deletes the record of a missing folder after three months, or at once with `git worktree prune`.
+
+### W4: which checkouts can go
+
+All of these must hold for every checkout found; otherwise the folder is refused as before, also when confirmed:
+
+- git ignores its path;
+- it has no change and no new file;
+- every commit and stash is on one of its remotes, by the same rule as for submodules, and so are those of its own submodules;
+- it has no linked worktrees.
+
+The confirmation in Settings and in Discard names every path. Lane close, the next start, the safe button, Merge and a release do not take such a folder. The removal checks again before it moves the folder.
+
+**Limit:** SwiftPM's checkouts have a remote inside the same build folder. The rule accepts such a remote, so a commit pushed only there would go too.
+
+### W6
+
+It covers more than the case V3 added: any commit on a detached HEAD that was left by a checkout or by a switch to a new branch. Commits replaced by an amend, a rebase or a reset are not counted. A commit that was copied to a branch with a cherry-pick and pushed still counts, so that folder needs the confirmation.
+
+### W7
+
+`node_modules` is now read. A clone with nothing of its own there goes without a question, as before. Four projects on this machine took 0.02 to 0.25 s; a fifth, with 560,000 entries, took 2 to 4 s. `target` is still skipped: there was none here to measure.
+
+### Checks
+
+- Root and electron typechecks: pass.
+- Full electron suite, once, on the final code: 99 files, 1,974 tests, all pass.
+- The touched renderer tests with the Settings and lane-close tests: 9 files, 97 tests, all pass.
+- W1's main test fails without the fix.
+- The branch merges without a text conflict into main `1537592` and with `operator/process-graph-build`.
+
+New tests, on real git in temporary folders: `submodule-loss.test.ts` (W1, W2, W5, W6), `large-worktree.test.ts` (W3, W4, W7) and `close-lane-worktree.test.ts` (both ways to resume, in the mounted app).
+
+Not run: the full renderer suite, the Electron app, and a real SwiftPM build; the tests make clones at a release tag in ignored output.
