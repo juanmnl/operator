@@ -6,7 +6,7 @@
 // and every rule in `dangerousRemovalReason` is there because some path shape would otherwise
 // have taken something that was not a worktree with it.
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, readlink, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve as resolvePath, sep } from 'node:path'
@@ -347,79 +347,159 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
   return { valid: true, branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length }
 }
 
-interface FileChange { path: string; status: string; added: number; removed: number }
-export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string; baseMissing?: boolean }
+/** `committed` and `uncommitted` say where a file's change is, and a file can have both. */
+interface FileChange { path: string; status: string; added: number; removed: number; committed?: boolean; uncommitted?: boolean }
+export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string; baseMissing?: boolean; noRepo?: boolean; error?: string; moreFiles?: number }
 
+// LIMITS OF A DIFF. The renderer gets it as one string and draws it, so without them one generated
+// file, or a dependency folder nobody ignored, makes the window stop. A file past a limit stays in
+// the list and its body says why it is not shown.
+const FILE_DIFF_MAX = 1024 * 1024
+const WHOLE_DIFF_MAX = 8 * 1024 * 1024
+export const DIFF_MAX_FILES = 1000
+const DIFF_BUFFER = 64 * 1024 * 1024
+const DIFF_TIMEOUT_MS = 30_000
+
+/** Git for the diff: only reads. `GIT_OPTIONAL_LOCKS=0`, because it runs while the lane works, and
+ *  `git status` taking `index.lock` can make the lane's own commit fail. Output is not trimmed: a
+ *  porcelain line starts with a space when the change is not staged. */
+async function diffGit(cwd: string, args: string[]): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync('git', args, {
+      cwd, maxBuffer: DIFF_BUFFER, timeout: DIFF_TIMEOUT_MS, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
+    })
+    return stdout
+  } catch (e) {
+    const err = e as { stderr?: string; message?: string; killed?: boolean; code?: unknown }
+    if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new DiffTooLarge()
+    if (err.killed) throw new Error(`git took longer than ${DIFF_TIMEOUT_MS / 1000} seconds`)
+    throw new Error((err.stderr || err.message || String(e)).trim())
+  }
+}
+class DiffTooLarge extends Error {}
+
+const megabytes = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`
+/** A file's block with no body, only a line that says why. */
+const notShown = (path: string, why: string) => `diff --git a/${path} b/${path}\nNot shown: ${why}`
+
+/** The block of an untracked file, which `git diff` leaves out, and its line count. */
+async function untrackedBlock(root: string, path: string): Promise<{ text: string; lines: number }> {
+  const full = join(root, path)
+  const head = `diff --git a/${path} b/${path}\nnew file\n--- /dev/null\n+++ b/${path}`
+  try {
+    const st = await lstat(full)
+    if (st.isDirectory()) return { text: notShown(path, 'a git repository of its own.'), lines: 0 }
+    if (!st.isFile() && !st.isSymbolicLink()) return { text: head, lines: 0 }
+    if (st.size > FILE_DIFF_MAX) return { text: notShown(path, `the file is ${megabytes(st.size)}.`), lines: 0 }
+    const bytes = st.isSymbolicLink() ? Buffer.from(await readlink(full)) : await readFile(full)
+    // Git's own rule for a binary file: a zero byte near the start.
+    if (bytes.subarray(0, 8000).includes(0)) return { text: `${head}\nBinary files /dev/null and b/${path} differ`, lines: 0 }
+    const lines = bytes.toString('utf8').split('\n')
+    if (lines[lines.length - 1] === '') lines.pop()
+    if (!lines.length) return { text: head, lines: 0 }
+    return { text: `${head}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`, lines: lines.length }
+  } catch {
+    return { text: head, lines: 0 } // deleted since `git status`
+  }
+}
+
+/** The changes in the checkout at `path`. Against HEAD by default. With a `base`, from the
+ *  MERGE-BASE instead, which spans the lane's committed work too: an agent that commits would
+ *  otherwise read as "no changes". A base that git cannot resolve (renamed, deleted, unrelated
+ *  history) falls back to HEAD and says so in `baseMissing`: silently, a fully committed lane read as
+ *  "0 files" (Review M4). A failure comes back as `error`, never as an empty list. */
 export async function worktreeDiff(path: string, base?: string): Promise<WorktreeDiff> {
-  // Against HEAD by default. With a `base`, diff from the MERGE-BASE instead, which spans the
-  // lane's committed work too — an agent that commits would otherwise read as "no changes".
-  // A base that git cannot resolve (renamed, deleted, unrelated history) falls back to HEAD and
-  // says so in `baseMissing`: silently, a fully committed lane read as "0 files" (Review M4).
+  try {
+    return await readDiff(path, base)
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e)
+    if (/not a git repository/i.test(message)) return { files: [], diff: '', noRepo: true }
+    if (!(await pathExists(path))) return { files: [], diff: '', error: 'the folder no longer exists' }
+    return { files: [], diff: '', error: message }
+  }
+}
+
+async function readDiff(path: string, base?: string): Promise<WorktreeDiff> {
+  // `-z`: paths unquoted. `all`: a new folder's files one by one, not the folder as one entry.
+  const status = (await diffGit(path, ['status', '--porcelain', '-z', '--untracked-files=all'])).split('\0')
   const mergeBase = base ? await gitOk(path, ['merge-base', base, 'HEAD']) : null
   const baseMissing = !!base && mergeBase == null
   const against = mergeBase ?? 'HEAD'
   const branch = await gitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
-  const porcelain = (await gitOk(path, ['status', '--porcelain'])) ?? ''
 
-  const files: FileChange[] = []
+  const uncommitted = new Set<string>()
   const untracked: string[] = []
-  for (const line of porcelain.split('\n')) {
-    if (!line) continue
-    const status = line.slice(0, 2)
-    let file = line.slice(3).trim()
-    // A staged rename reads `old -> new`; the diff's block is under the new path.
-    if (/[RC]/.test(status) && file.includes(' -> ')) file = file.slice(file.indexOf(' -> ') + 4)
-    if (status === '??') untracked.push(file)
-    files.push({ path: file, status, added: 0, removed: 0 })
+  for (let i = 0; i < status.length; i++) {
+    if (!status[i]) continue
+    const code = status[i].slice(0, 2)
+    const file = status[i].slice(3)
+    if (code === '??') untracked.push(file)
+    else uncommitted.add(file)
+    // A staged rename gives its new path, then the old one as a field of its own.
+    if (/[RC]/.test(code)) i++
   }
+  const committed = new Set(mergeBase ? (await diffGit(path, ['diff', '--name-only', '--no-renames', '-z', mergeBase, 'HEAD'])).split('\0') : [])
 
   // THE STATUS LETTER COMES FROM THE DIFF SHOWN, not from `git status`. Against a base the list
   // holds committed files too, which `git status` never sees: every one used to read `M`, even
   // one the lane created, deleted or renamed (Review L1). A rename is listed under its NEW path,
-  // the path of its block in the diff, so DiffBody finds its body. `-z`: paths unquoted, and a
-  // rename's two paths as separate fields.
-  const nameStatus = (await gitOk(path, ['diff', against, '--name-status', '-z'])) ?? ''
-  const ns = nameStatus.split('\0')
+  // the path of its block in the diff, so DiffBody finds its body: `-z` gives a rename's two paths
+  // as separate fields.
+  const files = new Map<string, FileChange>()
+  const ns = (await diffGit(path, ['diff', against, '--name-status', '-z'])).split('\0')
   for (let i = 0; i < ns.length; i++) {
     const letter = ns[i]?.[0]
     if (!letter) continue
     const file = /[RC]/.test(letter) ? ns[(i += 2)] : ns[(i += 1)]
-    if (!file) continue
-    const entry = files.find((f) => f.path === file)
-    if (entry) entry.status = `${letter} `
-    else files.push({ path: file, status: `${letter} `, added: 0, removed: 0 })
+    if (file) files.set(file, { path: file, status: `${letter} `, added: 0, removed: 0, committed: committed.has(file), uncommitted: uncommitted.has(file) })
   }
 
-  const numstat = (await gitOk(path, ['diff', against, '--numstat', '-z'])) ?? ''
-  const nums = numstat.split('\0')
+  const nums = (await diffGit(path, ['diff', against, '--numstat', '-z'])).split('\0')
   for (let i = 0; i < nums.length; i++) {
     const cols = nums[i].split('\t')
     if (cols.length !== 3) continue
     // A rename leaves the path field empty and gives `old` and `new` as the next two fields.
-    const file = cols[2] || nums[(i += 2)]
-    if (!file) continue
-    const entry = files.find((f) => f.path === file)
-    const added = Number.parseInt(cols[0], 10) || 0
-    const removed = Number.parseInt(cols[1], 10) || 0
-    if (entry) { entry.added = added; entry.removed = removed }
-    else files.push({ path: file, status: 'M ', added, removed })
+    const entry = files.get(cols[2] || nums[(i += 2)])
+    if (!entry) continue
+    entry.added = Number.parseInt(cols[0], 10) || 0
+    entry.removed = Number.parseInt(cols[1], 10) || 0
   }
 
-  let diff = (await gitOk(path, ['diff', against, '--no-color'])) ?? ''
-  // git diff says nothing about untracked files, so a brand-new file — which is most of what a
-  // fresh lane produces — would show in the file list with an empty diff. Synthesize one.
-  for (const u of untracked) {
-    const content = await readFile(join(path, u), 'utf8').catch(() => '')
-    const lines = Math.max(content.split('\n').filter((_, i, a) => i < a.length - 1 || a[i] !== '').length, 1)
-    const header = `diff --git a/${u} b/${u}\nnew file\n--- /dev/null\n+++ b/${u}\n@@ -0,0 +1,${lines} @@\n`
-    const body = content.split('\n').filter((_, i, a) => i < a.length - 1 || a[i] !== '').map((l) => `+${l}`).join('\n')
-    if (diff) diff += '\n'
-    diff += header + body
-    const entry = files.find((f) => f.path === u)
-    if (entry) entry.added = lines
+  // The user's git settings must not change the text parsed here: an external diff tool, prefixes
+  // other than a/ and b/, or names with accents in quotes.
+  let blocks: string[]
+  try {
+    const text = await diffGit(path, ['-c', 'core.quotePath=false', 'diff', against, '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'])
+    // Inside a file every line has its own first character, so this is only ever a new file.
+    blocks = text ? text.replace(/\n$/, '').split(/\n(?=diff --git )/) : []
+  } catch (e) {
+    if (!(e instanceof DiffTooLarge)) throw e
+    blocks = [...files.keys()].map((f) => notShown(f, `all the changes together are over ${megabytes(DIFF_BUFFER)}.`))
   }
 
-  return { branch: branch || undefined, files, diff, ...(baseMissing ? { baseMissing: true } : {}) }
+  const total = files.size + untracked.length
+  blocks.length = Math.min(blocks.length, DIFF_MAX_FILES)
+  for (const file of untracked.slice(0, Math.max(0, DIFF_MAX_FILES - files.size))) {
+    const { text, lines } = await untrackedBlock(path, file)
+    blocks.push(text)
+    // A file staged for deletion and written again is in both lists; its status stays the diff's.
+    files.set(file, { path: file, status: '??', added: lines, removed: 0, committed: committed.has(file), uncommitted: true })
+  }
+
+  let size = 0
+  const diff = blocks.map((block) => {
+    const why = block.length > FILE_DIFF_MAX ? `the changes of this file are ${megabytes(block.length)}.`
+      : size + block.length > WHOLE_DIFF_MAX ? `the changes before it already take ${megabytes(size)}.` : null
+    if (!why) { size += block.length; return block }
+    const at = block.indexOf('\n@@')
+    return `${at < 0 ? block.slice(0, block.indexOf('\n')) : block.slice(0, at)}\nNot shown: ${why}`
+  }).join('\n')
+
+  return {
+    branch: branch || undefined, files: [...files.values()].slice(0, DIFF_MAX_FILES), diff,
+    ...(baseMissing ? { baseMissing: true } : {}),
+    ...(total > DIFF_MAX_FILES ? { moreFiles: total - DIFF_MAX_FILES } : {}),
+  }
 }
 
 // --- removal, and the guard that has to come with it ---------------------------------------
