@@ -1,4 +1,4 @@
-import { act, createElement as h, useState, type ComponentProps } from 'react'
+import { act, createElement as h, Fragment, useLayoutEffect, useRef, useState, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { AppPreviewPanel } from './AppPreviewPanel'
 import type { SessionPort } from '../../../shared/types'
@@ -11,7 +11,9 @@ import { applyLayout, coerceLayouts, shownLayout, type PreviewView, type Session
 // remounted when the lane changes, is remounted when the Preview moves to the other slot, and has its
 // width, mode and source kept in the session layouts under the app's own key. Not a test file, so that several can import it.
 
-export interface HarnessLane { reserved: number; servers?: SessionPort[] }
+/** `suspended`: showing this lane moves the focus to a cover beside the panel, in the same commit,
+ *  as a suspended lane's cover does in the app. */
+export interface HarnessLane { reserved: number; servers?: SessionPort[]; suspended?: boolean }
 type PanelProps = ComponentProps<typeof AppPreviewPanel>
 
 export interface PanelHarness {
@@ -143,6 +145,13 @@ export const storedView = (sid: string): PreviewView | undefined => loadLayouts(
 export const storeView = (sid: string, preview: Partial<PreviewView>): void =>
   localStorage.setItem(LAYOUT_KEY, JSON.stringify({ ...loadLayouts(), [sid]: applyLayout(shownLayout(loadLayouts()[sid], false), { preview }) }))
 
+/** What a suspended lane shows over its terminal: it takes the focus as soon as the lane is shown. */
+function Cover({ on, sid }: { on: boolean; sid: string }) {
+  const ref = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => { if (on) ref.current?.focus() }, [on, sid])
+  return on ? h('button', { ref, 'data-lane-cover': sid }, 'Suspended') : null
+}
+
 export async function mountPanel(lanes: Record<string, HarnessLane>, first: string, props: Partial<PanelProps> = {}): Promise<PanelHarness> {
   const operator = window.operator as unknown as Record<string, unknown>
   // Never in the same tick as the render that asked, as in the app.
@@ -162,7 +171,7 @@ export async function mountPanel(lanes: Record<string, HarnessLane>, first: stri
     choose = setSid
     move = () => setSlot((n) => n + 1)
     open = (url) => setVisits((v) => startedVisit(v, sid, url))
-    return h(AppPreviewPanel, {
+    return h(Fragment, null, h(Cover, { on: !!lanes[sid].suspended, sid }), h(AppPreviewPanel, {
       key: slot,
       view: shownLayout(layouts[sid], false).preview,
       onViewChange: (preview: Partial<PreviewView>) => setLayouts((prev) => {
@@ -175,7 +184,7 @@ export async function mountPanel(lanes: Record<string, HarnessLane>, first: stri
       url: `http://localhost:${lanes[sid].reserved}`, terminalId: `t-${sid}`, storageKey: `main-${sid}`,
       // To the shown lane's agent, as DashboardView sends it.
       onDispatch: (text: string, images?: string[]) => { sent.push({ lane: sid, text, images }) }, ...props,
-    })
+    }))
   }
   const host = document.createElement('div')
   document.body.appendChild(host)

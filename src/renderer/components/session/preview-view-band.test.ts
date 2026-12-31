@@ -60,6 +60,30 @@ describe('opening and closing', () => {
     expect(document.activeElement).toBe(viewBtn())
   })
 
+  // Review #6494 P2: closing moves the focus to the View button, and the width field applied its
+  // text when it lost the focus.
+  it('Escape drops a width that was typed, or that Custom started from, and applies nothing', async () => {
+    storeView('b', { width: 900 })
+    panel = await mountPanel(LANES, 'a')
+    for (const typed of ['500', null]) {
+      await click(viewBtn())
+      await click(seg('Width', 'Custom'))
+      field()!.focus()
+      if (typed) await type(field()!, typed)
+      await press(field()!, 'Escape')
+      expect([band(), document.activeElement === viewBtn(), storedView('a')?.width ?? 'fit', frameW()], String(typed)).toEqual([null, true, 'fit', '100%'])
+    }
+    // On a stored custom width the first Escape puts the number back, and the second closes.
+    await panel.setLane('b')
+    await click(viewBtn())
+    field()!.focus()
+    await type(field()!, '500')
+    await press(field()!, 'Escape')
+    expect([band() !== null, field()!.value, storedView('b')!.width]).toEqual([true, '900', 900])
+    await press(field()!, 'Escape')
+    expect([band(), storedView('b')!.width]).toEqual([null, 900])
+  })
+
   it('a click in the page leaves it open', async () => {
     panel = await mountPanel(LANES, 'a')
     await click(viewBtn())
@@ -124,6 +148,30 @@ describe('Width', () => {
     expect(on('Width')).toEqual(['Fit'])
   })
 
+  // Review #6494 P6: the focus went to the field and then to the Custom segment, the field applied
+  // its unchanged 1280 on losing it, and the choice was 1280 again.
+  it('Right from 1280 reaches Custom with the focus in its field, and Left from Fit too', async () => {
+    panel = await mountPanel(LANES, 'a')
+    await click(viewBtn())
+    await click(seg('Width', '1280'))
+    seg('Width', '1280').focus()
+    await press(seg('Width', '1280'), 'ArrowRight')
+    await settle()
+    expect([on('Width'), document.activeElement === field(), field()!.value, storedView('a')!.width]).toEqual([['Custom'], true, '1280', 1280])
+    // Typed over and applied from there.
+    await type(field()!, '1000')
+    await press(field()!, 'Enter')
+    expect([on('Width'), storedView('a')!.width]).toEqual([['Custom'], 1000])
+    // Right from Custom goes round to Fit, and Left from Fit back to Custom.
+    seg('Width', 'Custom').focus()
+    await press(seg('Width', 'Custom'), 'ArrowRight')
+    await settle()
+    expect([on('Width'), document.activeElement === seg('Width', 'Fit')]).toEqual([['Fit'], true])
+    await press(seg('Width', 'Fit'), 'ArrowLeft')
+    await settle()
+    expect([on('Width'), document.activeElement === field(), storedView('a')!.width]).toEqual([['Custom'], true, 'fit'])
+  })
+
   it('Custom takes a width from 240 to 3840 on Enter or on leaving the field', async () => {
     panel = await mountPanel(LANES, 'a')
     await click(viewBtn())
@@ -164,6 +212,36 @@ describe('Width', () => {
     await panel.setLane('b')
     await click(viewBtn())
     expect([field(), on('Width'), storedView('b')?.width ?? 'fit', storedView('a')?.width ?? 'fit']).toEqual([null, ['Fit'], 'fit', 'fit'])
+  })
+
+  // Review #6494 P1: a suspended lane's cover takes the focus in the same commit that shows the lane.
+  // The width field lost the focus while the band still stood open, and applied its text to that lane.
+  it('a width typed without Enter is not stored for a suspended lane whose cover takes the focus', async () => {
+    storeView('b', { width: 375 })
+    panel = await mountPanel({ ...LANES, b: { ...LANES.b, suspended: true } }, 'a')
+    await click(viewBtn())
+    await click(seg('Width', 'Custom'))
+    field()!.focus()
+    await type(field()!, '500')
+    expect(document.activeElement).toBe(field())
+    await panel.setLane('b')
+    expect((document.activeElement as HTMLElement).dataset.laneCover).toBe('b')
+    expect([band(), storedView('b')!.width, storedView('a')?.width ?? 'fit', frameW()]).toEqual([null, 375, 'fit', '375px'])
+    // And lane A has not kept it either: it was never applied.
+    await panel.setLane('a')
+    await click(viewBtn())
+    expect([field(), on('Width')]).toEqual([null, ['Fit']])
+  })
+
+  it('nor is a grid field\'s typed value, or anything else in the band', async () => {
+    panel = await mountPanel({ ...LANES, b: { ...LANES.b, suspended: true } }, 'a', OVERLAYS({ gridOn: true, redOn: true, savedTo: 'gridapp' }))
+    await click(viewBtn())
+    const input = q<HTMLInputElement>('[data-grid-settings] input')!
+    input.focus()
+    await type(input, '7')
+    await panel.setLane('b')
+    expect((document.activeElement as HTMLElement).dataset.laneCover).toBe('b')
+    expect([band(), specs, calls]).toEqual([null, [], []])
   })
 
   it('a custom width survives a window reload, and a preset stored before this change still loads', async () => {
