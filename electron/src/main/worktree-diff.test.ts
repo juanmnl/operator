@@ -1,9 +1,17 @@
-import { describe, it, expect, afterAll } from 'vitest'
+import { describe, it, expect, afterAll, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type * as FsPromises from 'node:fs/promises'
 import { DIFF_MAX_FILES, NEW_FOLDER_MAX_FILES, commitAll, createWorktree, worktreeDiff, type WorktreeDiff } from './worktree'
+
+/** The files that were read whole, by their name. */
+const readWhole: string[] = []
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof FsPromises>()
+  return { ...fs, readFile: (path: string, ...rest: []) => { readWhole.push(String(path).split('/').pop()!); return fs.readFile(path, ...rest) } }
+})
 
 // What the diff of a lane says beyond its base (worktree.test.ts): which changes are committed, names
 // git would quote, and the limits that keep a large one from stopping the window.
@@ -125,7 +133,20 @@ describe('what is not shown', () => {
     expect(d.files).toHaveLength(12)
     expect(d.diff.length).toBeLessThan(8.1 * 1024 * 1024)
     expect(block(d, 'f00.txt')).toContain('+xxx')
-    expect(block(d, 'f11.txt')).toContain('Not shown: the changes before it already take')
+    expect(block(d, 'f11.txt')).toBe('diff --git a/f11.txt b/f11.txt\nNot shown: all the changes together are over 8 MB.')
+  })
+
+  it('does not read new files once the 8 MB are reached, nor the whole of a binary one (Review #6475 L2)', async () => {
+    const dir = await lane()
+    for (let i = 0; i < 30; i++) writeFileSync(join(dir, `f${String(i).padStart(2, '0')}.txt`), `${'x'.repeat(99)}\n`.repeat(9000))
+    writeFileSync(join(dir, 'a.png'), Buffer.concat([Buffer.from([1, 0]), Buffer.alloc(500_000, 65)]))
+    writeFileSync(join(dir, 'z-small.txt'), 'fits\n')
+    readWhole.length = 0
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files).toHaveLength(32)
+    expect(readWhole).toEqual(['f00.txt', 'f01.txt', 'f02.txt', 'f03.txt', 'f04.txt', 'f05.txt', 'f06.txt', 'f07.txt', 'f08.txt', 'z-small.txt'])
+    expect(block(d, 'a.png')).toContain('Binary files')
+    expect(block(d, 'z-small.txt')).toContain('+fits')
   })
 
   it('lists at most 1000 files, tracked ones first, and counts the rest', async () => {

@@ -6,7 +6,7 @@
 // and every rule in `dangerousRemovalReason` is there because some path shape would otherwise
 // have taken something that was not a worktree with it.
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, readFile, readdir, readlink, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, readlink, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve as resolvePath, sep } from 'node:path'
@@ -381,12 +381,25 @@ async function diffGit(cwd: string, args: string[]): Promise<string> {
 }
 class DiffTooLarge extends Error {}
 
+const PAST_LIMIT = `all the changes together are over ${WHOLE_DIFF_MAX / 1024 / 1024} MB.`
 const megabytes = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`
 /** A file's block with no body, only a line that says why. */
 const notShown = (path: string, why: string) => `diff --git a/${path} b/${path}\nNot shown: ${why}`
 
-/** The block of an untracked file, which `git diff` leaves out, and its line count. */
-async function untrackedBlock(root: string, path: string): Promise<{ text: string; lines: number }> {
+/** Git's own rule for a binary file: a zero byte near the start. Reads only that part. */
+async function isBinary(path: string): Promise<boolean> {
+  const file = await open(path)
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(8000), 0, 8000, 0)
+    return buffer.subarray(0, bytesRead).includes(0)
+  } finally {
+    await file.close()
+  }
+}
+
+/** The block of an untracked file, which `git diff` leaves out, and its line count. A file larger
+ *  than `room`, what is left of the whole diff's limit, is not read. */
+async function untrackedBlock(root: string, path: string, room: number): Promise<{ text: string; lines: number }> {
   const full = join(root, path)
   const head = `diff --git a/${path} b/${path}\nnew file\n--- /dev/null\n+++ b/${path}`
   try {
@@ -394,10 +407,9 @@ async function untrackedBlock(root: string, path: string): Promise<{ text: strin
     if (st.isDirectory()) return { text: notShown(path, 'a git repository of its own.'), lines: 0 }
     if (!st.isFile() && !st.isSymbolicLink()) return { text: head, lines: 0 }
     if (st.size > FILE_DIFF_MAX) return { text: notShown(path, `the file is ${megabytes(st.size)}.`), lines: 0 }
-    const bytes = st.isSymbolicLink() ? Buffer.from(await readlink(full)) : await readFile(full)
-    // Git's own rule for a binary file: a zero byte near the start.
-    if (bytes.subarray(0, 8000).includes(0)) return { text: `${head}\nBinary files /dev/null and b/${path} differ`, lines: 0 }
-    const lines = bytes.toString('utf8').split('\n')
+    if (st.isFile() && st.size && await isBinary(full)) return { text: `${head}\nBinary files /dev/null and b/${path} differ`, lines: 0 }
+    if (st.size > room) return { text: notShown(path, PAST_LIMIT), lines: 0 }
+    const lines = (st.isSymbolicLink() ? await readlink(full) : await readFile(full, 'utf8')).split('\n')
     if (lines[lines.length - 1] === '') lines.pop()
     if (!lines.length) return { text: head, lines: 0 }
     return { text: `${head}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`, lines: lines.length }
@@ -497,29 +509,31 @@ async function readDiff(path: string, base?: string): Promise<WorktreeDiff> {
   const added = await newFiles(path, untracked)
   const total = files.size + added.length
   blocks.length = Math.min(blocks.length, DIFF_MAX_FILES)
+  // The limits apply as the text is collected, so a new file past them is never read: 600 files of
+  // 1 MB took 745 MB of memory on every read (Review #6475 L2).
+  let size = 0
+  const limited = (block: string): string => {
+    const why = block.length > FILE_DIFF_MAX ? `the changes of this file are ${megabytes(block.length)}.`
+      : size + block.length > WHOLE_DIFF_MAX ? PAST_LIMIT : null
+    if (!why) { size += block.length; return block }
+    const at = block.indexOf('\n@@')
+    return `${at < 0 ? block.slice(0, block.indexOf('\n')) : block.slice(0, at)}\nNot shown: ${why}`
+  }
+  blocks = blocks.map(limited)
   for (const { path: file, folderFiles } of added.slice(0, Math.max(0, DIFF_MAX_FILES - files.size))) {
     if (folderFiles) {
       blocks.push(notShown(file, `a new folder with ${folderFiles.toLocaleString('en-US')} files.`))
       files.set(file, { path: file, status: '??', added: 0, removed: 0, committed: false, uncommitted: true, folderFiles })
       continue
     }
-    const { text, lines } = await untrackedBlock(path, file)
-    blocks.push(text)
+    const { text, lines } = await untrackedBlock(path, file, WHOLE_DIFF_MAX - size)
+    blocks.push(limited(text))
     // A file staged for deletion and written again is in both lists; its status stays the diff's.
     files.set(file, { path: file, status: '??', added: lines, removed: 0, committed: committed.has(file), uncommitted: true })
   }
 
-  let size = 0
-  const diff = blocks.map((block) => {
-    const why = block.length > FILE_DIFF_MAX ? `the changes of this file are ${megabytes(block.length)}.`
-      : size + block.length > WHOLE_DIFF_MAX ? `the changes before it already take ${megabytes(size)}.` : null
-    if (!why) { size += block.length; return block }
-    const at = block.indexOf('\n@@')
-    return `${at < 0 ? block.slice(0, block.indexOf('\n')) : block.slice(0, at)}\nNot shown: ${why}`
-  }).join('\n')
-
   return {
-    branch: branch || undefined, files: [...files.values()].slice(0, DIFF_MAX_FILES), diff,
+    branch: branch || undefined, files: [...files.values()].slice(0, DIFF_MAX_FILES), diff: blocks.join('\n'),
     ...(baseMissing ? { baseMissing: true } : {}),
     ...(total > DIFF_MAX_FILES ? { moreFiles: total - DIFF_MAX_FILES } : {}),
   }
