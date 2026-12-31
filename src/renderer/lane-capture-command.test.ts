@@ -124,10 +124,13 @@ describe('Capture lane output', () => {
     let on = true
     const t = getTerminal(tid)!
     const more = () => { if (on) t.write('x', more); t.write('y') }
+    // Printing without a pause leaves timers little time, so a fixed wait here ended seconds late, after the
+    // message had closed itself (3.5 s). The lane stops when the capture has been read, and that is waited for.
+    result = async () => { on = false; return { dir: '/tmp/captures/Code-x', rawOutputGone: false } }
     more()
     await run()
-    await settle(PARSE_WAIT_MS)
-    on = false
+    for (let i = 0; i < 100 && !captures().length; i++) await settle(PARSE_WAIT_MS / 100)
+    await settle()
     expect(captures()[0].pane!.unparsedChars).toBeGreaterThan(0)
     expect(toasts().some((t) => t.includes('still printing, so its newest rows are only in history.bin'))).toBe(true)
     expect(named(...TOUCHES)).toEqual([])
