@@ -125,12 +125,13 @@ export function typedPin(raw: string, stored: { pin: string | null; path: string
 // A visit is kept in memory beside the stored target. While it is on, the Preview shows it and
 // says so, with the way back; ending it shows the stored target again, untouched.
 
-/** A URL clicked in a session's terminal. `seq` goes up on each click in that session. */
-export interface PreviewVisit { url: string; seq: number }
+/** A URL clicked in a session's terminal, or in the side panel's Artifacts list (`fromList`: its
+ *  Back control then returns to that list). `seq` goes up on each click in that session. */
+export interface PreviewVisit { url: string; seq: number; fromList?: boolean }
 
 /** A link was clicked in session `sid`. */
-export function startedVisit(prev: Readonly<Record<string, PreviewVisit>>, sid: string, url: string): Record<string, PreviewVisit> {
-  return { ...prev, [sid]: { url, seq: (prev[sid]?.seq ?? 0) + 1 } }
+export function startedVisit(prev: Readonly<Record<string, PreviewVisit>>, sid: string, url: string, fromList = false): Record<string, PreviewVisit> {
+  return { ...prev, [sid]: { url, seq: (prev[sid]?.seq ?? 0) + 1, ...(fromList ? { fromList } : {}) } }
 }
 
 /** The session's visit ended. The same object when it had none. */

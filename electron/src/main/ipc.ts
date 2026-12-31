@@ -253,6 +253,12 @@ export function registerIpc(d: Deps): void {
       return { ended }
     },
     terminalHistory: async (id) => d.terminals.history(id),
+    // Everything main kept of a lane's output, for the side panel's Artifacts tab after a window
+    // reload (src/renderer/lib/lane-links-collector). Null for a terminal main does not have.
+    terminalKeptOutput: async (id) => {
+      const kept = d.terminals.keptOutput(id)
+      return kept.bytes ? { data: kept.bytes.toString('base64'), trimmed: kept.trimmed } : null
+    },
     // Reads the lane and writes one private folder (lane-capture.ts). The bytes are copied before the
     // first await. Null when there is nothing to capture: no pane, and no terminal here either.
     captureLaneOutput: async (req) => {
@@ -482,8 +488,9 @@ export function registerIpc(d: Deps): void {
     revealPath: async (path) => { shell.showItemInFolder(path) },
     // Terminal link previews. The checks are in image-preview.ts: a regular file with an image
     // extension, and for the bytes at most IMAGE_PREVIEW_MAX_BYTES.
-    imageInfo: (path) => imageInfo(path),
-    imagePreview: (path) => imagePreview(path),
+    // `within`: the folders the file has to be in for a read nobody clicked for (image-preview.ts).
+    imageInfo: (path, within) => imageInfo(path, within),
+    imagePreview: (path, within) => imagePreview(path, undefined, undefined, within),
     imageOpenSystem: async (path) => {
       const real = await imagePathForSystem(path)
       // `openPath` resolves to '' when the system opened the file, and to an error text otherwise.

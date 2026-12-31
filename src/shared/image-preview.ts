@@ -61,7 +61,9 @@ export function imageExtensionOf(path: string): ImageExtension | null {
  *  - `not-readable`: a raster image whose pixel size main could not read from its bytes, so the
  *    pixel limit cannot be applied: text or another format under an image name, a cut file, or
  *    a header main does not follow (Review #4826 M2). */
-export type ImageRefusal = 'not-found' | 'not-image' | 'no-permission' | 'unreadable' | 'too-large' | 'too-many-pixels' | 'not-readable'
+/** `outside`: the caller gave the folders the file may be in, and what the path resolves to is
+ *  in none of them. The file was not opened. */
+export type ImageRefusal = 'not-found' | 'not-image' | 'no-permission' | 'unreadable' | 'too-large' | 'too-many-pixels' | 'not-readable' | 'outside'
 
 /** What a refusal carries: the file's size when it was read, the byte cap that applied
  *  (`too-large`), and the pixel size from the header (`too-many-pixels`). */
@@ -77,13 +79,13 @@ export interface ImageRefused {
 
 /** A file's name and size, with no bytes. */
 export type ImageInfo =
-  | { ok: true; name: string; bytes: number }
+  | { ok: true; name: string; bytes: number; mtimeMs?: number }
   | ImageRefused
 
 /** The same, with the file as a data URL when it is under the caps. `width` and `height` are the
  *  pixel size from the file's header; an SVG has none. */
 export type ImagePreview =
-  | { ok: true; name: string; bytes: number; dataUrl: string; width?: number; height?: number }
+  | { ok: true; name: string; bytes: number; dataUrl: string; width?: number; height?: number; mtimeMs?: number }
   | ImageRefused
 
 /** Is this a refusal for size: too many bytes or too many pixels? The system viewer is still
@@ -93,6 +95,9 @@ export function isTooLarge(p: ImagePreview | ImageInfo | null): p is ImageRefuse
 }
 
 /** The one line a card or the panel shows for a refusal. */
+/** A file that is read only when the user asks: it is outside the folders of the lane. */
+export const IMAGE_OUTSIDE_TEXT = 'Not read: outside this lane’s\u00a0folder'
+
 export function imageRefusalText(p: ImageRefused): string {
   switch (p.reason) {
     case 'too-large': return `Too large to preview (limit ${formatBytes(p.limit ?? IMAGE_PREVIEW_MAX_BYTES)})`
@@ -102,6 +107,7 @@ export function imageRefusalText(p: ImageRefused): string {
     case 'unreadable': return 'This file could not be read'
     case 'not-found': return 'File not found'
     case 'not-readable': return IMAGE_UNDECODABLE_TEXT
+    case 'outside': return IMAGE_OUTSIDE_TEXT
   }
 }
 

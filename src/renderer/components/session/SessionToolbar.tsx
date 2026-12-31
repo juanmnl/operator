@@ -88,12 +88,9 @@ interface SessionToolbarProps {
   onSelectMainView?: (v: 'terminal' | 'design' | 'preview') => void
   /** The Design tab is drawn only while the Design view setting is on (lib/design-view). */
   designView?: boolean
-  /** Right side panel (Preview, and Design when it is on) open state + toggle. */
+  /** Right side panel (Preview, Diff, and Design when it is on) open state + toggle. */
   panelOpen?: boolean
   onTogglePanel?: () => void
-  /** The panel has nothing to show beside the main view (lib/session-layout `panelToggleBlocked`):
-   *  with the Design view off, the main view already shows Preview, the panel's only tab. */
-  panelToggleDisabled?: boolean
   /** Sidebar collapse/expand — a persistent toggle left of the title (works in both states). */
   sidebarCollapsed?: boolean
   onToggleSidebar?: () => void
@@ -110,7 +107,7 @@ interface SessionToolbarProps {
   laneActionsOpen?: boolean
 }
 
-export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, terminalId, detectedDevPort, effortLevel: effortLevelProp, model: modelProp, phase, dialogOpen, onModelChange, onEffortChange, permissionMode, lastToolName, branch, mainView, onSelectMainView, designView, panelOpen, onTogglePanel, panelToggleDisabled, sidebarCollapsed, onToggleSidebar, cliUpdate, checkoutGone, onLaneActions, laneActionsOpen }: SessionToolbarProps) {
+export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, terminalId, detectedDevPort, effortLevel: effortLevelProp, model: modelProp, phase, dialogOpen, onModelChange, onEffortChange, permissionMode, lastToolName, branch, mainView, onSelectMainView, designView, panelOpen, onTogglePanel, sidebarCollapsed, onToggleSidebar, cliUpdate, checkoutGone, onLaneActions, laneActionsOpen }: SessionToolbarProps) {
   const [effortLevel, setEffortLevel] = useState<string | null>(effortLevelProp ?? null)
   const [mcpServers, setMcpServers] = useState<McpServerInfo[]>([])
   const [mcpExpanded, setMcpExpanded] = useState(false)
@@ -576,17 +573,14 @@ export function SessionToolbar({ projectPath, projectName, onOpenProjectHome, te
           {onTogglePanel && (
             <button
               onClick={onTogglePanel}
-              disabled={panelToggleDisabled}
-              title={panelToggleDisabled
-                ? 'Preview is already in the main view, and the side panel has nothing else to show'
-                : panelOpen ? 'Hide side panel' : 'Show side panel'}
+              title={panelOpen ? 'Hide side panel' : 'Show side panel'}
               style={{
                 ...chipBase,
                 width: CHIP_H, padding: 0, marginLeft: 4,
                 justifyContent: 'center',
                 borderRadius: 4,
-                cursor: panelToggleDisabled ? 'default' : 'pointer', outline: 'none',
-                color: panelOpen ? 'var(--accent)' : panelToggleDisabled ? 'color-mix(in srgb, var(--fg-muted) 65%, var(--bg-surface))' : 'var(--fg-muted)',
+                cursor: 'pointer', outline: 'none',
+                color: panelOpen ? 'var(--accent)' : 'var(--fg-muted)',
               }}
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none">

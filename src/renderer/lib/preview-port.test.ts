@@ -301,6 +301,9 @@ describe('a visit: a URL clicked in the terminal, shown without becoming the pin
   // Review #4814 L3: the click used to overwrite the stored pin and path.
   it('the visit is what shows, and the stored target comes back unchanged when it ends', () => {
     const stored = parseTarget('5173')
+    // From the Artifacts list, the visit says so; from the terminal it carries no mark.
+    expect(startedVisit({}, 's1', 'http://localhost:3000/', true).s1).toEqual({ url: 'http://localhost:3000/', seq: 1, fromList: true })
+    expect(startedVisit({}, 's1', 'http://localhost:3000/').s1).toEqual({ url: 'http://localhost:3000/', seq: 1 })
     const visits = startedVisit({}, 's1', 'http://localhost:3000/docs')
     expect(shownTarget(stored, visits.s1)).toEqual({ port: 3000, path: '/docs' })
     expect(shownTarget(stored, endedVisit(visits, 's1').s1)).toBe(stored)

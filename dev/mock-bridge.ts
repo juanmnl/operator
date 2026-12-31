@@ -544,6 +544,7 @@ export function installMockBridge() {
       return driftIds ? out.map((t) => ({ ...t, id: `${t.id}-drifted` })) : out
     },
     terminalHistory: async () => '',
+    terminalKeptOutput: async () => null,
     captureLaneOutput: async (req: unknown) => { calls.push({ fn: 'captureLaneOutput', args: [req] }); return { dir: '/tmp/captures/lane', rawOutputGone: false } },
     getDevPorts: async () => ({ t1: 1421 }),
     // Two servers on the Code lane so the multi-server picker is exercised.
