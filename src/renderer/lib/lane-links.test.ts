@@ -188,6 +188,41 @@ describe('what Claude Code 2.1.358 was seen to print (2026-12-30)', () => {
     expect(store.list().map((i) => i.key).sort()).toEqual(['url:http://localhost:5173/', 'url:http://localhost:5173/admin'])
   })
 
+  // Review #6449 K1. Claude Code moves the cursor up each time it redraws its spinner, so "a
+  // later frame" alone says nothing about where the longer address was drawn.
+  it('a real address is kept when a longer one starting with it is printed elsewhere after a redraw', () => {
+    for (const [first, second] of [
+      ['Local: http://localhost:5173/', 'Open http://localhost:5173/admin'],
+      ['API https://api.x.dev/v1', 'Users: https://api.x.dev/v1/users'],
+    ]) {
+      const store = createLaneLinkStore()
+      const s = createOutputScanner(89)
+      store.add(s.feed(`${first}\r\n`), '/w', 1000)
+      // The spinner row is redrawn: cursor up, clear, write, back down.
+      store.add(s.feed(`spin\r\n${ESC}[1A${ESC}[2Kspin.\r\n`), '/w', 1500)
+      store.add(s.feed(`${second}\r\n`), '/w', 2000)
+      expect(store.list().map((i) => i.key)).toEqual([`url:${second.split(' ')[1]}`, `url:${first.split(' ')[1]}`])
+    }
+  })
+
+  it('the same holds for hyperlinks (OSC 8), which Claude Code writes for every address', () => {
+    const osc = (uri: string, text: string) => `${ESC}]8;id=1;${uri}\x07${text}${ESC}]8;;\x07`
+    const store = createLaneLinkStore()
+    const s = createOutputScanner(89)
+    store.add(s.feed(`${ESC}[3GLocal:${ESC}[10G${osc('http://localhost:5173/', 'http://localhost:5173/')}\r\r\n`), '/w', 1000)
+    store.add(s.feed(`${ESC}[1A${ESC}[2Kspin\r\n`), '/w', 1500)
+    store.add(s.feed(`${ESC}[3GOpen${ESC}[8G${osc('http://localhost:5173/admin', 'http://localhost:5173/admin')}\r\r\n`), '/w', 2000)
+    expect(store.list()).toHaveLength(2)
+    // And a hyperlink streamed half-written in one place is one item.
+    const store2 = createLaneLinkStore()
+    const s2 = createOutputScanner(89)
+    const full = 'https://example.org/a/very/long/address/that/is/long/enough?with=query'
+    let now = 1000
+    for (let n = 22; n < full.length; n += 6) store2.add(s2.feed(`${ESC}[3GLong:${ESC}[9G${osc(full.slice(0, n), full.slice(0, n))}\r\r\n${ESC}[1A`), '/w', now += 50)
+    store2.add(s2.feed(`${ESC}[3GLong:${ESC}[9G${osc(full, full)}\r\r\n`), '/w', now += 50)
+    expect(store2.list().map((i) => i.key)).toEqual([`url:${full}`])
+  })
+
   it('a short address printed long before a longer one is kept', () => {
     const store = createLaneLinkStore()
     const s = createOutputScanner(89)
