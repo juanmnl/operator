@@ -1,4 +1,4 @@
-// "Capture lane output…": the folder main writes, and the output it keeps for it. TerminalManager is the
+// "Capture lane output": the folder main writes, and the output it keeps for it. TerminalManager is the
 // real one, with node-pty faked.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -108,10 +108,21 @@ describe('the capture folder', () => {
     expect([readdirSync(target), mode(target), existsSync(join(home, 'nothing-there'))]).toEqual([[], '755', false])
   })
 
+  it('refuses a malformed or enormous pane before it makes a folder', async () => {
+    const pane = request().pane!
+    const bad = [
+      { lane: 5 }, { pane: {} }, { pane: { ...pane, heldOutput: undefined } }, { pane: { ...pane, buffers: { normal: buffer('') } } },
+      { pane: { ...pane, buffers: { ...pane.buffers, alternate: { ...buffer(''), text: 5 } } } },
+    ] as unknown as Array<Partial<LaneCaptureRequest>>
+    for (const b of bad) await expect(writeLaneCapture(request(b), kept(Buffer.from('x')), '0'), JSON.stringify(b)).rejects.toThrow('malformed')
+    const huge = 'x'.repeat(33 * 1024 * 1024)
+    await expect(writeLaneCapture(request({ pane: { ...pane, buffers: { normal: buffer(huge), alternate: buffer(huge) } } }), kept(null), '0')).rejects.toThrow('too large')
+    expect(existsSync(join(home, 'captures'))).toBe(false)
+  })
+
   it('leaves nothing behind when it cannot be written', async () => {
-    const bad = request()
-    ;(bad.pane!.buffers.alternate as { text: unknown }).text = 5 // writeFile refuses a number
-    await expect(writeLaneCapture(bad, kept(Buffer.from('x')), '0')).rejects.toThrow()
+    const bytes = 5 as unknown as Buffer // writeFile refuses a number, after the folder was made
+    await expect(writeLaneCapture(request(), kept(bytes), '0')).rejects.toThrow()
     expect(readdirSync(join(home, 'captures'))).toEqual([])
     // And with no folder to write in.
     rmSync(join(home, 'captures'), { recursive: true }); writeFileSync(join(home, 'captures'), '')

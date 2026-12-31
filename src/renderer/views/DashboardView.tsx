@@ -6416,7 +6416,7 @@ export function DashboardView() {
     }
   }, [activeSessionKey, activeSessionTerminalId, activeTerminalId, pushToast])
 
-  // "Capture lane output…" (View menu and ⌘K): everything the focused lane's terminal holds, in one
+  // "Capture lane output" (View menu and ⌘K): everything the focused lane's terminal holds, in one
   // private folder, for finding out why rows are missing. The folder is revealed only after it is
   // written: Finder takes focus from the lane. No dialog first, for the same reason.
   const handleCaptureLane = useCallback(async () => {
@@ -7278,7 +7278,7 @@ export function DashboardView() {
         run: () => { void handleDumpBuffer() },
       }, {
         id: 'capture-lane-output', group: 'Settings',
-        label: 'Capture lane output…',
+        label: 'Capture lane output',
         detail: 'Saves everything this lane\'s terminal holds to a private folder. The View menu has it too, and does not take focus from the lane.',
         run: () => { void handleCaptureLane() },
       })

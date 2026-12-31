@@ -2,7 +2,7 @@ import type { IBuffer, Terminal } from '@xterm/xterm'
 import type { LaneCapturePane, LaneCaptureBuffer, LaneCaptureResult } from '../../shared/types'
 import { getPane } from './terminal-registry'
 
-// The renderer's half of "Capture lane output…" (main's is electron/src/main/lane-capture.ts): what xterm
+// The renderer's half of "Capture lane output" (main's is electron/src/main/lane-capture.ts): what xterm
 // holds for a lane right now. READ ONLY, and in one synchronous pass, so no output is parsed between the
 // first row and the last: no write, resize, scroll, focus or flush of the output a hidden pane is holding.
 //

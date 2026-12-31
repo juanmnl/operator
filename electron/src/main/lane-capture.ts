@@ -57,9 +57,20 @@ export interface KeptOutput {
   claudeVersion: string | null
 }
 
+/** Far above a full 10,000-row buffer, which is a few million characters. */
+const TEXT_MAX = 64 * 1024 * 1024
+
+/** Throws when the renderer sent something else than a pane. Before any folder is made. */
+function checkRequest({ terminalId, lane, pane }: LaneCaptureRequest): void {
+  const texts: unknown[] = pane ? [pane.heldOutput, pane.buffers?.normal?.text, pane.buffers?.alternate?.text] : []
+  if (![terminalId, lane, ...texts].every((s) => typeof s === 'string')) throw new Error('The capture request is malformed. Nothing was written.')
+  if (texts.reduce((n: number, s) => n + (s as string).length, 0) > TEXT_MAX) throw new Error('The terminal buffers are too large to capture. Nothing was written.')
+}
+
 /** Write the capture. The caller reads `kept` before its first await, so output
  *  that arrives while the files are written is not in it and is delivered as usual. */
 export async function writeLaneCapture(req: LaneCaptureRequest, kept: KeptOutput, operatorVersion: string, now = new Date()): Promise<LaneCaptureResult> {
+  checkRequest(req)
   const root = capturesDir()
   // Through a link, the capture and the change of mode would land in a folder somewhere else.
   const there = await lstat(root).catch(() => null)

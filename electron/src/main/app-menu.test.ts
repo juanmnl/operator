@@ -32,7 +32,7 @@ describe('appMenuTemplate', () => {
 
   it('offers the lane output capture in View, with no shortcut to take from a lane', () => {
     const send = vi.fn()
-    const item = viewItems(appMenuTemplate(send, true)).find((i) => i.label === 'Capture Lane Output…')!
+    const item = viewItems(appMenuTemplate(send, true)).find((i) => i.label === 'Capture Lane Output')!
     expect(item.accelerator).toBeUndefined()
     ;(item.click as () => void)()
     expect(send).toHaveBeenCalledWith('capture-lane-output')

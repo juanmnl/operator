@@ -1,4 +1,4 @@
-// The renderer's half of "Capture lane output…", against a real xterm.
+// The renderer's half of "Capture lane output", against a real xterm.
 import { describe, it, expect, afterEach } from 'vitest'
 import { Terminal } from '@xterm/xterm'
 import type { LaneCaptureRequest } from '../../shared/types'

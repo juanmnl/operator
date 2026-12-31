@@ -7,7 +7,7 @@ import App from './App'
 import { PARSE_WAIT_MS } from './lib/lane-capture'
 import { getTerminal } from './lib/terminal-registry'
 
-// "Capture lane output…" in the whole app, over the mock bridge: the command must read the focused
+// "Capture lane output" in the whole app, over the mock bridge: the command must read the focused
 // lane and change nothing about it. Every bridge call made meanwhile is recorded.
 
 let host: HTMLDivElement
