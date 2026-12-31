@@ -16,11 +16,14 @@ export type MainView = 'terminal' | 'design' | 'preview'
  *  session do not apply to it, and it is not restored after a restart (`coerceLayouts`). */
 /** `artifacts` lists the links and images the lane's terminal has printed (lib/lane-links). Every
  *  session has it, it is not an app surface, and it is restored after a restart. */
-export type PanelTab = 'preview' | 'design' | 'artifacts' | 'diff' | 'image'
+/** `work` is the project's process graph (WorkPanel, lib/work-graph). It is offered only in the
+ *  project's Operator lane (`workTabOffered`), it is not an app surface, and it is restored after
+ *  a restart. */
+export type PanelTab = 'work' | 'preview' | 'design' | 'artifacts' | 'diff' | 'image'
 const APP_SURFACES: PanelTab[] = ['preview', 'design']
 const isAppSurface = (t: string): t is PanelTab => (APP_SURFACES as string[]).includes(t)
 /** The tabs a stored layout may open on. Not `image`: the image itself is not stored. */
-const STORED_TABS: PanelTab[] = [...APP_SURFACES, 'artifacts', 'diff']
+const STORED_TABS: PanelTab[] = [...APP_SURFACES, 'artifacts', 'diff', 'work']
 
 /** How the session's Preview is set up. `source` is the one the user chose: a localhost link
  *  opened from the terminal shows the web page without changing it. */
@@ -117,15 +120,28 @@ export function withoutDesign(l: SessionLayout): SessionLayout {
  *  while the Design view is off. Anything that reads the stored map to decide what a control does
  *  reads it through here. Read raw, a panel stored open on Design counted as open while the screen
  *  showed it closed, so the first press of the panel toggle closed nothing (Review M2, 2026-12-07). */
-export function shownLayout(stored: SessionLayout | undefined, design: boolean): SessionLayout {
-  const l = { ...DEFAULT_LAYOUT, ...stored }
+export function shownLayout(stored: SessionLayout | undefined, design: boolean, work = false): SessionLayout {
+  const l = { ...DEFAULT_LAYOUT, panelTab: defaultPanelTab(work), ...stored }
   return design ? l : withoutDesign(l)
 }
 
-/** The side panel's tabs: Preview, Design while that view is on, Artifacts, Diff, and Image while
- *  the session has an image open. */
-export function panelTabsFor(design: boolean, image = false): PanelTab[] {
+/** IS THE WORK TAB OFFERED TO THIS LANE? Only to a project's Operator lane. One rule, in one
+ *  place; `coordinator` is `isCoordinatorRole` of the lane's role. */
+export function workTabOffered(lane: { projectId?: string | null; coordinator: boolean } | null | undefined): boolean {
+  return !!lane && lane.coordinator && !!lane.projectId
+}
+
+/** THE TAB A LANE'S PANEL IS ON BEFORE THE USER HAS CHOSEN ONE: Work where it is offered, Preview
+ *  everywhere else. A lane with a stored layout keeps its stored tab. One rule, in one place. */
+export function defaultPanelTab(work: boolean): PanelTab {
+  return work ? 'work' : DEFAULT_LAYOUT.panelTab
+}
+
+/** The side panel's tabs: Work in the Operator lane, Preview, Design while that view is on,
+ *  Artifacts, Diff, and Image while the session has an image open. */
+export function panelTabsFor(design: boolean, image = false, work = false): PanelTab[] {
   const tabs: PanelTab[] = design ? ['design', 'preview', 'artifacts', 'diff'] : ['preview', 'artifacts', 'diff']
+  if (work) tabs.unshift('work')
   return image ? [...tabs, 'image'] : tabs
 }
 
@@ -161,11 +177,13 @@ export function afterVisitLeft(l: SessionLayout, fromList: boolean): LayoutPatch
  *  cannot be it. The stored tab is kept while the panel offers it and the main view does not
  *  already show it. Otherwise the panel opens on the first tab that is free. Opening on the main
  *  view's own surface would pull that surface out of the main view (`applyLayout`). */
-export function panelOpenPatch(l: SessionLayout, design: boolean, image = false): LayoutPatch {
-  const free = panelTabsFor(design, image).filter((t) => t !== l.mainView)
+export function panelOpenPatch(l: SessionLayout, design: boolean, image = false, work = false): LayoutPatch {
+  const free = panelTabsFor(design, image, work).filter((t) => t !== l.mainView)
   if (!free.length || free.includes(l.panelTab)) return {}
   // An app surface or the open image first; the Artifacts tab when neither is free.
-  return { panelTab: free.find((t) => isAppSurface(t) || t === 'image') ?? free[0] }
+  // The Work tab is never opened on by this rule: it is the default of a lane with no stored
+  // layout (`defaultPanelTab`), not a fallback.
+  return { panelTab: free.find((t) => isAppSurface(t) || t === 'image') ?? free.find((t) => t !== 'work') ?? free[0] }
 }
 
 /** Persisted layouts, COERCED to values this build still has.

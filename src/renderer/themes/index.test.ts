@@ -141,3 +141,26 @@ describe('redline tokens', () => {
     })
   }
 })
+
+// ── the Work tab's marks, all six palettes ───────────────────────────────────────────────────
+//
+// A mark or a chain line is a graphic: it needs 3:1 against what it is drawn on, which is the
+// panel (`--bg-terminal`) in the graph and the card (`--bg-surface`). Measured on 2026-12-30 the
+// plain tokens did not all clear it: the accent 2.47 and the warning 2.58 in mission-control-light,
+// the accent 2.02, the warning 1.54 and the error 2.33 in 1984-light, the warning 2.53 and the
+// running colour 2.23 in mr-pink-light. Those are mixed toward `--fg`; the rest are the token.
+describe('work tab tokens', () => {
+  const GRAPHIC = 3
+  for (const key of Object.keys(themes) as Array<keyof typeof themes>) {
+    const vars = themes[key].vars as Record<string, string>
+    for (const token of ['--work-chain', '--work-warn', '--work-error', '--work-run', '--fg-muted', '--fg']) {
+      for (const ground of ['--bg-terminal', '--bg-surface']) {
+        it(`${key}: ${token} clears ${GRAPHIC}:1 on ${ground}`, () => {
+          expect(vars[token], `${key} must define ${token}`).toBeTruthy()
+          const ratio = contrast(resolveColor(vars, vars[token]), resolveColor(vars, vars[ground]))
+          expect(ratio, `${key} measured ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(GRAPHIC)
+        })
+      }
+    }
+  }
+})

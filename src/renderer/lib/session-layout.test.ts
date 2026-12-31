@@ -2,8 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   applyLayout, coerceLayouts, withoutDesign, shownLayout, panelOpenPatch, panelTabsFor, afterImageClosed, afterVisitLeft, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
   DEFAULT_LAYOUT, PREVIEW_PANEL_MIN_W, MIN_CONSOLE_W,
-  type SessionLayout, type MainView, type PanelTab,
-} from './session-layout'
+  type SessionLayout, type MainView, type PanelTab, workTabOffered, defaultPanelTab } from './session-layout'
 
 const layout = (over: Partial<SessionLayout>): SessionLayout => ({ ...DEFAULT_LAYOUT, ...over })
 
@@ -423,5 +422,46 @@ describe('the Artifacts tab (links and images the lane printed)', () => {
 
   it('closing the image does not move to Artifacts: the panel closes when no app surface is free', () => {
     expect(afterImageClosed(on({ mainView: 'preview', panelOpen: true, panelTab: 'image' }), false)).toEqual({ panelOpen: false })
+  })
+})
+
+// The Work tab (dev/results/process-graph-spec-2026-12-30.md): offered only in a project's
+// Operator lane, and the tab that lane's panel is on until the user chooses one.
+describe('the Work tab', () => {
+  it('is offered to a project\'s Operator lane and to no other lane', () => {
+    expect(workTabOffered({ projectId: 'p1', coordinator: true })).toBe(true)
+    expect(workTabOffered({ projectId: 'p1', coordinator: false })).toBe(false)
+    expect(workTabOffered({ projectId: undefined, coordinator: true })).toBe(false)
+    expect(workTabOffered(null)).toBe(false)
+  })
+
+  it('is the first tab where it is offered, and absent elsewhere', () => {
+    expect(panelTabsFor(false, false, true)).toEqual(['work', 'preview', 'artifacts', 'diff'])
+    expect(panelTabsFor(true, true, true)).toEqual(['work', 'design', 'preview', 'artifacts', 'diff', 'image'])
+    expect(panelTabsFor(false)).toEqual(['preview', 'artifacts', 'diff'])
+  })
+
+  it('the default rule: Work for an Operator lane with no stored layout, the stored tab for one that has it', () => {
+    expect([defaultPanelTab(true), defaultPanelTab(false)]).toEqual(['work', 'preview'])
+    expect(shownLayout(undefined, false, true).panelTab).toBe('work')
+    expect(shownLayout(undefined, false).panelTab).toBe('preview')
+    expect(shownLayout({ ...DEFAULT_LAYOUT, panelTab: 'diff' }, false, true).panelTab).toBe('diff')
+    // The first change to the lane's layout keeps the default it was shown with.
+    expect(applyLayout(shownLayout(undefined, false, true), { panelOpen: true })).toMatchObject({ panelOpen: true, panelTab: 'work' })
+  })
+
+  it('a stored Work tab is restored, and a lane that is not offered it shows Preview', () => {
+    const stored = coerceLayouts({ a: { mainView: 'terminal', panelOpen: true, panelTab: 'work' } })
+    expect(stored.a).toMatchObject({ panelOpen: true, panelTab: 'work' })
+    const offered = (work: boolean) => { const tabs = panelTabsFor(false, false, work); return tabs.includes(stored.a.panelTab) ? stored.a.panelTab : 'preview' }
+    expect([offered(false), offered(true)]).toEqual(['preview', 'work'])
+  })
+
+  it('opening the panel keeps a stored Work tab where it is offered, and never falls back to it', () => {
+    const onWork = { ...DEFAULT_LAYOUT, panelTab: 'work' as const }
+    expect(panelOpenPatch(onWork, false, false, true)).toEqual({})
+    expect(panelOpenPatch(onWork, false, false, false)).toEqual({ panelTab: 'preview' })
+    // Preview is in the main view, so it is not free: the panel opens on Artifacts, not on Work.
+    expect(panelOpenPatch({ ...DEFAULT_LAYOUT, mainView: 'preview', panelTab: 'preview' }, false, false, true)).toEqual({ panelTab: 'artifacts' })
   })
 })

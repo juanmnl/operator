@@ -97,7 +97,9 @@ import { resolveToastSource, type ToastAbout } from '../lib/toast-source'
 import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities } from '../themes'
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
-import { needsYouLanes, needsYouQueue, nextNeedsYou, notificationsEnabled, onNotificationsChange } from '../lib/needs-you'
+import { needsYouLanes, needsYouQueue, nextNeedsYou, notificationsEnabled, onNotificationsChange, isCoordinatorRole } from '../lib/needs-you'
+import { workLanesOf, type WorkLaneRow } from '../lib/work-lanes'
+import { WorkPanel } from '../components/session/work/WorkPanel'
 import { alertLine, alertStillTrue, askingDue, stallKindOf, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, reportQueryFor, stillOwed, taskStateWords, type AlertLane, type AskingBook, type LaneAlert, type ReportQuery } from '../lib/lane-alerts'
 import { designViewEnabled, setDesignViewEnabled } from '../lib/design-view'
 import { computeFanMembership } from '../lib/fan-out'
@@ -116,7 +118,7 @@ import { planTaskSend, laneSendKind, laneStateOfTab } from '../lib/task-send'
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
-  applyLayout, coerceLayouts, shownLayout, panelTabsFor, afterImageClosed, afterVisitLeft, panelOpenPatch, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
+  applyLayout, coerceLayouts, shownLayout, panelTabsFor, workTabOffered, afterImageClosed, afterVisitLeft, panelOpenPatch, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
   PREVIEW_PANEL_MIN_W, consoleMinWidth, placePanel,
   type MainView, type PanelTab, type SessionLayout, type LayoutPatch, type PreviewView,
 } from '../lib/session-layout'
@@ -276,6 +278,9 @@ function accentLookup(roleOf: (session: AgentSession) => Role | undefined, sessi
   }
 }
 
+/** No tasks, no dispatch records: one array, so the Work tab's graph is not rebuilt on every render. */
+const EMPTY_WORK: never[] = []
+
 export function DashboardView() {
   const [sessions, setSessions] = useState<AgentSession[]>([])
   const [terminals, setTerminals] = useState<TerminalTab[]>([])
@@ -396,7 +401,14 @@ export function DashboardView() {
   sessionLayoutsRef.current = sessionLayouts
   const activeSessionIdRef = useRef<string | null>(null)
   useEffect(() => { activeSessionIdRef.current = activeSessionId }, [activeSessionId])
-  const activeLayout = shownLayout(activeSessionId ? sessionLayouts[activeSessionId] : undefined, designView)
+  // The Work tab is offered only in a project's Operator lane, and is the tab that lane's panel is
+  // on until the user chooses another (lib/session-layout `workTabOffered`, `defaultPanelTab`).
+  const workLaneTab = terminals.find((t) => t.id === activeTerminalId)
+  const workTab = workTabOffered(workLaneTab ? { projectId: workLaneTab.projectId, coordinator: isCoordinatorRole(workLaneTab.roleId) } : null)
+  const workTabRef = useRef(workTab)
+  workTabRef.current = workTab
+  const workLanesMemo = useRef<{ sig: string; rows: WorkLaneRow[] } | null>(null)
+  const activeLayout = shownLayout(activeSessionId ? sessionLayouts[activeSessionId] : undefined, designView, workTab)
   const mainView: MainView = activeLayout.mainView
   const panelOpen = activeLayout.panelOpen
   const panelOpenRef = useRef(panelOpen)
@@ -430,11 +442,11 @@ export function DashboardView() {
     fromListRef.current[sid] = { ...fromListRef.current[sid], visit: false }
     setPreviewVisits((prev) => endedVisit(prev, sid))
     if (left) {
-      const patch = afterVisitLeft(shownLayout(sessionLayoutsRef.current[sid], designViewRef.current), fromList)
+      const patch = afterVisitLeft(shownLayout(sessionLayoutsRef.current[sid], designViewRef.current, workTabRef.current), fromList)
       if (patch.panelTab) patchLayoutRef.current(patch)
     }
   }, [])
-  const panelTabs = panelTabsFor(designView, !!panelImage)
+  const panelTabs = panelTabsFor(designView, !!panelImage, workTab)
   const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'preview'
   const previewInPanel = panelOpen && effPanelTab === 'preview'
   const patchLayout = useCallback((patch: LayoutPatch) => {
@@ -443,7 +455,7 @@ export function DashboardView() {
       if (!sid) return prev
       // Through `applyLayout`, never a bare spread: choosing Preview in one slot has to move it
       // out of the other.
-      const next = { ...prev, [sid]: applyLayout(shownLayout(prev[sid], designViewRef.current), patch) }
+      const next = { ...prev, [sid]: applyLayout(shownLayout(prev[sid], designViewRef.current, workTabRef.current), patch) }
       try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(next)) } catch { /* quota */ }
       return next
     })
@@ -566,7 +578,7 @@ export function DashboardView() {
   patchLayoutRef.current = patchLayout
   const setPanelOpen = useCallback((open: boolean, patch: LayoutPatch = {}) => {
     const sid = activeSessionIdRef.current
-    const cur = sid ? shownLayout(sessionLayoutsRef.current[sid], designViewRef.current).panelOpen : false
+    const cur = sid ? shownLayout(sessionLayoutsRef.current[sid], designViewRef.current, workTabRef.current).panelOpen : false
     if (sid && cur !== open) {
       const delta = cardWFor(sidebarCollapsed, open) - cardWFor(sidebarCollapsed, cur)
       beginLayoutMove('panel', delta, open ? PANEL_OPEN_SETTLE_FALLBACK_MS : undefined)
@@ -576,10 +588,10 @@ export function DashboardView() {
   const togglePanel = useCallback(() => {
     const sid = activeSessionIdRef.current
     if (!sid) return
-    const shown = shownLayout(sessionLayoutsRef.current[sid], designViewRef.current)
+    const shown = shownLayout(sessionLayoutsRef.current[sid], designViewRef.current, workTabRef.current)
     const image = !!panelImagesRef.current[sid]
     if (shown.panelOpen) setPanelOpen(false)
-    else setPanelOpen(true, panelOpenPatch(shown, designViewRef.current, image))
+    else setPanelOpen(true, panelOpenPatch(shown, designViewRef.current, image, workTabRef.current))
   }, [setPanelOpen])
   // TERMINAL LINKS THAT OPEN IN THE SIDE PANEL (lib/terminal-links): a local image goes to the
   // Image tab, a localhost URL to the Preview tab. The click came from the Console, so the main
@@ -598,7 +610,7 @@ export function DashboardView() {
     }
     // From the list with the Preview in the main view: the visit shows there, and the panel
     // stays on the list. Moving the Preview into the panel would reload it.
-    const inMain = list && shownLayout(sessionLayoutsRef.current[sid], designViewRef.current).mainView === 'preview'
+    const inMain = list && shownLayout(sessionLayoutsRef.current[sid], designViewRef.current, workTabRef.current).mainView === 'preview'
     setPreviewVisits((prev) => startedVisit(prev, sid, r.url, list && !inMain))
     if (inMain) {
       fromListRef.current[sid] = { ...fromListRef.current[sid], visit: false }
@@ -610,7 +622,7 @@ export function DashboardView() {
   const closePanelImage = useCallback(() => {
     const sid = activeSessionIdRef.current
     if (!sid) return
-    const patch = afterImageClosed(shownLayout(sessionLayoutsRef.current[sid], designViewRef.current), designViewRef.current, !!fromListRef.current[sid]?.image)
+    const patch = afterImageClosed(shownLayout(sessionLayoutsRef.current[sid], designViewRef.current, workTabRef.current), designViewRef.current, !!fromListRef.current[sid]?.image)
     fromListRef.current[sid] = { ...fromListRef.current[sid], image: false }
     panelImageViews.forget(sid)
     setPanelImages((prev) => closedPanelImage(prev, sid))
@@ -632,7 +644,7 @@ export function DashboardView() {
   const changePreviewView = useCallback((preview: Partial<PreviewView>) => patchLayout({ preview }), [patchLayout])
   const togglePreviewAnnotate = useCallback(() => {
     const sid = activeSessionIdRef.current
-    const on = !!sid && shownLayout(sessionLayoutsRef.current[sid], designViewRef.current).preview.mode === 'annotate'
+    const on = !!sid && shownLayout(sessionLayoutsRef.current[sid], designViewRef.current, workTabRef.current).preview.mode === 'annotate'
     patchLayout({ preview: { mode: on ? 'interact' : 'annotate' } })
   }, [patchLayout])
   const openShell = useCallback(() => setShellOpenBy((s) => withShellOpen(s, shellOwnerRef.current, true)), [])
@@ -7536,6 +7548,27 @@ export function DashboardView() {
       />
     )
   }
+  // THE WORK TAB of the Operator lane that is shown: the project's tasks and dispatch records from
+  // this component's state, and the project's reports read by the panel itself. `reportsRev` is
+  // the newest report of the project that the app's one report poll has seen, so the panel reads
+  // again when a report is filed and has no timer of its own.
+  const renderWork = () => {
+    const lane = workLaneTab
+    const project = lane?.projectId ? projects.find((p) => p.id === lane.projectId) : undefined
+    if (!lane || !project || !lane.roleId) return undefined
+    const rows = workLanesOf(project.roster ?? [], lane.roleId, project.id, terminals, sessions)
+    const sig = JSON.stringify(rows)
+    if (workLanesMemo.current?.sig !== sig) workLanesMemo.current = { sig, rows }
+    const reportsRev = reports.reduce((n, r) => (r.projectId === project.id && r.id > n ? r.id : n), 0)
+    return (
+      <WorkPanel
+        projectId={project.id} laneKey={lane.key} coordinator={lane.roleId} lanes={workLanesMemo.current.rows}
+        tasks={project.tasks ?? EMPTY_WORK} dispatches={project.dispatches ?? EMPTY_WORK} reportsRev={reportsRev}
+        onOpenLane={(terminalId) => openLaneRef.current(terminalId)}
+      />
+    )
+  }
+
   const renderLaneDiff = (session: AgentSession) => {
     const tab = terminals.find((t) => t.id === session.terminalId)
     return tab && (
@@ -8294,6 +8327,7 @@ export function DashboardView() {
             onSelectMode={selectPanelTab}
             // Not `previewInPanel`, which turns false the moment the panel is told to close: the
             // Preview has to stay in the panel while it slides out, or the panel leaves blank.
+            work={effPanelTab === 'work' && panelOpen ? renderWork() : undefined}
             preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession, true) : undefined}
             design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
             artifacts={effPanelTab === 'artifacts' ? <ArtifactsPanel laneKey={activeLaneKey} folders={activeLaneFolders} /> : undefined}
