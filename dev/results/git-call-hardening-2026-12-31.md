@@ -100,3 +100,11 @@ Two points to settle with it:
 
 Recommended for Design (the question) and Code (the check), if the user wants it.
 
+## Checks
+
+- Root and electron typechecks: pass, on the final code.
+- Full electron suite, once, with main `5cb7eaa` merged in: 2,156 of 2,157 passed. The failure was a mistake of mine: the new check gave the overview a time limit that it deliberately does not have. Corrected; the suite was not run again.
+- After the correction: every electron test file that loads the worktree code passes.
+- New tests: 14 with marker programs, for the project page, the Diff tab, the status, the overview, the Work tab, a report and a lane's submodules; 12 for parts 3 and 4. Of the first 10, 7 fail on main's code, and the other 3 are cases that must keep working.
+- No conflict with main `5cb7eaa`. The one with the merged process graph work, in the imports of `mcp-serve.ts`, is resolved.
+- Not run: the full renderer suite (no renderer file changed), and the Electron app.
