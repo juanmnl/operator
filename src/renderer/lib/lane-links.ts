@@ -34,14 +34,20 @@
 // that is the same item seen again.
 //
 // TEXT THAT IS STREAMED IS DRAWN HALF-WRITTEN. Claude Code draws a reply as it arrives: one frame
-// shows `https://example.org/a/very/lo`, and the next moves the cursor up and writes the row
-// again with more of it (seen with Claude Code 2.1.358, 2026-12-30). Each half-written address
-// is a complete line when it is read. So the scanner numbers the frames (`FoundLink.frame`) and
-// notes the text before each address on its row (`FoundLink.before`), and the store drops a new
-// address when a later frame, within STREAM_MS, brings one that it is the beginning of, in the
-// same place: with the same text before it. Two addresses printed in different places, one the
-// beginning of the other (`Local: http://localhost:5173/`, then `Open http://localhost:5173/admin`),
-// are both kept, whatever was redrawn between them (Review #6449 K1).
+// shows a long address up to `…/because/it/is/long`, and the next moves the cursor up and writes
+// the rows again with more of it (seen with Claude Code 2.1.358, 2026-12-30). Each half-written
+// address is a complete hyperlink when it is read.
+//
+// In the captured sessions this happened only to an address that does not fit on one row: one
+// that fits is drawn whole or not at all. So an address can have been half-written only when it
+// and the text before it REACHED THE RIGHT EDGE of its row (`FoundLink.edge`). The scanner
+// numbers the frames (`FoundLink.frame`), and the store drops a new address that reached the
+// edge when a later frame, within STREAM_MS, brings one that it is the beginning of. An address
+// that fits on its row is never dropped, so `- http://localhost:5061` then
+// `- http://localhost:5061/admin` are both kept (Review #6460 K1; an earlier rule compared the
+// text before the two, which is blanks for both in a list, because Claude Code draws the list
+// marker one frame earlier and then skips it with a cursor move). The captures and the count are
+// in lane-links-captures.test.ts.
 import { classifyLink, findLinksInText, type LinkTarget } from './terminal-links'
 
 /** What the scanner found: where it points, and whether it is a relative path still to resolve. */
@@ -56,9 +62,9 @@ export type FoundLink = (
   /** Which drawing of the screen it was read in: the count of upward cursor moves before it. A
    *  TUI that streams text redraws its rows, and each redraw is a later frame. */
   frame?: number
-  /** The text before it on its row, which with the frame says where it was drawn. Not set for
-   *  an address read from an unfinished line. */
-  before?: string
+  /** It and the text before it reached the right edge of its row, so it may be one drawing of
+   *  an address that was still being written. */
+  edge?: boolean
 }
 
 /** The longest unfinished line kept. A longer one is read as it stands and started again. */
@@ -73,8 +79,6 @@ const WRAP_SLACK = 4
 /** A first word of the next row that prose seldom starts a row with and an address often
  *  continues with: it holds a path or query character, or a dot before a letter or digit. */
 const CONTINUES_ADDRESS_RE = /[/?&=%#_~]|\.[A-Za-z0-9]/
-/** How much of the text before an address is kept to tell its place. */
-const BEFORE_MAX = 160
 
 const NOT_A_WEB_PATH = '(?<!=["\'`])(?<!\\]\\()(?<!url\\(["\']?)'
 /** What a relative path's names may hold: no space, quote, bracket or separator. */
@@ -161,8 +165,10 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
   let line = ''
   /** A carriage return was read and the character after it is not known yet. */
   let cr = false
-  /** Inside an OSC 8 hyperlink: its visible text is not scanned. */
-  let inLink = false
+  /** Inside an OSC 8 hyperlink: its visible text is not scanned, only measured. `width` is the
+   *  columns of it on this row; the address is returned once, when the hyperlink closes or its
+   *  row ends, so that it can say whether it reached the right edge. */
+  let link: { uri: string; width: number; returned: boolean } | null = null
   /** Rows ended since the hyperlink was opened. */
   let linkRows = 0
   /** The tail of the rows before this one, when the last of them filled the width and ended
@@ -176,8 +182,6 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
   /** The columns the row before left empty. A row wrapped at a space left less room than the
    *  next row's first word needs; when that word would have fitted, the row simply ended. */
   let pendingRoom = 0
-  /** The text before `pending` on the row where it starts. */
-  let pendingBefore = ''
   /** The row that `listed` ended filled the width to the last column. */
   let pendingExact = false
   /** Addresses returned by `flush` for the line still being read, by where they start. */
@@ -185,9 +189,14 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
   let out: FoundLink[] = []
   let frame = 0
 
-  const emitOsc8 = (uri: string) => {
-    const target = classifyLink(uri)
-    if (target.kind !== 'other') out.push({ kind: 'target', target, uri, frame, before: line.slice(-BEFORE_MAX) })
+  /** Whether text that ends at `width` columns reached the right edge of the row. */
+  const atEdge = (width: number) => cols > 0 && width >= cols - WRAP_SLACK
+  /** Return the open hyperlink's address, once. */
+  const returnLink = () => {
+    if (!link || link.returned) return
+    link.returned = true
+    const target = classifyLink(link.uri)
+    if (target.kind !== 'other') out.push({ kind: 'target', target, uri: link.uri, frame, edge: atEdge(cellWidth(line) + link.width) })
   }
 
   /** The links of `text`, where `text` is `pending` joined to a row. */
@@ -200,8 +209,10 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
     const joined = pending !== null
     const already = joined ? listed : null
     const text = joined ? pending + (pendingSpace ? ' ' : '') + row.replace(/^\s+/, '') : row
-    const lead = joined ? pendingBefore : ''
-    const links = findLaneLinksInText(text).map((l) => ({ ...l, found: { ...l.found, frame, before: (lead + text.slice(0, l.start)).slice(-BEFORE_MAX) } }))
+    const carried = joined ? text.length - row.replace(/^\s+/, '').length : 0
+    const rowAtEdge = atEdge(cellWidth(row)) && !/\s$/.test(row)
+    // Reached the right edge: it began on the row before, or it ends this row at the edge.
+    const links = findLaneLinksInText(text).map((l) => ({ ...l, found: { ...l.found, frame, edge: l.start < carried || (rowAtEdge && l.end === text.length) } }))
     // Does this row end inside an address that the next row may continue?
     const width = mayContinue && cols > 0 ? cellWidth(row) : 0
     const filled = width > 0 && width >= cols - WRAP_SLACK && width <= cols && !/\s$/.test(row)
@@ -214,7 +225,7 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
     const open = cut && !dangling ? OPEN_PATH_RE.exec(last ? text.slice(last.end) : text) : null
     for (const l of links) {
       const was = provisional.get(l.start)
-      const found: FoundLink = final ? l.found : { ...l.found, provisional: true, before: undefined }
+      const found: FoundLink = final ? l.found : { ...l.found, provisional: true }
       if (final && was !== undefined && was !== l.found.uri && l.found.uri.startsWith(was)) found.replaces = was
       // The joined text begins with the address already listed above: not listed twice.
       if (joined && already !== null && l.start === 0 && l.found.uri === already) continue
@@ -226,13 +237,11 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
     }
     provisional = new Map()
     if (dangling) {
-      pendingBefore = (lead + text.slice(0, dangling.start)).slice(-BEFORE_MAX)
       pending = text.slice(dangling.start, dangling.start + LINE_MAX)
       pendingSpace = false
       pendingExact = width === cols
       listed = dangling.found.uri
     } else if (open) {
-      pendingBefore = (lead + text.slice(0, text.length - open[1].length)).slice(-BEFORE_MAX)
       pending = open[1].slice(0, LINE_MAX)
       pendingSpace = !filled
       pendingRoom = cols - width
@@ -244,22 +253,26 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
   }
 
   const endLine = () => {
+    returnLink()
     if (line || pending !== null) scan(line, true)
     line = ''
+    if (link) link.width = 0
     // A hyperlink that was never closed must not hide the rest of the output.
-    if (inLink && ++linkRows > LINK_ROWS_MAX) inLink = false
+    if (link && ++linkRows > LINK_ROWS_MAX) link = null
   }
   /** End the line where the cursor leaves the row: what is written next does not continue it.
    *  `up`: the cursor went up or to a set place, which is a new drawing of the screen. */
   const breakRow = (up = false) => {
+    returnLink()
     if (line || pending !== null) scan(line, true, false)
     line = ''
+    if (link) link.width = 0
     pending = null
     listed = null
     if (up) frame++
   }
   const put = (s: string) => {
-    if (inLink) return
+    if (link) { link.width += cellWidth(s); return }
     // The limit is checked before text is added, so no line longer than LINE_MAX is ever read.
     let rest = s
     while (line.length + rest.length > LINE_MAX) {
@@ -277,18 +290,25 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
       case 'C': put(' '.repeat(Math.min(Math.max(parseInt(params, 10) || 1, 1), 200))); break
       // Anything that puts the cursor on another row or column, clears the screen or scrolls it:
       // the text after it is not the continuation of the text before.
-      case 'A': case 'F': case 'H': case 'f': case 'd': case 'J': case 'u':
+      // Up or down in the same column: the row ends, and the next text starts at that column.
+      case 'A': case 'B': {
+        const column = Math.min(cellWidth(line) + (link?.width ?? 0), 400)
+        breakRow(final === 'A')
+        if (column) put(' '.repeat(column))
+        break
+      }
+      case 'F': case 'H': case 'f': case 'd': case 'J': case 'u':
         breakRow(true); break
       // Set the column. Claude Code writes every space between words this way (`ESC[77G`, seen
       // with 2.1.358, 2026-12-30): a column to the right of the text is blanks, and one inside
       // the text is a rewrite of the row.
       case 'G': case '`': {
-        const gap = Math.max(parseInt(params, 10) || 1, 1) - 1 - cellWidth(line)
+        const gap = Math.max(parseInt(params, 10) || 1, 1) - 1 - cellWidth(line) - (link?.width ?? 0)
         if (gap >= 0) put(' '.repeat(Math.min(gap, 400)))
         else breakRow()
         break
       }
-      case 'B': case 'D': case 'E': case 'S': case 'T': case 'L': case 'M': case 'r':
+      case 'D': case 'E': case 'S': case 'T': case 'L': case 'M': case 'r':
         breakRow(); break
       case 'h': case 'l':
         if (/\?(?:1049|1047|47)\b/.test(params)) breakRow(true)
@@ -300,10 +320,13 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
   const oscEnd = () => {
     if (seq.startsWith('8;')) {
       const uri = seq.slice(seq.indexOf(';', 2) + 1)
-      // A separator, so the text before the hyperlink and the text after it are not read as one.
-      inLink = false
-      put(' ')
-      if (uri) { emitOsc8(uri); inLink = true; linkRows = 0 }
+      returnLink()
+      // A separator as wide as the hyperlink's text, so the text before it and the text after it
+      // are not read as one and the columns after it are still right.
+      const width = link?.width ?? 0
+      link = null
+      put(' '.repeat(Math.min(Math.max(width, 1), 400)))
+      if (uri) { link = { uri, width: 0, returned: false }; linkRows = 0 }
     }
     seq = ''
     mode = 'text'
@@ -330,7 +353,7 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
             if (ch === '\n') { endLine(); break }
             if (ch === '\r') { cr = true; break }
             if (ch === '\t') { put(' '); break }
-            if (ch === '\b') { if (!inLink) line = line.slice(0, -1); break }
+            if (ch === '\b') { if (!link) line = line.slice(0, -1); break }
             if (code < 0x20 || code === 0x7f) break
             // A run of ordinary text is taken in one piece.
             let j = i + 1
@@ -482,7 +505,7 @@ export function createLaneLinkStore(max = LANE_LINKS_MAX): LaneLinkStore {
   // to the end, and the item to drop is the first one. No sorting on the way in.
   let items = new Map<string, LaneLink>()
   /** Addresses first seen a moment ago: the candidates for having been read half-written. */
-  let fresh: { key: string; url: string; frame: number; at: number | null; before: string }[] = []
+  let fresh: { key: string; url: string; frame: number; at: number | null; edge: boolean }[] = []
   let newest: string | null = null
   let droppedCount = 0
   let cache: LaneLink[] | null = null
@@ -506,29 +529,30 @@ export function createLaneLinkStore(max = LANE_LINKS_MAX): LaneLinkStore {
     return !!key && !!items.get(key)?.provisional && items.delete(key)
   }
 
-  /** Drop the addresses that `l`, read in `frame`, completes: first seen a moment ago in an earlier
-   *  frame, the beginning of this one, and drawn in the same place (the same text before it on
-   *  its row). One that is printed again later comes back. */
+  /** Drop the addresses that `l` completes: first seen a moment ago in an earlier frame, the
+   *  beginning of this one, and drawn to the right edge of their row. An address that fits on
+   *  its row is never one of them. One that is printed again later comes back. */
   const completes = (l: Pick<LaneLink, 'key' | 'target'>, f: FoundLink, now: number | null): boolean => {
-    const { frame, before } = f
-    if (l.target.kind === 'image' || frame === undefined || before === undefined) return false
+    const { frame } = f
+    if (l.target.kind === 'image' || frame === undefined) return false
     const url = l.target.url
     let any = false
     fresh = fresh.filter((p) => {
       if (now !== null && p.at !== null ? now - p.at > STREAM_MS : frame - p.frame > STREAM_FRAMES) return false
-      if (p.frame >= frame || p.key === l.key || p.before !== before || p.url.length >= url.length || !url.startsWith(p.url)) return true
+      if (!p.edge || p.frame >= frame || p.key === l.key || p.url.length >= url.length || !url.startsWith(p.url)) return true
       if (items.delete(p.key)) any = true
       return false
     })
     return any
   }
-  const noteFresh = (l: Pick<LaneLink, 'key' | 'target'>, f: FoundLink, now: number | null) => {
-    const { frame, before } = f
-    if (l.target.kind === 'image' || frame === undefined || before === undefined) return
+  /** Remember a newly seen address as a candidate, or note that a known one was drawn again. */
+  const noteSeen = (l: Pick<LaneLink, 'key' | 'target'>, f: FoundLink, now: number | null, isNew: boolean) => {
+    if (l.target.kind === 'image' || f.frame === undefined) return
     const was = fresh.find((p) => p.key === l.key)
     // Printed again in this frame: it is still on the screen, so it is not a half-written one.
-    if (was) { was.frame = frame; return }
-    fresh.push(own({ key: l.key, url: l.target.url, frame, at: now, before }))
+    if (was) { was.frame = f.frame; was.edge ||= !!f.edge; return }
+    if (!isNew) return
+    fresh.push(own({ key: l.key, url: l.target.url, frame: f.frame, at: now, edge: !!f.edge }))
     if (fresh.length > FRESH_MAX) fresh.shift()
   }
 
@@ -540,8 +564,7 @@ export function createLaneLinkStore(max = LANE_LINKS_MAX): LaneLinkStore {
         const l = laneLinkOf(f, cwd)
         if (!l) continue
         if (completes(l, f, now)) changed = true
-        if (!items.has(l.key)) noteFresh(l, f, now)
-        else { const p = fresh.find((x) => x.key === l.key); if (p && f.frame !== undefined) p.frame = f.frame }
+        noteSeen(l, f, now, !items.has(l.key))
         const prev = items.get(l.key)
         const provisional = f.provisional && (!prev || prev.provisional) ? true : undefined
         // A repeat of the newest item within the same minute shows nothing new.
@@ -568,8 +591,7 @@ export function createLaneLinkStore(max = LANE_LINKS_MAX): LaneLinkStore {
         const l = laneLinkOf(f, cwd)
         if (!l) continue
         completes(l, f, null)
-        if (!older.has(l.key)) noteFresh(l, f, null)
-        else { const p = fresh.find((x) => x.key === l.key); if (p && f.frame !== undefined) p.frame = f.frame }
+        noteSeen(l, f, null, !older.has(l.key))
         const kept = older.get(l.key) ?? own(l)
         older.delete(kept.key)
         older.set(kept.key, { key: kept.key, kind: kept.kind, target: kept.target, seenAt: null })

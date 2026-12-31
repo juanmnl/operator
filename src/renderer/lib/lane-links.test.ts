@@ -184,16 +184,65 @@ describe('what Claude Code 2.1.358 was seen to print (2026-12-30)', () => {
     expect(scanAll(['saved under /tmp/out/dir\r\n', 'shot.png is ready\r\n'], 89)).toEqual([])
   })
 
-  it('a streamed address drawn half-written, then redrawn longer, is one item', () => {
+  // Claude Code draws an address that does not fit on one row while it is still arriving: the
+  // first row is full to the edge, the second holds what has come so far, and the next frame
+  // moves the cursor up and writes both again. Modelled on the bytes of the live lane, where
+  // `…/because/it/is/long` was listed beside the whole address.
+  const LONG = 'https://example.org/a/very/long/address/that/should/wrap/across/two/rows/of/the/terminal/because/it/is/long/enough/to/do/so?with=query&and=more'
+  const osc = (uri: string, text: string) => `${ESC}]8;id=yobghi;${uri}\x07${ESC}[94m${text}${ESC}]8;;\x07`
+  /** One frame of a streamed reply, 89 columns wide, with `upTo` characters of the address. */
+  const frame = (upTo: number, hyperlinks: boolean) => {
+    const part = LONG.slice(0, upTo)
+    const rows = [part.slice(0, 81), part.slice(81)]
+    const draw = (t: string) => (hyperlinks ? osc(part, t) : t)
+    // Claude Code ends a row by moving the cursor down. A program that prints plain text ends
+    // it with a new line, and only then is the next row read as the rest of the address.
+    const down = hyperlinks ? `\r${ESC}[1B` : '\r\n'
+    return `${ESC}[3GLong:${ESC}[9G${draw(rows[0])}${down}${ESC}[39m${draw(rows[1])}${ESC}[K${down}──── lane ─\r${ESC}[2A`
+  }
+  const streamed = (hyperlinks: boolean, add: (store: ReturnType<typeof createLaneLinkStore>, found: FoundLink[], now: number) => void) => {
     const store = createLaneLinkStore()
     const s = createOutputScanner(89)
-    const full = 'Long: https://example.org/a/very/long/address/that/is/long/enough?with=query'
     let now = 1000
-    for (let n = 14; n <= full.length; n += 5) {
-      store.add(s.feed(`${ESC}[2K${full.slice(0, n)}\r\n${ESC}[2Kfooter\r\n${ESC}[2A`), '/w', now += 50)
+    for (let n = 86; n < LONG.length; n += 7) add(store, s.feed(frame(n, hyperlinks)), now += 60)
+    add(store, [...s.feed(frame(LONG.length, hyperlinks)), ...s.flush()], now += 60)
+    return store.list().map((i) => i.key)
+  }
+
+  it('a hyperlink streamed over two rows, drawn half-written and then longer, is one item', () => {
+    expect(streamed(true, (store, found, now) => store.add(found, '/w', now))).toEqual([`url:${LONG}`])
+  })
+
+  it('the same address streamed as plain text is the whole address and the first row of it', () => {
+    // No half-written one. The first row's piece stays: with no hyperlink, an address that ends
+    // at the last column is listed as it stands as well as joined (Review #6449 K2).
+    expect(streamed(false, (store, found, now) => store.add(found, '/w', now)).sort()).toEqual([`url:${LONG.slice(0, 81)}`, `url:${LONG}`].sort())
+  })
+
+  it('the same holds for kept output read after a reload, which has no times', () => {
+    const store = createLaneLinkStore()
+    const s = createOutputScanner(89)
+    let text = ''
+    for (let n = 86; n < LONG.length; n += 7) text += frame(n, true)
+    text += frame(LONG.length, true)
+    store.addOlder([...s.feed(text), ...s.flush()], '/w')
+    expect(store.list().map((i) => i.key)).toEqual([`url:${LONG}`])
+  })
+
+  // Review #6460 K1: Claude Code draws a list marker one frame before the address and then skips
+  // it with a cursor move, so both rows read as blanks and an address.
+  it('a list where one address is the beginning of the next keeps both, with any marker', () => {
+    for (const hyperlinks of [true, false]) {
+      const store = createLaneLinkStore()
+      const s = createOutputScanner(89)
+      const a = 'http://localhost:5061', b = 'http://localhost:5061/admin'
+      const draw = (u: string) => (hyperlinks ? osc(u, u) : u)
+      store.add(s.feed(`${ESC}[3G-${ESC}[5G${draw(a)}\r${ESC}[1B${ESC}[3G-\r${ESC}[1A`), '/w', 1000)
+      // The next frame: the marker is skipped, the second address is written after blanks.
+      store.add(s.feed(`${ESC}[1B${ESC}[4C${draw(b)}\r${ESC}[1B──── lane ─\r${ESC}[2A`), '/w', 1100)
+      store.add(s.feed(`${ESC}[4C${draw(a)}\r${ESC}[1B${ESC}[4C${draw(b)}\r${ESC}[1B`), '/w', 1200)
+      expect(store.list().map((i) => i.key).sort()).toEqual([`url:${a}`, `url:${b}`])
     }
-    store.add(s.feed(`${ESC}[2K${full}\r\n`), '/w', now += 50)
-    expect(store.list().map((i) => i.key)).toEqual(['url:https://example.org/a/very/long/address/that/is/long/enough?with=query'])
   })
 
   it('two addresses printed together, one the beginning of the other, are both kept', () => {
@@ -231,14 +280,6 @@ describe('what Claude Code 2.1.358 was seen to print (2026-12-30)', () => {
     store.add(s.feed(`${ESC}[1A${ESC}[2Kspin\r\n`), '/w', 1500)
     store.add(s.feed(`${ESC}[3GOpen${ESC}[8G${osc('http://localhost:5173/admin', 'http://localhost:5173/admin')}\r\r\n`), '/w', 2000)
     expect(store.list()).toHaveLength(2)
-    // And a hyperlink streamed half-written in one place is one item.
-    const store2 = createLaneLinkStore()
-    const s2 = createOutputScanner(89)
-    const full = 'https://example.org/a/very/long/address/that/is/long/enough?with=query'
-    let now = 1000
-    for (let n = 22; n < full.length; n += 6) store2.add(s2.feed(`${ESC}[3GLong:${ESC}[9G${osc(full.slice(0, n), full.slice(0, n))}\r\r\n${ESC}[1A`), '/w', now += 50)
-    store2.add(s2.feed(`${ESC}[3GLong:${ESC}[9G${osc(full, full)}\r\r\n`), '/w', now += 50)
-    expect(store2.list().map((i) => i.key)).toEqual([`url:${full}`])
   })
 
   it('a short address printed long before a longer one is kept', () => {
@@ -247,17 +288,6 @@ describe('what Claude Code 2.1.358 was seen to print (2026-12-30)', () => {
     store.add(s.feed('http://localhost:5173/\r\n'), '/w', 1000)
     store.add(s.feed(`${ESC}[1A${ESC}[2Khttp://localhost:5173/admin\r\n`), '/w', 1000 + 60_000)
     expect(store.list()).toHaveLength(2)
-  })
-
-  it('the same holds for kept output read after a reload', () => {
-    const store = createLaneLinkStore()
-    const s = createOutputScanner(89)
-    const full = 'https://example.org/a/very/long/address'
-    let text = ''
-    for (let n = 22; n < full.length; n += 4) text += `${ESC}[2K${full.slice(0, n)}\r\n${ESC}[1A`
-    text += `${ESC}[2K${full}\r\nhttps://example.org/\r\n`
-    store.addOlder(s.feed(text), '/w')
-    expect(store.list().map((i) => i.key)).toEqual(['url:https://example.org/', 'url:https://example.org/a/very/long/address'])
   })
 })
 
