@@ -803,7 +803,7 @@ export async function projectPathReason(path: string): Promise<string | null> {
  *  a budget, it hit a depth limit, or it could not open a directory. Three of those are "I do
  *  not know" wearing the costume of "nothing is nested", and the lie is in the direction of
  *  deletion. So an unknown is its own answer and the caller refuses on it. */
-type Nesting = { kind: 'clean' } | { kind: 'nested'; what: string } | { kind: 'unknown'; why: string }
+export type Nesting = { kind: 'clean' } | { kind: 'nested'; what: string } | { kind: 'unknown'; why: string }
 
 /** Registered worktrees of `repo`, straight from git. A THROW when git cannot answer, which is
  *  the point: an empty list would read as "nothing is nested" to every caller. */
@@ -823,30 +823,41 @@ async function nestedRegisteredWorktree(worktreePath: string, repo: string): Pro
   return { kind: 'clean' }
 }
 
-/** A budgeted walk for a `.git` that is not ours. The budget is REPORTED when it runs out —
- *  see the note on Nesting. */
-async function nestedCheckout(root: string, budget = 4000, maxDepth = 8): Promise<Nesting> {
-  let seen = 0
-  const walk = async (dir: string, depth: number): Promise<Nesting> => {
-    if (depth > maxDepth) return { kind: 'unknown', why: `depth limit ${maxDepth} reached under ${dir}` }
-    let entries
-    try { entries = await readdir(dir, { withFileTypes: true }) } catch (e) { return { kind: 'unknown', why: `cannot read ${dir}: ${e}` } }
-    for (const e of entries) {
-      if (++seen > budget) return { kind: 'unknown', why: `scan budget ${budget} exhausted` }
-      if (!e.isDirectory()) continue
-      const p = join(dir, e.name)
-      if (e.name === '.git' && dir !== root) return { kind: 'nested', what: `a nested checkout (${p})` }
-      if (e.name === '.git' || e.name === 'node_modules' || e.name === 'target') continue
-      const r = await walk(p, depth + 1)
-      if (r.kind !== 'clean') return r
+/** A walk of every folder for a `.git` that is not ours. `node_modules` and `target` are left out by
+ *  name; other ignored folders are not, because a clone can be in one. There is no limit on how many
+ *  entries it reads: with one, a worktree of more than 4,000 files could never be removed (Review #6533
+ *  V2). It stops after the time a git command gets, and then the answer is unknown. */
+async function nestedCheckout(root: string): Promise<Nesting> {
+  const until = Date.now() + diffLimits.timeoutMs
+  let unknown: Nesting | undefined
+  let folders = [root]
+  while (folders.length) {
+    if (Date.now() > until) return { kind: 'unknown', why: `reading its folders took longer than ${diffLimits.timeoutMs / 1000} seconds` }
+    const batch = folders.slice(0, 32)
+    folders = folders.slice(32)
+    const read = await Promise.all(batch.map((dir) => readdir(dir, { withFileTypes: true }).then((entries) => ({ dir, entries }), (e) => ({ dir, entries: null, e }))))
+    for (const r of read) {
+      if (!r.entries) { unknown ??= { kind: 'unknown', why: `cannot read ${r.dir}: ${r.e}` }; continue }
+      for (const e of r.entries) {
+        if (!e.isDirectory()) continue
+        const p = join(r.dir, e.name)
+        if (e.name === '.git' && r.dir !== root) return { kind: 'nested', what: `a nested checkout (${p})` }
+        if (e.name !== '.git' && e.name !== 'node_modules' && e.name !== 'target') folders.push(p)
+      }
     }
-    return { kind: 'clean' }
   }
-  return walk(root, 0)
+  return unknown ?? { kind: 'clean' }
+}
+
+/** What stops the removal of a folder because of another checkout inside it, for the overview: `nested`
+ *  is refused whoever asks, `unknown` needs a person's confirmation. */
+export async function checkoutInside(path: string, repo?: string): Promise<Nesting> {
+  const registered = repo ? await nestedRegisteredWorktree(path, repo) : undefined
+  return registered && registered.kind !== 'clean' ? registered : nestedCheckout(path)
 }
 
 /** A removal refused because of what it would lose. `left` says what, as the end of a sentence;
- *  `unread` is set when git could not say. */
+ *  `unread` is set when that is not known. */
 export class UnsavedWorkError extends Error {
   constructor(path: string, readonly left: string, readonly unread: boolean) {
     super(`Refusing to remove worktree ${path}: ${left}`)
@@ -929,6 +940,18 @@ export async function unpushedInSubmodules(admin: string): Promise<SubmoduleComm
   return found
 }
 
+/** Git's record of a worktree that can be removed. Throws when it is not one, or holds another checkout. */
+async function removable(path: string, sourceRoot: string, confirmed: boolean): Promise<Extract<Vouch, { ok: true }>> {
+  const reason = dangerousRemovalReason(path, sourceRoot) ?? await projectPathReason(path)
+  if (reason) throw new Error(`Refusing to remove worktree ${path}: ${reason}`)
+  const vouched = await gitVouches(path, sourceRoot)
+  if (!vouched.ok) throw new Error(`Refusing to remove worktree ${path}: ${vouched.why}`)
+  const scan = await checkoutInside(path, sourceRoot)
+  if (scan.kind === 'nested') throw new Error(`Refusing to remove worktree ${path}: it contains ${scan.what}`)
+  if (scan.kind === 'unknown' && !confirmed) throw new UnsavedWorkError(path, `Operator could not check it for another checkout: ${scan.why}`, true)
+  return vouched
+}
+
 /** Remove the DIRECTORY. The branch always survives — that is what lets a suspended lane's
  *  reattach path put a directory back on it later.
  *
@@ -945,6 +968,8 @@ export async function unpushedInSubmodules(admin: string): Promise<SubmoduleComm
  *  that no remote has are unsaved work too (`unpushedInSubmodules`). `lossConfirmed` is for a
  *  person who confirmed that loss: a removal in Settings, or Discard. `savedElsewhere` is asked only
  *  about a worktree that has changes, and says whether all of them exist somewhere else.
+ *  `lossConfirmed` also passes a check for other checkouts that could not be finished. One that was
+ *  found is refused whoever asks.
  *
  *  THE GUARD BELOW IS UNTOUCHED. Every rule in it exists because some path shape would otherwise
  *  have taken something that was not a worktree, and the lifecycle audit named it the one piece
@@ -953,14 +978,7 @@ export async function unpushedInSubmodules(admin: string): Promise<SubmoduleComm
  *  The durable half of a lane close lives in `worktree-reap.ts`, not here — see
  *  `removeWorktreeDurably` below for why this function is not the one the renderer should call. */
 export async function removeWorktree(path: string, sourceRoot: string, opts: { lossConfirmed?: boolean; savedElsewhere?: () => Promise<boolean> } = {}): Promise<void> {
-  const reason = dangerousRemovalReason(path, sourceRoot) ?? await projectPathReason(path)
-  if (reason) throw new Error(`Refusing to remove worktree ${path}: ${reason}`)
-  const vouched = await gitVouches(path, sourceRoot)
-  if (!vouched.ok) throw new Error(`Refusing to remove worktree ${path}: ${vouched.why}`)
-  for (const scan of [await nestedRegisteredWorktree(path, sourceRoot), await nestedCheckout(path)]) {
-    if (scan.kind === 'nested') throw new Error(`Refusing to remove worktree ${path}: it contains ${scan.what}`)
-    if (scan.kind === 'unknown') throw new Error(`Refusing to remove worktree ${path}: cannot rule out a nested checkout — ${scan.why}`)
-  }
+  const vouched = await removable(path, sourceRoot, !!opts.lossConfirmed)
   // Last, so nothing slow runs between this answer and the move.
   if (!opts.lossConfirmed) {
     const left = await unsavedLeft(path, vouched.admin, opts.savedElsewhere)
@@ -1074,7 +1092,7 @@ async function dropStaleRecordForBranch(root: string, branch: string): Promise<v
 /** Remove a directory under the worktree root WITHOUT git — for a directory whose source repo is
  *  gone, or that git cannot read. Same guard, same nested-checkout walk, same trash path. Refuses
  *  anything that is not a direct child of `~/.operator/worktrees`. */
-export async function removePlainDirectory(path: string): Promise<void> {
+export async function removePlainDirectory(path: string, opts: { lossConfirmed?: boolean } = {}): Promise<void> {
   const root = worktreeRoot()
   const real = realOf(path)
   if (realOf(resolvePath(real, '..')) !== realOf(root)) {
@@ -1082,9 +1100,9 @@ export async function removePlainDirectory(path: string): Promise<void> {
   }
   const reason = dangerousRemovalReason(path) ?? await projectPathReason(path)
   if (reason) throw new Error(`Refusing to remove ${path}: ${reason}`)
-  const scan = await nestedCheckout(path)
+  const scan = await checkoutInside(path)
   if (scan.kind === 'nested') throw new Error(`Refusing to remove ${path}: it contains ${scan.what}`)
-  if (scan.kind === 'unknown') throw new Error(`Refusing to remove ${path}: cannot rule out a nested checkout — ${scan.why}`)
+  if (scan.kind === 'unknown' && !opts.lossConfirmed) throw new UnsavedWorkError(path, `Operator could not check it for another checkout: ${scan.why}`, true)
   await moveToTrash(path)
   void scheduleSweep()
 }
@@ -1253,13 +1271,19 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
     : { ok: true }
 }
 
+/** Throws when the worktree or the branch is still there afterwards, and says which: both used to be
+ *  reported as discarded (Review #6533 V2). A folder that is already gone is not a refusal. */
 export async function discardBranch(worktreePath: string, sourceRoot: string, branch: string, guard: LiveGuard, lane: LaneStop = {}): Promise<void> {
   // Refusal first; the lane being discarded is stopped only once nothing can refuse (Review N1).
   const blocking = await liveLaneBlocking(worktreePath, sourceRoot, branch, guard)
   if (blocking) throw new Error(liveLaneRefusal('discard', blocking, branch))
+  if (existsSync(worktreePath)) await removable(worktreePath, sourceRoot, true)
   if (lane.stopLane) await lane.stopLane()
-  await removeWorktree(worktreePath, sourceRoot, { lossConfirmed: true }).catch(() => {})
-  await gitOk(sourceRoot, ['branch', '-D', branch])
+  if (existsSync(worktreePath)) await removeWorktree(worktreePath, sourceRoot, { lossConfirmed: true })
+  const why = await git(sourceRoot, ['branch', '-D', branch]).then(() => null, (e: Error) => e.message)
+  if (why && await gitOk(sourceRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) != null) {
+    throw new Error(`The worktree was removed, but the branch ${branch} was kept: ${why}`)
+  }
 }
 
 /** Does this path still exist AS A DIRECTORY? Deliberately not `worktreeStatus`, which conflates

@@ -31,7 +31,7 @@ import type { WorktreeQuickEntry } from '../../../src/shared/types'
 import { submoduleCommitCount, submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import {
   appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, gitEnv, provePairing, regularFile,
-  removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unpushedInSubmodules, unsavedStatus, UnsavedWorkError, type FileReader, type Provenance,
+  checkoutInside, removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unpushedInSubmodules, unsavedStatus, UnsavedWorkError, type Nesting, type FileReader, type Provenance,
 } from './worktree'
 
 // Moved to worktree.ts (removal needs them, and worktree.ts cannot import this module); re-exported
@@ -164,6 +164,9 @@ export interface WorktreeFacts {
   liveTerminalId?: string
   /** `dangerousRemovalReason(path, sourceRepo)` — reused untouched from `worktree.ts`. */
   guardReason: string | null
+  /** Another checkout inside it (`checkoutInside`), which the removal refuses. It reads every folder, so
+   *  it is only asked for the overview, with the sizes; the removal always asks. */
+  inside?: Nesting
 }
 
 export interface ReapEntry {
@@ -199,6 +202,10 @@ export interface ReapEntry {
   /** Merged by squash or rebase (every patch is in the default branch). Label only. */
   mergedByPatch?: boolean
   backfilled?: boolean
+  /** Why no removal is possible, whatever is confirmed: another checkout is inside it. */
+  blocked?: string
+  /** Why it could not be checked for another checkout. A person can confirm the removal. */
+  unchecked?: string
 }
 
 export interface ReapPlan {
@@ -321,6 +328,7 @@ function describe(cls: ReapClass, f: WorktreeFacts): string {
 function isAuto(cls: ReapClass, f: WorktreeFacts): boolean {
   if (f.guardReason) return false
   if (f.liveTerminalId) return false
+  if (f.inside && f.inside.kind !== 'clean') return false
   // Only the proved shape. Anything else small and git-less could be a lane's own scratch folder,
   // and goes through Settings selection with the plain-path confirmation (Review finding 2).
   if (cls === 'debris') return !!f.interruptedCreate
@@ -378,7 +386,7 @@ export const needsUnsavedConfirm = (u: UnsavedWork): boolean => u.any || !u.know
  *  Merge state is not a condition: a branch with no unsaved commits has nothing that exists only
  *  here, and the branch is kept either way. */
 export function wouldAutoRemove(f: WorktreeFacts, now: number): string | null {
-  if (f.liveTerminalId || f.guardReason || !f.provenance) return null
+  if (f.liveTerminalId || f.guardReason || !f.provenance || (f.inside && f.inside.kind !== 'clean')) return null
   // Git-orphaned folders are NOT taken (user decision, 2026-09-16): git cannot read them, so their
   // unsaved state is unknown. They are shown for manual removal with the confirmation only.
   if (!f.gitValid || !f.sourceRepoExists) return null
@@ -405,7 +413,7 @@ export function reapPlanFrom(facts: readonly WorktreeFacts[], sizesOmitted = fal
       auto,
       // The guard's own sentence wins when it is the blocker: it is more specific than anything
       // the class could say, and it is the reason a human most needs to see.
-      reason: f.guardReason ? `Refused: ${f.guardReason}` : describe(cls, f),
+      reason: f.guardReason ? `Refused: ${f.guardReason}` : f.inside?.kind === 'nested' ? `Refused: it contains ${f.inside.what}` : describe(cls, f),
       repo: f.provenance?.sourceRepo ?? f.sourceRepoHint,
       live: !!f.liveTerminalId,
       uncommitted: unsaved.uncommitted,
@@ -419,6 +427,8 @@ export function reapPlanFrom(facts: readonly WorktreeFacts[], sizesOmitted = fal
       wouldRemove: wouldAutoRemove(f, now) ?? undefined,
       backfilled: f.backfilled,
       ...(f.mergedByPatch ? { mergedByPatch: true } : {}),
+      ...(f.inside?.kind === 'nested' ? { blocked: `it contains ${f.inside.what}` } : {}),
+      ...(f.inside?.kind === 'unknown' ? { unchecked: f.inside.why } : {}),
     }
   })
   const auto = entries.filter((e) => e.auto)
@@ -467,7 +477,7 @@ export function removalDecision(f: WorktreeFacts, unsavedConfirmed: boolean): Re
   return repo ? { kind: 'git', sourceRepo: repo } : { kind: 'plain' }
 }
 
-const entryNeedsConfirm = (f: WorktreeFacts): boolean => needsUnsavedConfirm(unsavedWorkOf(f)) || !gitRepoFor(f)
+const entryNeedsConfirm = (f: WorktreeFacts): boolean => needsUnsavedConfirm(unsavedWorkOf(f)) || f.inside?.kind === 'unknown' || !gitRepoFor(f)
 
 // ── gathering the facts ──────────────────────────────────────────────────────────────────────
 
@@ -946,6 +956,7 @@ export async function gatherFacts(opts: { withSizes?: boolean; refreshSizes?: bo
       // REUSED UNTOUCHED from worktree.ts. It is the one piece of this system the audit calls
       // already solid, and the plan asks it the same question the removal will ask.
       guardReason: dangerousRemovalReason(path, sourceRepo),
+      ...(opts.withSizes ? { inside: await checkoutInside(path, registered ? sourceRepo : undefined) } : {}),
     }
   }))
 
@@ -1128,7 +1139,7 @@ async function liveClaimNow(path: string): Promise<string | undefined> {
   return undefined
 }
 
-/** `unread`: refused because git could not say what is in it, which the user can confirm. The removal
+/** `unread`: refused because what is in it is not known, which the user can confirm. The removal
  *  gives git 30 s and the overview does not, so a folder can be clean there and refused here. */
 export interface RemoveSelectedResult { removed: string[]; failed: Array<{ path: string; error: string; unread?: boolean }> }
 
@@ -1150,7 +1161,7 @@ export async function removeSelected(paths: readonly string[], confirmedUnsaved:
       if (decision.kind === 'git') {
         await removeWorktreeDurably(path, decision.sourceRepo, { branch: f.branch, reason: 'removed from Settings', lossConfirmed: confirmed.has(path) })
       } else {
-        await removePlainDirectory(path)
+        await removePlainDirectory(path, { lossConfirmed: confirmed.has(path) })
       }
       result.removed.push(path)
     } catch (e) {

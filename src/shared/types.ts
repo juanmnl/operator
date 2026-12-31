@@ -432,6 +432,10 @@ export interface ReapEntry {
   mergedByPatch?: boolean
   /** Its provenance was written by the boot backfill. */
   backfilled?: boolean
+  /** Why no removal is possible, whatever is confirmed: another checkout is inside it. */
+  blocked?: string
+  /** Why it could not be checked for another checkout. A person can confirm the removal. */
+  unchecked?: string
 }
 
 export interface ReapPlan {

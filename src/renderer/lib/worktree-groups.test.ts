@@ -35,6 +35,7 @@ describe('selection', () => {
 
   it('never selects a live-claimed row', () => {
     expect(isSelectable(entry({ live: true }))).toBe(false)
+    expect(isSelectable(entry({ blocked: 'it contains a nested checkout (/w/x/.git)' }))).toBe(false)
     expect([...toggleGroup(new Set(), group)].sort()).toEqual(['/w/1', '/w/2'])
   })
 
@@ -116,6 +117,16 @@ describe('canRescue — where the Rescue action is offered', () => {
   it('the row says where it was rescued to', () => {
     expect(unsavedLabel(entry({ uncommitted: 2, rescuedTo: '/Users/x/.operator/rescued/w-2026-09-25' })))
       .toBe('2 uncommitted files · rescued to ~/.operator/rescued/w-2026-09-25')
+  })
+})
+
+describe('another checkout inside the folder (Review #6533 V2)', () => {
+  it('says that it blocks the removal, and that a folder could not be checked', () => {
+    expect(unsavedLabel(entry({ blocked: 'it contains a nested checkout (/w/x/.git)' }))).toBe('Cannot be removed here: it contains a nested checkout (/w/x/.git)')
+    const unchecked = entry({ unchecked: 'cannot read /w/x', needsUnsavedConfirm: true })
+    expect(unsavedLabel(unchecked)).toBe('not checked for another checkout inside it (cannot read /w/x)')
+    expect(unsavedConsequence([unchecked]).replace(/\u00a0/g, ' ')).toBe('A checkout inside a folder that could not be checked is deleted with it.')
+    expect(classLabel(unchecked)).toBe('Merged')
   })
 })
 

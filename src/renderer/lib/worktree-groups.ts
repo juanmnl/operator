@@ -34,8 +34,8 @@ export function groupWorktrees(entries: readonly ReapEntry[]): WorktreeGroup[] {
     .sort((a, b) => (a.key === '' ? 1 : 0) - (b.key === '' ? 1 : 0) || b.bytes - a.bytes || a.label.localeCompare(b.label))
 }
 
-/** A row with a lane open in it can never be selected. */
-export const isSelectable = (e: ReapEntry): boolean => !e.live
+/** A row with a lane open in it can never be selected, nor one that every removal refuses. */
+export const isSelectable = (e: ReapEntry): boolean => !e.live && !e.blocked
 
 /** Select-all for one group: selects every selectable row, or clears them all when every one is
  *  already selected. Rows outside the group keep their state. */
@@ -62,6 +62,7 @@ export const isDetached = (e: ReapEntry): boolean => e.branch === 'HEAD'
 
 /** What would be lost, in words, for the row and the confirm list. */
 export function unsavedLabel(e: ReapEntry): string {
+  if (e.blocked) return `Cannot be removed here: ${e.blocked}`
   if (!e.unsavedKnown) return 'Unsaved work unknown — git cannot read it'
   const parts: string[] = []
   if (e.uncommitted) {
@@ -74,6 +75,7 @@ export function unsavedLabel(e: ReapEntry): string {
     parts.push(isDetached(e) ? `${n} on a detached HEAD, on no branch` : `${n} on no other branch or remote`)
   }
   if (e.submoduleCommits) parts.push(submoduleCommitsText(e.submoduleCommits))
+  if (e.unchecked) parts.push(`not checked for another checkout inside it (${e.unchecked})`)
   if (e.removedWithoutGit) parts.push('git does not recognise it as a worktree')
   if (e.rescuedTo && parts.length) parts.push(`rescued to ${e.rescuedTo.replace(/^.*\/\.operator\//, '~/.operator/')}`)
   return parts.length ? parts.join(' · ') : 'No unsaved work'
@@ -105,6 +107,7 @@ export function unsavedConsequence(rows: readonly ReapEntry[]): string {
   if (unknown.length) {
     out.push(`Git cannot say what ${unknown.length === 1 ? 'one folder holds' : `${unknown.length} folders hold`}; ${unknown.length === 1 ? 'it is' : 'they are'} deleted outright, and anything not already on a branch is lost.`)
   }
+  if (rows.some((r) => r.unchecked)) out.push('A checkout inside a folder that could not be checked is deleted with\u00a0it.')
   if (rows.some((r) => r.unsavedCommits && !isDetached(r))) out.push('Commits on a named branch stay on that branch.')
   return out.join(' ')
 }
@@ -126,7 +129,7 @@ const CLASS_LABEL: Record<ReapClass, string> = {
 export function classLabel(e: ReapEntry): string {
   if (e.cls === 'debris' && !e.auto) return 'Small folder, not a worktree'
   // Clean is said only when git answered, and the row beside it names no unsaved work.
-  if (e.cls === 'merged-clean' && (!e.unsavedKnown || e.submoduleCommits)) return 'Merged'
+  if (e.cls === 'merged-clean' && (!e.unsavedKnown || e.submoduleCommits || e.unchecked)) return 'Merged'
   // Merged by patch is a NOTE on the class, never a replacement for it (Review finding 8): on a live
   // or unattributed row the class is the reason it cannot be removed. Only "Not merged", which it
   // contradicts, gives way.
