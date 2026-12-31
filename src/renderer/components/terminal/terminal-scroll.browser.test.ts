@@ -105,6 +105,44 @@ describe.skipIf(!findChromium())('a scrolled-up terminal, in Chromium', { concur
       })
     }
 
+    // Review 2 of the scroll hold, R1: pixels left over from an earlier gesture.
+    it('touches of 1 px with 0.4 s and a new line between: the lane is still followed', async ({ page }) => {
+      expect(await page.evaluate(async () => {
+        await lab.fill(500)
+        for (let i = 0; i < 20; i++) { lab.wheel(-1, {}, 400); await lab.feed('later\r\n'); await lab.frames(1) }
+        return lab.view().up
+      })).toBe(0)
+    })
+
+    it('13 px up, a pause of 5 s, then 1 px up: the lane is still followed', async ({ page }) => {
+      expect(await page.evaluate(async () => {
+        await lab.fill(500)
+        lab.wheel(-13); lab.wheel(-1, {}, 5000)
+        await lab.feed('later\r\n'.repeat(30)); await lab.frames()
+        return lab.view().up
+      })).toBe(0)
+    })
+
+    for (const px of [27, 28]) {
+      for (const back of ['typing', 'returning to the lane'] as const) {
+        it(`${px} px up, back at the bottom by ${back}, then 1 px up at once: the lane is still followed`, async ({ page }) => {
+          await page.mouse.click(300, 100)
+          const up = await page.evaluate(async (px) => { await lab.fill(500); lab.wheel(-px); await lab.frames(); return lab.view().up }, px)
+          expect(up).toBe(1)
+          if (back === 'typing') await page.keyboard.press('a')
+          else await page.evaluate(async () => { lab.show({ active: false }); lab.show({ active: true }); await new Promise((r) => setTimeout(r, 200)) })
+          const after = await page.evaluate(async () => {
+            await lab.frames()
+            const before = lab.view().up
+            lab.wheel(-1)
+            await lab.feed('later\r\n'.repeat(30)); await lab.frames()
+            return [before, lab.view().up]
+          })
+          expect(after).toEqual([0, 0])
+        })
+      }
+    }
+
     it('scrolling down reaches the exact bottom, and new output is followed again', async ({ page }) => {
       await page.evaluate(async () => { await lab.fill(500); await lab.gesture(-6, 30, 40); await lab.gesture(12, 100, 40); await lab.feed('one more\r\n'); await lab.frames() })
       expect((await view(page)).up).toBe(0)
