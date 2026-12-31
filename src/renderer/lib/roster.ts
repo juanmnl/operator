@@ -172,7 +172,7 @@ const REPLY_PROTOCOL =
  *  Operator" would be the wrong half of the plane for it (see its own paragraph below). */
 const REPORT_ARTIFACTS =
   `\nWhen you finish a piece of work, call \`mcp__operator__report\` with a summary, the taskId if ` +
-  `the work came from a task, and the result itself in \`artifacts\` as content rather than a path: ` +
+  `the work came from a task (the ref in its message's header, e.g. "task 3f9a2c1d"), and the result itself in \`artifacts\` as content rather than a path: ` +
   `a file you write lives in your checkout and every other lane has a different one, so they cannot ` +
   `read a path. Still write the file when your brief names one; the file is for the user, and the ` +
   `report is what other lanes can read. Keep the report short: lead with the result, then what ` +
@@ -186,7 +186,7 @@ const REPORT_ARTIFACTS =
 const REPORT_TASK_STATUS =
   `\nWhen a task you were given is finished, call \`mcp__operator__task_status\`(id, 'done') at that ` +
   `point rather than at the end of your session, which is the only other moment Operator can infer ` +
-  `it. Use 'blocked' if you stopped and cannot continue.`
+  `it. The id is that ref. Use 'blocked' if you stopped and cannot continue.`
 
 /** The coordinator's half: it RECEIVES reports. Worth saying explicitly because its standing
  *  habit is to go hunting for a lane's `*-RESULT.md`, which it cannot read and which is the

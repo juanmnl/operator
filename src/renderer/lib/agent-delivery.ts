@@ -9,6 +9,8 @@
 // Everything is pure: the decision and the state transition are computed here and applied by the
 // caller, so every threshold can be tested without a pty, a timer, or a live lane.
 
+import { taskRef } from '../../shared/task-ref'
+
 /** Stop delivering at this depth. A chain is human → A (0) → B (1) → A (2) … */
 export const HOP_LIMIT = 6
 /** The cycle brake's window, and how many deliveries a single ordered pair may make inside it. */
@@ -173,9 +175,29 @@ export function truncateForDelivery(text: string): { text: string; truncated: bo
  *  the braces — the actual protection is that a delivered message lands as a `user` turn and the
  *  parser only ever runs on assistant turns (verified: transcript.rs calls parse_* from
  *  apply_assistant only). Without both, a relayed sentinel could be re-parsed on arrival and
- *  amplify itself. */
-export function deliveryPrefix(fromLabel: string): string {
-  return `[Operator · message from ${fromLabel}] `
+ *  amplify itself.
+ *
+ *  `taskId`: the task this message hands over. Its short ref goes AFTER the lane's name, so the start
+ *  of the header, which is all `isWorkPrompt` (shared/prompt-kind) reads, does not change. */
+export function deliveryPrefix(fromLabel: string, taskId?: string): string {
+  return `[Operator · message from ${fromLabel}${taskId ? ` · task ${taskRef(taskId)}` : ''}] `
+}
+
+/** A task as it is typed into a lane, or given to it as its opening brief: the task behind the header
+ *  that carries its ref, which the lane passes to `mcp__operator__report`. `fromLabel` is the lane that
+ *  dispatched it, absent for a task the user queued.
+ *
+ *  THE TASK STAYS WHOLE AT THE END: the dispatch log finds the record of a held or lost message with
+ *  `text.endsWith(record.task)`. A slash command or a `!` line keeps no header, because Claude Code
+ *  reads them as one only at the start of the prompt. */
+export function taskMessage(task: { id: string; text: string }, fromLabel?: string): string {
+  if (/^[/!]/.test(task.text)) return task.text
+  return (fromLabel ? deliveryPrefix(fromLabel, task.id) : `[Operator · task ${taskRef(task.id)}] `) + task.text
+}
+
+/** Several queued tasks as one message, each with its own ref. */
+export function taskListMessage(tasks: ReadonlyArray<{ id: string; text: string }>): string {
+  return `Please work through these tasks:\n${tasks.map((t, i) => `${i + 1}. [task ${taskRef(t.id)}] ${t.text}`).join('\n')}`
 }
 
 /** Decide whether to deliver, and return the state as it would be afterwards.

@@ -44,6 +44,14 @@ export function isQueued(t: ProjectTask): boolean {
   return statusOf(t) === 'queued'
 }
 
+/** `tasks` with `task` added; or, when a task with its id is there already, put in that one's place,
+ *  open again and with its own creation time. An approval, a retry or a route delivers the task its
+ *  record names, so it must not leave a second copy beside the first. */
+export function withTask(tasks: readonly ProjectTask[] | undefined, task: ProjectTask): ProjectTask[] {
+  if (!tasks?.some((t) => t.id === task.id)) return [...(tasks ?? []), task]
+  return tasks.map((t) => (t.id === task.id ? { ...task, createdAt: t.createdAt } : t))
+}
+
 /** Closed out, either way: finished, or its run ended without us seeing it finish. Neither is
  *  actionable, and both should stay out of "what's left to do". */
 export function isClosed(t: ProjectTask): boolean {

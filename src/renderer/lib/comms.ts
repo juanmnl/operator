@@ -113,6 +113,11 @@ export function headline(summary: string, max = 120): string {
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
 }
 
+/** The record of a dispatch its sender carries over the bus: the first line only. */
+export function busRecord(d: { id: string; at: string; fromRoleId?: string; toRoleId: string; task: string; taskId: string }): DispatchRecord {
+  return { ...d, task: headline(d.task, 200), outcome: 'sent', overBus: true }
+}
+
 export function reportState(r: ArtifactReport): ReportState {
   return r.deliveredAt || r.ackedAt ? 'delivered' : 'written'
 }

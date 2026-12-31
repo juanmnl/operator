@@ -442,6 +442,10 @@ export function registerIpc(d: Deps): void {
       return { removed: result.removed, failed: result.failed, bytesFreed: result.bytesFreed, dryRun: result.dryRun, plan: result.plan }
     },
     worktreeDiff: (path, base) => wt.worktreeDiff(path, base),
+    workMergedHeads: async (projectId, heads) => {
+      const project = (await store.loadProjects()).find((p) => (p as { id?: unknown })?.id === projectId) as { path?: unknown } | undefined
+      return typeof project?.path === 'string' && Array.isArray(heads) ? wt.mergedHeads(project.path, heads) : { merged: {} }
+    },
     worktreeCommit: async (path, message) => {
       try { return { ok: true, sha: await wt.commitAll(path, message) } } catch (e) { return { ok: false, error: String(e) } }
     },

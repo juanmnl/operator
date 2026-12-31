@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   HOP_LIMIT, PAIR_WINDOW_MS, PAIR_MAX_IN_WINDOW, PAIR_SUSPEND_MS, DELIVER_MAX_CHARS,
-  emptyDeliveryState, evaluateDelivery, truncateForDelivery, deliveryPrefix, resetChainFor,
+  emptyDeliveryState, evaluateDelivery, truncateForDelivery, deliveryPrefix, taskMessage, taskListMessage, resetChainFor,
   chatterPausedFrom, LANE_SEND_LIMIT, laneKey,
   type DeliveryState,
 } from './agent-delivery'
@@ -225,6 +225,16 @@ describe('the delivered prefix cannot be re-parsed as a directive', () => {
   })
   it('names the sender, so a relayed message never reads as the recipient\'s own thought', () => {
     expect(deliveryPrefix('Research')).toContain('Research')
+  })
+  it('carries the ref of the task after the sender\'s name, once, with the task whole at the end', () => {
+    const task = { id: '3f9a2c1d-0b1c-4e0a-9d2f-5a6b7c8d9e0f', text: 'Fix it\nand test it' }
+    expect(taskMessage(task, 'Operator')).toBe('[Operator · message from Operator · task 3f9a2c1d] Fix it\nand test it')
+    expect(taskMessage(task)).toBe('[Operator · task 3f9a2c1d] Fix it\nand test it')
+    expect(taskListMessage([task, { id: 'b0b0b0b0-1', text: 'Second' }]))
+      .toBe('Please work through these tasks:\n1. [task 3f9a2c1d] Fix it\nand test it\n2. [task b0b0b0b0] Second')
+  })
+  it('leaves a slash command and a shell line as they are: Claude Code reads them only at the start', () => {
+    for (const text of ['/compact', '!npm test']) expect(taskMessage({ id: '3f9a2c1d', text }, 'Operator')).toBe(text)
   })
 })
 

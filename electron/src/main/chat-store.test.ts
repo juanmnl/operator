@@ -113,6 +113,9 @@ describe('ArtifactStore', () => {
     s.insertReport('2026-12-07T10:40:00.000Z', 't40', 'p1', 'code', 'task-1', 'names the task', '[]')
     expect(s.hasReportSince({ ...q, terminalIds: [] })).toBe(true)
     expect(s.hasReportSince({ ...q, terminalIds: [], taskId: null })).toBe(false)
+    s.insertReport('2026-12-07T10:30:00.000Z', 't40', 'p1', 'code', '3f9a2c1d', 'by its ref', '[]')
+    expect(s.hasReportSince({ ...q, terminalIds: [], taskId: '3f9a2c1d-0000-4000-8000-000000000001' })).toBe(true)
+    expect(s.hasReportSince({ ...q, terminalIds: [], taskId: '77aa00ff-0000-4000-8000-000000000001' })).toBe(false)
     s.close()
   })
 })
@@ -294,6 +297,21 @@ describe('ArtifactStore — the one-time delivered backfill', () => {
     expect(app.listReports(10).map((r) => r.summary)).toEqual(['filed in the window', 'history'])
     lane.close()
     app.close()
+  })
+
+  it('a report filed before the branch and commit columns has neither, and an older process can still file one', () => {
+    const path = join(SANDBOX, 'no-head.db')
+    const raw = new Database(path)
+    raw.exec(`CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, terminal_id TEXT NOT NULL, project_id TEXT,
+              role_id TEXT, task_id TEXT, summary TEXT NOT NULL, artifacts TEXT NOT NULL DEFAULT '[]', seen INTEGER NOT NULL DEFAULT 0);`)
+    const insert = `INSERT INTO reports (at, terminal_id, project_id, summary) VALUES ('2026-12-01T00:00:00Z', 't1', 'p', ?)`
+    raw.prepare(insert).run('before')
+    const store = new ArtifactStore(path)
+    raw.prepare(insert).run('from an older build')
+    raw.close()
+    expect(store.listProjectReports('p', 10).map((r) => [r.summary, r.branch, r.head]))
+      .toEqual([['from an older build', undefined, undefined], ['before', undefined, undefined]])
+    store.close()
   })
 
   it('a db already at user_version 1 is skipped SILENTLY — the migration never runs twice', () => {
@@ -590,6 +608,20 @@ describe('ArtifactStore — expiring unanswered dispatch requests', () => {
     const id = aged('review', ArtifactStore.DISPATCH_TTL_MS + 1_000)
     store.openDispatches()
     expect(store.dispatchVerdict(id)).not.toBeNull()
+  })
+
+  it('prunes answered requests after a week, never an open one, and does not give an id out again', () => {
+    const DAY = 24 * 60 * 60 * 1000
+    const [old, recent, open] = [aged('code', 8 * DAY), aged('code', 6 * DAY), aged('code', 8 * DAY)]
+    for (const id of [old, recent]) store.answerDispatch(id, { outcome: 'send' })
+    store.pruneDispatches()
+    expect([old, recent].map((id) => store.dispatchVerdict(id)?.outcome)).toEqual([undefined, 'send'])
+    expect(store.openDispatches().map((r) => r.id)).not.toContain(open)
+    expect(store.dispatchVerdict(open)?.outcome).toBe('refused')
+    const last = aged('code', 8 * DAY)
+    store.answerDispatch(last, { outcome: 'send' })
+    store.pruneDispatches()
+    expect(aged('code', 0)).toBeGreaterThan(last)
   })
 
   it('expires past the SERVER\'s timeout, never inside it', () => {

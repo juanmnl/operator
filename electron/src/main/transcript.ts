@@ -36,7 +36,7 @@ import { descriptorExpected, type GateLane } from './write-gate'
 // derived rather than restated, and that has to include the payload shapes: a session this
 // module builds must satisfy the same `AgentSession` the UI destructures.
 import type { AgentSession, NarrationEntry, ActivityEntry, TodoItem } from '../../../src/shared/types'
-import { isWorkPrompt } from '../../../src/shared/prompt-kind'
+import { isWorkPrompt, withoutTaskHeader } from '../../../src/shared/prompt-kind'
 
 /** Narration entries retained per session in the LIVE payload. The durable history is the chat
  *  store's job; this is the tail the UI renders without a query. */
@@ -1117,7 +1117,7 @@ export class Track {
     // The summary is the FIRST real prompt. An injected turn must not claim it, or every
     // session is titled with Operator's own dev-server preamble.
     if (!this.summary && !injected) {
-      const line = firstLine(text, 60)
+      const line = firstLine(withoutTaskHeader(text), 60)
       if (line) { this.summary = line; this.dirty = true }
     }
     if (injected) return

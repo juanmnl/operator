@@ -82,11 +82,11 @@ const shortId = () => (BigInt(Date.now()) * 1000000n & 0xffffffn).toString(16)
  *
  *  `null` when nothing resolves, and the caller falls back to HEAD: a lane on a stale base beats
  *  a launch that fails. */
-async function defaultBase(root: string): Promise<string | null> {
-  const named = (await gitOk(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.split('/').pop()
+async function defaultBase(root: string, run = gitOk): Promise<string | null> {
+  const named = (await run(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.split('/').pop()
   for (const name of [named, 'main', 'master'].filter((n): n is string => !!n)) {
-    if (await gitOk(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]) != null) return name
-    if (await gitOk(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${name}`]) != null) return `origin/${name}`
+    if (await run(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]) != null) return name
+    if (await run(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${name}`]) != null) return `origin/${name}`
   }
   return null
 }
@@ -1233,6 +1233,29 @@ export async function discardBranch(worktreePath: string, sourceRoot: string, br
   if (lane.stopLane) await lane.stopLane()
   await removeWorktree(worktreePath, sourceRoot, { lossConfirmed: true }).catch(() => {})
   await gitOk(sourceRoot, ['branch', '-D', branch])
+}
+
+/** Which of these commits the project's main branch contains: what `git merge-base --is-ancestor` says of
+ *  each, asked for all of them at once. A commit the repository does not have, and anything that is not a
+ *  full commit id, is left out: unknown, not unmerged. `error` when git did not answer.
+ *
+ *  It says "contained", which is not always "this work was merged": a branch without commits of its own is
+ *  contained from the start, and one merged by squash or rebase never is. */
+export interface MergedHeads { base?: string; merged: Record<string, boolean>; error?: string }
+export const MERGED_MAX_HEADS = 1000
+export async function mergedHeads(root: string, heads: readonly unknown[]): Promise<MergedHeads> {
+  const ids = [...new Set(heads.filter((h): h is string => typeof h === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(h)))].slice(0, MERGED_MAX_HEADS)
+  if (!ids.length) return { merged: {} }
+  try {
+    const base = await defaultBase(root, diffGitOk)
+    if (!base) return { merged: {} }
+    const ref = `refs/${base.startsWith('origin/') ? 'remotes' : 'heads'}/${base}`
+    const lines = async (args: string[]) => new Set((await diffGit(root, ['rev-list', '--ignore-missing', ...args, '--'])).split('\n').filter(Boolean))
+    const [known, outside] = await Promise.all([lines(['--no-walk', ...ids]), lines([...ids, `^${ref}`])])
+    return { base, merged: Object.fromEntries(ids.filter((id) => known.has(id)).map((id) => [id, !outside.has(id)])) }
+  } catch (e) {
+    return { merged: {}, error: e instanceof Error ? e.message : String(e) }
+  }
 }
 
 /** Does this path still exist AS A DIRECTORY? Deliberately not `worktreeStatus`, which conflates

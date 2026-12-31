@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isWorkPrompt, replyPrefix, unwrapBusMessage } from './prompt-kind'
+import { isWorkPrompt, replyPrefix, unwrapBusMessage, withoutTaskHeader } from './prompt-kind'
 
 // Shapes taken from real transcripts (2026-09-25/27): a bus message arrives wrapped, in an
 // `enqueue`/`remove` record's content and in the user record that follows a `dequeue`.
@@ -11,6 +11,10 @@ describe('isWorkPrompt', () => {
     expect(isWorkPrompt('fix the flaky test')).toBe(true)
     expect(isWorkPrompt(bus('[Operator · message from Operator] Build the retire path'))).toBe(true)
     expect(isWorkPrompt(asUserRecord('[Operator · message from Operator] Build it'))).toBe(true)
+    // With the ref of its task, and a task the user queued.
+    expect(isWorkPrompt('[Operator · message from Operator · task 3f9a2c1d] Build it')).toBe(true)
+    expect(isWorkPrompt(asUserRecord('[Operator · message from Operator · task 3f9a2c1d] Build it'))).toBe(true)
+    expect(isWorkPrompt('[Operator · task 3f9a2c1d] Build it')).toBe(true)
   })
 
   it('Operator notices and replies are not, on the pty and over the bus', () => {
@@ -22,6 +26,14 @@ describe('isWorkPrompt', () => {
 
   it('a bus message from outside Operator counts as work: unknown origin keeps the lane', () => {
     expect(isWorkPrompt(bus('please also update the docs'))).toBe(true)
+  })
+
+  it('withoutTaskHeader takes off only a header with a ref', () => {
+    expect(withoutTaskHeader('[Operator · message from Operator · task 3f9a2c1d] Build it')).toBe('Build it')
+    expect(withoutTaskHeader('[Operator · task 3f9a2c1d] Build it')).toBe('Build it')
+    for (const text of ['[Operator · message from Operator] Build it', '[Operator] Code is idle now.', 'Build [Operator · task 3f9a2c1d] it']) {
+      expect(withoutTaskHeader(text)).toBe(text)
+    }
   })
 
   it('unwrapBusMessage returns plain text unchanged', () => {

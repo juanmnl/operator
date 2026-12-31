@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, afterAll } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { describe, it, expect, beforeEach, afterAll, afterEach } from 'vitest'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -334,5 +334,130 @@ describe('callerFromSessions — terminal id AND the lane\'s own session or dire
   it('keeps what the environment already said, and narrows by it', async () => {
     const { callerFromSessions } = await import('./mcp-serve')
     expect(callerFromSessions('t2', { projectId: 'uwazi', roleId: null }, rows, { cwd: '/w/uwazi_app' })).toEqual({ projectId: 'uwazi', roleId: 'design' })
+  })
+})
+
+describe('the task of a report and of a status', () => {
+  const OLDER = '3f9a2c1d-0000-4000-8000-000000000001'
+  const NEWER = '77aa00ff-0000-4000-8000-000000000002'
+  const OTHERS = 'c0ffee00-0000-4000-8000-000000000003'
+  beforeEach(() => store.noteTasks([
+    { id: 'p1', tasks: [{ id: OLDER, text: 'a' }, { id: NEWER, text: 'b' }] },
+    { id: 'p2', tasks: [{ id: OTHERS, text: 'c' }] },
+  ]))
+  const report = (taskId?: string) => {
+    const said = textOf(call('report', { summary: 'done', ...(taskId === undefined ? {} : { taskId }) }))
+    const id = Number(/#(\d+)/.exec(said.text)![1])
+    return { ...said, stored: store.getReport(id)!.taskId }
+  }
+  const status = (id: string) => {
+    const said = textOf(call('task_status', { id, status: 'done' })).text
+    return { said, stored: store.pendingStatus().at(-1)!.taskId }
+  }
+
+  it('is found by the ref and by the full id, also for the older of two open tasks', () => {
+    for (const given of ['3f9a2c1d', 'task 3F9A2C1D', OLDER]) {
+      const r = report(given)
+      expect(r.stored, given).toBe(OLDER)
+      expect(r.text).not.toContain('linked to no task')
+      expect(status(given).stored, given).toBe(OLDER)
+    }
+    expect(report('77aa00ff').stored).toBe(NEWER)
+  })
+
+  it('a report without one is accepted', () => {
+    expect(report()).toMatchObject({ isError: false, stored: undefined })
+    expect(report().text).not.toContain('linked to no task')
+  })
+
+  it('a ref of another project or an unknown one files the report without a task, and says the same of both', () => {
+    for (const given of ['c0ffee00', OTHERS, 'deadbeef']) {
+      const r = report(given)
+      expect(r, given).toMatchObject({ isError: false, stored: undefined })
+      expect(r.text).toContain(`It is linked to no task: "${given}" is not a task of this project.`)
+      const s = status(given)
+      expect(s.stored).toBe(given)
+      expect(s.said).toContain('no task was marked')
+    }
+  })
+
+  it('a ref that two tasks share names neither, and a caller outside any project names none', () => {
+    const TWIN = '3f9a2c1d-0000-4000-8000-00000000000f'
+    store.noteTasks([{ id: 'p9', tasks: [{ id: OLDER }, { id: TWIN }] }])
+    expect(store.resolveTask('p9', '3f9a2c1d')).toBeNull()
+    expect(store.resolveTask('p9', TWIN)).toBe(TWIN)
+    expect(store.resolveTask(null, OLDER)).toBeNull()
+  })
+
+  it('still names a task that was removed from the project since', () => {
+    store.noteTasks([{ id: 'p1', tasks: [] }])
+    expect(report('3f9a2c1d').stored).toBe(OLDER)
+  })
+
+  it('reads a ref that an MCP server of an older build stored as it was passed', () => {
+    const id = store.insertReport('2026-12-30T10:00:00.000Z', 't3', 'p1', 'code', '3f9a2c1d', 's', '[]', 'operator')
+    const other = store.insertReport('2026-12-30T10:00:00.000Z', 't3', 'p1', 'code', 'c0ffee00', 's', '[]', 'operator')
+    expect(store.getReport(id)!.taskId).toBe(OLDER)
+    expect(store.getReport(other)!.taskId).toBe('c0ffee00')
+  })
+})
+
+describe('the branch and commit of a report', () => {
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8' }).trim()
+  const stamped = (laneCwd: string | undefined) => {
+    if (laneCwd === undefined) delete process.env.OPERATOR_LANE_CWD
+    else process.env.OPERATOR_LANE_CWD = laneCwd
+    try {
+      // What the lane says about either is not read.
+      const said = textOf(call('report', { summary: 'on branch liar at deadbeef', branch: 'liar', head: 'deadbeef' })).text
+      const { branch, head } = store.getReport(Number(/#(\d+)/.exec(said)![1]))!
+      return { branch, head }
+    } finally {
+      delete process.env.OPERATOR_LANE_CWD
+    }
+  }
+  const none = { branch: undefined, head: undefined }
+  let repo: string
+  beforeEach(() => {
+    repo = realpathSync(mkdtempSync(join(tmpdir(), 'operator-head-')))
+    git(repo, 'init', '-q', '-b', 'operator/x')
+  })
+  afterEach(() => rmSync(repo, { recursive: true, force: true }))
+
+  it('are those of the lane\'s own folder', () => {
+    expect(stamped(repo)).toEqual(none) // no commit yet
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'one')
+    const head = git(repo, 'rev-parse', 'HEAD')
+    expect(stamped(repo)).toEqual({ branch: 'operator/x', head })
+    process.env.GIT_DIR = '/nowhere'
+    try { expect(stamped(repo)).toEqual({ branch: 'operator/x', head }) } finally { delete process.env.GIT_DIR }
+    git(repo, 'checkout', '-q', '--detach')
+    expect(stamped(repo)).toEqual({ branch: undefined, head })
+    expect(textOf(call('read_report', { id: store.listProjectReports('p1', 1)[0].id })).text).toContain(`on no branch at commit ${head}.`)
+  })
+
+  it('are absent without a repository, for a folder that is gone, and when the lane\'s folder is not known', () => {
+    const plain = join(SANDBOX, 'plain')
+    mkdirSync(plain, { recursive: true })
+    writeFileSync(join(plain, 'a.txt'), 'x')
+    expect(stamped(plain)).toEqual(none)
+    expect(stamped(join(SANDBOX, 'gone'))).toEqual(none)
+    // This process runs in a repository, and that is not the lane's folder.
+    expect(git(process.cwd(), 'rev-parse', 'HEAD')).toMatch(/^[0-9a-f]{40}$/)
+    expect(stamped(undefined)).toEqual(none)
+  })
+})
+
+describe('the verdict of a report', () => {
+  it('is stored when it is one of the two, and anything else is left out and said', () => {
+    const filed = (verdict?: unknown) => {
+      const { text, isError } = textOf(call('report', { summary: 'reviewed', ...(verdict === undefined ? {} : { verdict }) }))
+      const id = Number(/#(\d+)/.exec(text)![1])
+      return { isError, stored: store.getReport(id)!.verdict, told: text.includes('No verdict was stored'), read: textOf(call('read_report', { id })).text }
+    }
+    expect(filed('pass')).toMatchObject({ isError: false, stored: 'pass', told: false, read: expect.stringContaining('Verdict: pass.') })
+    expect(filed('changes')).toMatchObject({ stored: 'changes', told: false })
+    expect(filed()).toMatchObject({ isError: false, stored: undefined, told: false, read: expect.not.stringContaining('Verdict') })
+    for (const wrong of ['HOLD', '', 1]) expect(filed(wrong), String(wrong)).toMatchObject({ isError: false, stored: undefined, told: true })
   })
 })

@@ -22,16 +22,16 @@ function bodyOf(name: string): string {
 describe('queued dispatches keep who dispatched them (review M3)', () => {
   it('addProjectTask takes fromRoleId and stamps it on the task', () => {
     const add = bodyOf('addProjectTask')
-    expect(add).toMatch(/source\?: ProjectTask\['source'\], fromRoleId\?: string\)/)
+    expect(add).toMatch(/source\?: ProjectTask\['source'\], fromRoleId\?: string, id\?: string\)/)
     expect(add).toContain('...(fromRoleId ? { fromRoleId } : {})')
   })
 
   it('every queue path in the dispatch delivery passes it', () => {
     const calls = src.match(/\baddTask\([^)]*\)/g) ?? []
     expect(calls.length).toBeGreaterThanOrEqual(2) // the plain queue/failed launch, and the retire's queued task
-    for (const c of calls) expect(c).toMatch(/, taskFrom\)$/)
+    for (const c of calls) expect(c).toMatch(/, taskFrom, taskId\)$/)
     // And the running ones take the same value, not the live tab's role.
-    for (const c of src.match(/\baddRunning\([^\n]*/g) ?? []) expect(c).toMatch(/, taskFrom\)/)
+    for (const c of src.match(/\baddRunning\([^\n]*/g) ?? []) expect(c).toMatch(/, taskFrom, taskId\)/)
   })
 
   it('the dispatcher comes from the record first, then the sending tab', () => {

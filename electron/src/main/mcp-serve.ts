@@ -10,10 +10,12 @@
 // silently — no output, no error, no exit code. Notarizing and stapling is therefore load-
 // bearing for this file, not release polish.
 import { createInterface } from 'node:readline'
+import { execFileSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { ArtifactStore, type ArtifactReport } from './chat-store'
+import { gitEnv } from './worktree'
 import { evaluateWorktreeDone } from './worktree-reap'
 import { COORDINATOR_ROLE_IDS } from '../../../src/renderer/lib/dispatch'
 import { headline } from '../../../src/renderer/lib/comms'
@@ -126,6 +128,22 @@ export function callerFromSessions(
   }
 }
 
+/** The branch and commit of the lane's own folder, for its report. Read by Operator from the folder it
+ *  launched the lane in, and never taken from the lane or from where this process happens to run: without
+ *  that folder there is no answer. `branch` is null when HEAD is detached; both are null outside a
+ *  repository, before a first commit, and when git does not answer. A report never waits longer. */
+export function laneHead(cwd: string | undefined): { branch: string | null; head: string | null } {
+  const git = (...args: string[]): string | null => {
+    try {
+      return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 3_000, stdio: ['ignore', 'pipe', 'ignore'], env: gitEnv({ GIT_OPTIONAL_LOCKS: '0' }) }).trim() || null
+    } catch {
+      return null
+    }
+  }
+  const head = cwd && existsSync(cwd) ? git('rev-parse', '--verify', '--quiet', 'HEAD') : null
+  return { head, branch: head ? git('symbolic-ref', '--quiet', '--short', 'HEAD') : null }
+}
+
 const textResult = (text: string) => ({ content: [{ type: 'text', text }] })
 const errorResult = (text: string) => ({ content: [{ type: 'text', text }], isError: true })
 
@@ -164,6 +182,8 @@ export function formatReport(report: ArtifactReport, previouslyReadAt?: string |
   const lines = [
     `Report #${report.id} from ${from} (terminal ${report.terminalId}), filed ${report.at}`
       + (report.taskId ? `, for task ${report.taskId}` : ', for no task') + '.',
+    ...(report.head ? [`The lane's folder was ${report.branch ? `on branch ${report.branch}` : 'on no branch'} at commit ${report.head}.`] : []),
+    ...(report.verdict ? [`Verdict: ${report.verdict}.`] : []),
     previouslyReadAt ? `Already read at ${previouslyReadAt}.` : 'Marked as read now.',
     '',
     'Summary:',
@@ -197,6 +217,11 @@ function listLine(r: ArtifactReport): string {
   return `#${r.id}  ${r.at}  ${from}  ${r.ackedAt ? 'read' : 'unread'}  ${headline(r.summary, 100)}`
 }
 
+/** How a lane finds the task it is working on. Said by both tools that take one. */
+const WHERE_THE_REF_IS =
+  'the short ref after `task` in the header of the message that gave it to you, e.g. `3f9a2c1d` in '
+  + '`[Operator · message from Operator · task 3f9a2c1d]`. The full task id works too.'
+
 const TOOLS = [
   {
     name: 'report',
@@ -209,7 +234,11 @@ const TOOLS = [
       type: 'object',
       properties: {
         summary: { type: 'string', description: 'What you did and what came of it, in prose.' },
-        taskId: { type: 'string', description: 'The task this answers, if it came from one.' },
+        taskId: { type: 'string', description: `The task this answers: ${WHERE_THE_REF_IS} Leave it out if the message has none.` },
+        verdict: {
+          type: 'string', enum: ['pass', 'changes'],
+          description: 'Only for a review or a check of other work: `pass` when it can go ahead as it is, `changes` when something has to change first. Leave it out of any other report.',
+        },
         artifacts: {
           type: 'array',
           description: 'Named blobs of CONTENT (not paths).',
@@ -292,7 +321,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'The task id.' },
+        id: { type: 'string', description: `The task: ${WHERE_THE_REF_IS}` },
         status: { type: 'string', enum: ['queued', 'running', 'done', 'blocked'] },
       },
       required: ['id', 'status'],
@@ -360,12 +389,16 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
       if (!summary) {
         return errorResult('`summary` is required — a report with nothing in it is the silence this tool exists to remove.')
       }
-      const taskId = typeof args.taskId === 'string' ? args.taskId : null
+      // ONLY A TASK OF THIS PROJECT IS STORED. Anything else a lane passes would be read later as a
+      // link, so the report is filed without one and the lane is told.
+      const given = typeof args.taskId === 'string' ? args.taskId.trim() : ''
+      const taskId = given ? store.resolveTask(caller.projectId, given) : null
+      const verdict = args.verdict === 'pass' || args.verdict === 'changes' ? args.verdict : null
       const artifactsJson = Array.isArray(args.artifacts) ? JSON.stringify(args.artifacts) : '[]'
       // Addressed: a lane's report is for its project's coordinator. `to_role` was never written, so
       // a report had a project but no addressee (X3). The coordinator's own report names nobody.
       const toRole = caller.roleId && !COORDINATOR_ROLE_IDS.includes(caller.roleId) ? 'operator' : null
-      const id = store.insertReport(at, caller.terminalId, caller.projectId, caller.roleId, taskId, summary, artifactsJson, toRole)
+      const id = store.insertReport(at, caller.terminalId, caller.projectId, caller.roleId, taskId, summary, artifactsJson, toRole, laneHead((process.env.OPERATOR_LANE_CWD ?? '').trim() || undefined), verdict)
       // CLAIMS ONLY THE INSERT. The old wording — "you do not need to relay it" — asserted that
       // someone would read this, and for the whole life of the Electron shell nobody could: there
       // was no UI consumer at all, so a landed report was exactly as invisible as a lost one. A
@@ -374,7 +407,9 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
       return textResult(
         `Saved as report #${id} in Operator's store. That is the write, not a read receipt — a line `
         + `announcing it is typed into the coordinator the next time it is between turns, and the report `
-        + `is marked delivered once that line has gone in. The full text stays in the project Comms log.`,
+        + `is marked delivered once that line has gone in. The full text stays in the project Comms log.`
+        + (given && !taskId ? ` It is linked to no task: "${given.slice(0, 80)}" is not a task of this project.` : '')
+        + (args.verdict != null && !verdict ? ' No verdict was stored: it is either `pass` or `changes`.' : ''),
       )
     }
 
@@ -417,8 +452,13 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
       const status = typeof args.status === 'string' ? args.status.trim() : ''
       if (!id || !status) return errorResult('`id` and `status` are both required.')
       if (!VALID_STATUS.has(status)) return errorResult('`status` must be one of: queued, running, done, blocked.')
-      store.insertStatus(at, caller.terminalId, caller.projectId, id, status)
-      return textResult(`Task ${id} marked ${status}.`)
+      const taskId = store.resolveTask(caller.projectId, id)
+      // STORED EITHER WAY. The app reads a `done` as "this lane finished" whatever the id is, and it
+      // looks an id that is not resolved here up once more, among this project's tasks only.
+      store.insertStatus(at, caller.terminalId, caller.projectId, taskId ?? id, status)
+      return textResult(taskId
+        ? `Task ${id} marked ${status}.`
+        : `Recorded that this lane says ${status}, but "${id.slice(0, 80)}" is not a task Operator knows in this project, so no task was marked.`)
     }
 
     if (name === 'dispatch' || name === 'reply') {
