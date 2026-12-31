@@ -10,6 +10,7 @@ import { copyFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { operatorDir } from './store'
 import { percentile } from './usage'
+import { givenTaskId, taskRef } from '../../../src/shared/task-ref'
 
 // The renderer's own types — see the note in transcript.ts.
 import type { NarrationEntry, ProjectReply, ArtifactReport, ArtifactStatusEvent, ToolOutputStats } from '../../../src/shared/types'
@@ -241,6 +242,8 @@ function rowToReport(r: Record<string, unknown>): ArtifactReport {
     toRole: (r.to_role as string) ?? undefined,
     deliveredAt: (r.delivered_at as string) ?? undefined,
     ackedAt: (r.acked_at as string) ?? undefined,
+    branch: (r.branch as string) ?? undefined, head: (r.head as string) ?? undefined,
+    verdict: r.verdict === 'pass' || r.verdict === 'changes' ? r.verdict : undefined,
   }
 }
 
@@ -250,6 +253,11 @@ function rowToReport(r: Record<string, unknown>): ArtifactReport {
 function addresseesOf(role: string): string[] {
   return (COORDINATOR_ROLE_IDS as readonly string[]).includes(role) ? [...COORDINATOR_ROLE_IDS] : [role]
 }
+
+/** A report's task, read by its id. An MCP server started by an older build stores what the lane passed,
+ *  which can be the ref: it is read as the one task of the report's own project that has it. */
+const REPORT_TASK = `COALESCE((SELECT MAX(t.task_id) FROM task_refs t WHERE t.project_id = reports.project_id
+  AND t.ref = LOWER(reports.task_id) HAVING COUNT(*) = 1), task_id) AS task_id`
 
 export class ArtifactStore {
   private readonly db: Database.Database
@@ -322,6 +330,16 @@ export class ArtifactStore {
         reason      TEXT
       );
       CREATE INDEX IF NOT EXISTS dispatch_requests_open ON dispatch_requests (answered_at, id);
+      -- WHICH TASKS A PROJECT HAS HAD, so that the MCP server can turn the ref a lane passes into a
+      -- task id (resolveTask). The tasks themselves live in projects.json. A row stays after its task
+      -- is removed there: a report on it can still arrive, and it names the right task then too.
+      CREATE TABLE IF NOT EXISTS task_refs (
+        project_id  TEXT NOT NULL,
+        task_id     TEXT NOT NULL,
+        ref         TEXT NOT NULL,
+        PRIMARY KEY (project_id, task_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS task_refs_ref ON task_refs (project_id, ref);
     `)
     this.migrateReports()
     this.backfillDelivered()
@@ -381,16 +399,16 @@ export class ArtifactStore {
    *  `IF NOT EXISTS` for columns, and this database has 298 rows of real history that a
    *  drop-and-recreate would throw away. */
   private migrateReports(): void {
-    for (const col of ['to_role TEXT', 'delivered_at TEXT', 'acked_at TEXT']) {
+    for (const col of ['to_role TEXT', 'delivered_at TEXT', 'acked_at TEXT', 'branch TEXT', 'head TEXT', 'verdict TEXT']) {
       try { this.db.exec(`ALTER TABLE reports ADD COLUMN ${col}`) } catch { /* already present */ }
     }
   }
 
-  insertReport(at: string, terminalId: string, projectId: string | null, roleId: string | null, taskId: string | null, summary: string, artifactsJson: string, toRole: string | null = null): number {
+  insertReport(at: string, terminalId: string, projectId: string | null, roleId: string | null, taskId: string | null, summary: string, artifactsJson: string, toRole: string | null = null, git: { branch: string | null; head: string | null } = { branch: null, head: null }, verdict: ArtifactReport['verdict'] = null): number {
     const r = this.db.prepare(
-      `INSERT INTO reports (at, terminal_id, project_id, role_id, task_id, summary, artifacts, to_role)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(at, terminalId, projectId, roleId, taskId, summary, artifactsJson, toRole)
+      `INSERT INTO reports (at, terminal_id, project_id, role_id, task_id, summary, artifacts, to_role, branch, head, verdict)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(at, terminalId, projectId, roleId, taskId, summary, artifactsJson, toRole, git.branch, git.head, verdict ?? null)
     return Number(r.lastInsertRowid)
   }
 
@@ -453,7 +471,7 @@ export class ArtifactStore {
     if (!projectId) return []
     const roles = addresseesOf(role)
     const rows = this.db.prepare(
-      `SELECT id, at, terminal_id, project_id, role_id, task_id, summary, artifacts, to_role, delivered_at, acked_at
+      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head, verdict
          FROM reports WHERE delivered_at IS NULL AND (to_role IN (${roles.map(() => '?').join(', ')}) OR to_role IS NULL)
           AND (project_id = ? OR project_id IS NULL)
         ORDER BY id ASC LIMIT ?`,
@@ -476,7 +494,7 @@ export class ArtifactStore {
     if (!projectId) return []
     const roles = addresseesOf(role)
     const rows = this.db.prepare(
-      `SELECT id, at, terminal_id, project_id, role_id, task_id, summary, artifacts, to_role, delivered_at, acked_at
+      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head, verdict
          FROM reports WHERE delivered_at IS NULL AND (to_role IN (${roles.map(() => '?').join(', ')}) OR to_role IS NULL) AND at < ?
           AND (project_id = ? OR project_id IS NULL)
         ORDER BY id ASC`,
@@ -555,6 +573,39 @@ export class ArtifactStore {
     return row ? { handledAt: row.handled_at, outcome: row.outcome } : undefined
   }
 
+  /** `project task` of every row this process has written to `task_refs`. */
+  private readonly notedTasks = new Set<string>()
+
+  /** Record the tasks of `projects`, as the renderer just saved them. Called on every save, so only
+   *  tasks not seen before are written. Tolerant of shape: it is a file's content. */
+  noteTasks(projects: readonly unknown[]): void {
+    const fresh: Array<[string, string]> = []
+    for (const p of projects) {
+      const { id: projectId, tasks } = (p ?? {}) as { id?: unknown; tasks?: unknown }
+      if (typeof projectId !== 'string' || !projectId || !Array.isArray(tasks)) continue
+      for (const t of tasks) {
+        const taskId = (t as { id?: unknown } | null)?.id
+        if (typeof taskId === 'string' && taskId && !this.notedTasks.has(`${projectId} ${taskId}`)) fresh.push([projectId, taskId])
+      }
+    }
+    if (!fresh.length) return
+    const stmt = this.db.prepare('INSERT OR IGNORE INTO task_refs (project_id, task_id, ref) VALUES (?, ?, ?)')
+    this.db.transaction(() => { for (const [p, t] of fresh) stmt.run(p, t, taskRef(t)) })()
+    for (const [p, t] of fresh) this.notedTasks.add(`${p} ${t}`)
+  }
+
+  /** The id of the task `given` names, by its ref or its full id, among the tasks of ONE project. Null
+   *  for a task of another project, an unknown one, a ref that two tasks share, and a caller with no
+   *  project: the caller of this treats all four the same, so nothing is learned about other projects. */
+  resolveTask(projectId: string | null, given: string): string | null {
+    const id = givenTaskId(given)
+    if (!projectId || !id) return null
+    const exact = this.db.prepare('SELECT task_id FROM task_refs WHERE project_id = ? AND task_id = ?').get(projectId, id) as { task_id: string } | undefined
+    if (exact) return exact.task_id
+    const byRef = this.db.prepare('SELECT task_id FROM task_refs WHERE project_id = ? AND ref = ? LIMIT 2').all(projectId, id.toLowerCase()) as Array<{ task_id: string }>
+    return byRef.length === 1 ? byRef[0].task_id : null
+  }
+
   insertStatus(at: string, terminalId: string, projectId: string | null, taskId: string, status: string): number {
     const r = this.db.prepare(
       'INSERT INTO task_status (at, terminal_id, project_id, task_id, status) VALUES (?, ?, ?, ?, ?)',
@@ -564,7 +615,7 @@ export class ArtifactStore {
 
   listReports(limit: number): ArtifactReport[] {
     const rows = this.db.prepare(
-      `SELECT id, at, terminal_id, project_id, role_id, task_id, summary, artifacts, to_role, delivered_at, acked_at
+      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head, verdict
          FROM reports ORDER BY id DESC LIMIT ?`,
     ).all(limit) as Array<Record<string, unknown>>
     return rows.map(rowToReport)
@@ -573,7 +624,7 @@ export class ArtifactStore {
   /** One report by id, from any project — the caller decides whether it may see it. */
   getReport(id: number): ArtifactReport | undefined {
     const row = this.db.prepare(
-      `SELECT id, at, terminal_id, project_id, role_id, task_id, summary, artifacts, to_role, delivered_at, acked_at
+      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head, verdict
          FROM reports WHERE id = ?`,
     ).get(id) as Record<string, unknown> | undefined
     return row ? rowToReport(row) : undefined
@@ -582,7 +633,7 @@ export class ArtifactStore {
   /** The latest `limit` reports of one project, newest first. */
   listProjectReports(projectId: string, limit: number): ArtifactReport[] {
     const rows = this.db.prepare(
-      `SELECT id, at, terminal_id, project_id, role_id, task_id, summary, artifacts, to_role, delivered_at, acked_at
+      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head, verdict
          FROM reports WHERE project_id = ? ORDER BY id DESC LIMIT ?`,
     ).all(projectId, limit) as Array<Record<string, unknown>>
     return rows.map(rowToReport)
@@ -590,7 +641,7 @@ export class ArtifactStore {
 
   /** Has a lane filed a report since `since`? One counts when it was filed under one of
    *  `terminalIds` (every id the lane has had this run: a resume in place changes it) or names
-   *  `taskId`, and its project is `projectId` or unrecorded. For the renderer's lane alerts
+   *  `taskId` (or its ref, as an MCP server of an older build stores it), and its project is `projectId` or unrecorded. For the renderer's lane alerts
    *  (lib/lane-alerts), which must not answer from its newest-200 cache. */
   hasReportSince(q: { since: string; terminalIds: string[]; taskId?: string | null; projectId?: string | null }): boolean {
     const ids = q.terminalIds.filter((x) => typeof x === 'string' && x)
@@ -598,9 +649,9 @@ export class ArtifactStore {
     if (!ids.length && !taskId) return false
     const byId = ids.length ? `terminal_id IN (${ids.map(() => '?').join(', ')})` : '0'
     const row = this.db.prepare(
-      `SELECT 1 FROM reports WHERE at >= ? AND (${byId} OR task_id = ?)
+      `SELECT 1 FROM reports WHERE at >= ? AND (${byId} OR task_id = ? OR LOWER(task_id) = ?)
           AND (? IS NULL OR project_id IS NULL OR project_id = ?) LIMIT 1`,
-    ).get(q.since, ...ids, taskId, q.projectId ?? null, q.projectId ?? null)
+    ).get(q.since, ...ids, taskId, taskId && taskRef(taskId), q.projectId ?? null, q.projectId ?? null)
     return !!row
   }
 
@@ -681,9 +732,10 @@ export class ArtifactStore {
     ).run(new Date().toISOString(), v.outcome, v.address ?? null, v.text ?? null, v.taskId ?? null, v.reason ?? null, id)
   }
 
-  /** Drop answered rows older than a day. The table is a mailbox, not a log — the dispatch
-   *  record that matters is the TASK, which lives in `projects.json`. */
-  pruneDispatches(olderThanMs = 24 * 60 * 60 * 1000): number {
+  /** Drop answered rows older than a week. The table is a mailbox, not a log — the dispatch
+   *  record that matters is the TASK, which lives in `projects.json`: a retry and the Work tab read
+   *  that one. The week is for looking into a delivery that went wrong. */
+  pruneDispatches(olderThanMs = 7 * 24 * 60 * 60 * 1000): number {
     const cutoff = new Date(Date.now() - olderThanMs).toISOString()
     return Number(this.db.prepare(
       'DELETE FROM dispatch_requests WHERE answered_at IS NOT NULL AND at < ?',

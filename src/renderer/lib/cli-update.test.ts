@@ -5,6 +5,7 @@ import {
   replaceTab, rekeyTasks, cliUpdateLabel, autoRestartEnabled, setAutoRestartEnabled, AUTO_RESTART_KEY,
   PendingManualRestarts, type RestartCandidate,
 } from './cli-update'
+import { findTask } from '../../shared/task-ref'
 import { buildArgs } from './launch-args'
 import { joinReattach } from './session-reattach'
 
@@ -308,6 +309,13 @@ describe('restart in place', () => {
     const tasks = [{ id: 'x', terminalId: 't2' }, { id: 'y', terminalId: 't1' }, { id: 'z' }]
     expect(rekeyTasks(tasks, 't2', 't9')).toEqual([{ id: 'x', terminalId: 't9' }, { id: 'y', terminalId: 't1' }, { id: 'z' }])
     expect(rekeyTasks(tasks, 't7', 't9')).toBe(tasks)
+  })
+
+  it('leaves a task the ref its lane was given, whatever terminal the lane is in after the restart', () => {
+    const tasks = [{ id: '3f9a2c1d-1', terminalId: 't2' }, { id: '77aa00ff-1', terminalId: 't2' }]
+    const after = rekeyTasks(tasks, 't2', 't9')
+    expect(findTask(after, '3f9a2c1d')).toEqual({ id: '3f9a2c1d-1', terminalId: 't9' })
+    expect(findTask(after, '77aa00ff')).toEqual({ id: '77aa00ff-1', terminalId: 't9' })
   })
 
   // After a restart the pty has a NEW terminal id and the SAME Claude session id (`--resume`), while

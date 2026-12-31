@@ -33,10 +33,8 @@ export interface DispatchVerdict {
   /** The text to send, already wrapped with the same header the pty path types today, so the
    *  receiving lane reads an identical message whichever transport carried it. */
   text?: string
-  /** The task this dispatch created, so the lane's `SendMessage` result can be recorded against
-   *  it. NOT set here: the task is minted by the caller after this verdict is decided, so
-   *  the caller fills it in on the way to the wire. Declared here because it is part of the
-   *  verdict a lane receives. */
+  /** The task this dispatch creates (`DispatchRequest.taskId`), on a `send` or a `launching`. A
+   *  refusal creates none, so it names none. */
   taskId?: string
   /** Why, for `refused` — and for `launching`, what Operator is doing instead. */
   reason?: string
@@ -72,6 +70,9 @@ export interface DispatchRequest {
   fromLabel: string
   /** Which project this is scoped to. A lane may never address outside it. */
   projectId: string
+  /** The id of the task this dispatch will create. Made before the text, because the header carries
+   *  its ref. Absent on a reply, which creates no task. */
+  taskId?: string
   /** `mcp__operator__dispatch` or `mcp__operator__reply`; both write the same request table.
    *  Absent reads as a dispatch. A reply is a MESSAGE: it goes to a live lane or nowhere, and never
    *  launches, retires or opens a `finishing` watch (review round 2, R2-1). */
@@ -225,6 +226,7 @@ export function resolveDispatch(
       brakes: ctx.brakes,
       verdict: {
         outcome: 'launching',
+        taskId: req.taskId,
         reason: route.kind === 'create'
           ? `${targetRoleId} is not on the roster; Operator is adding it from its preset and launching it with this task as its opening brief`
           : route.kind === 'retire'
@@ -253,7 +255,7 @@ export function resolveDispatch(
     }
   }
 
-  return sendTo(route.tab as BusLane, req, ctx, targetRoleId, roster, deliveryPrefix(req.fromLabel))
+  return sendTo(route.tab as BusLane, req, ctx, targetRoleId, roster, deliveryPrefix(req.fromLabel, req.taskId))
 }
 
 /** The one path that is actually a message: brakes, then the lane's bus address, then the text.
@@ -323,7 +325,7 @@ function sendTo(
   return {
     brakes: evaluated.state,
     verdict: {
-      outcome: 'send', to, text: `${prefix}${text}`,
+      outcome: 'send', to, text: `${prefix}${text}`, taskId: req.taskId,
       target: { roleId: targetRoleId, terminalId: lane.id },
     },
   }
@@ -427,6 +429,8 @@ export interface PendingSend {
   projectId: string
   /** When the address was handed out, for the TTL above. */
   at: number
+  /** The dispatch's record in the project's log, which reads `undelivered` when the send fails. */
+  recordId?: string
 }
 
 /** Sends handed out and not yet confirmed, keyed by SENDER and address.
