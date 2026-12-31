@@ -58,6 +58,11 @@ npx vitest run
   '/app/serve.sh': 'npm run build && npm run dev\n',
   '/app/server-in-function.sh': 'up() { node server.js & }\nup\nnpm test\n',
   '/app/outer.sh': 'bash /app/suite.sh /app\n',
+  // In its own folder (Review #6535, H6).
+  ...Object.fromEntries(Object.entries({
+    plain: 'cd "$(dirname "$0")" && npm test', up: 'cd "$(dirname "$0")/.." && npm test', bare: 'cd $(dirname $0); npm test', source: 'cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1\nnpm test', cut: 'cd "${0%/*}" && npm test', zsh: 'cd ${0:a:h} && npm test',
+    kept: 'DIR="$(cd "$(dirname "$0")/.." && pwd)"\ncd "$DIR/electron"\nnpm run build:main && npm test', serves: 'cd "$(dirname "$0")/.." && npm run dev', then: 'cd "$(dirname "$0")/.." && npm test && npm run dev',
+  }).map(([n, body]) => [`/app/tools/one/${n}.sh`, `${body}\n`])),
   '/app/swap.sh': 'cp start.sh suite.sh\n',
   '/app/quick.sh': 'git status --short\ncat out.log\n',
   '/app/odd.sh': 'case "$1" in a) npm test ;; esac\n',
@@ -212,6 +217,16 @@ describe('a shell function', () => {
   it.each([
     'f() { npm test; }', 'f() { npm run dev; }; npm test; f', 'run() { npx vitest run "$@"; }; run src/a.test.ts; run src/b.test.ts', 'f() { f; }; f; npm test', 'a() { b; b; }; b() { c; c; }; c() { a; a; }; a', 'f() ( npm test ); f', 'f() { npm test',
   ])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+})
+
+describe('a script that changes to its own folder', () => {
+  it.each(['bash tools/one/up.sh', 'bash /app/apps/../tools/one/up.sh', 'cd tools/one && ./plain.sh', 'cd tools && zsh one/bare.sh', 'bash /app/tools/one/source.sh', 'bash tools/one/plain.sh', 'zsh /app/tools/one/cut.sh', 'zsh /app/tools/one/zsh.sh', 'bash tools/one/kept.sh'])('takes a slot: %s', (cmd) => {
+    const at: HeavyDeps = { ...deps, readPackage: (d) => (d.startsWith('/app/tools') ? PACKAGES['/app/electron'] : deps.readPackage(d)) }
+    expect(isHeavyCommand(cmd, '/app', at)).toBe(true)
+    // The folder counts: without a package.json there, nothing is known.
+    expect(isHeavyCommand(cmd, '/app', { ...at, readPackage: () => null })).toBe(false)
+  })
+  it.each(['bash tools/one/serves.sh', 'bash tools/one/then.sh', 'source tools/one/plain.sh', 'cd "$(dirname "$0")" && npm test', `bash -c 'cd "$(dirname "$0")" && npm test'`])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
 })
 
 // Review #6535, H5.

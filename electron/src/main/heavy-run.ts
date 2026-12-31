@@ -156,6 +156,9 @@ function tokenize(src: string): Token[] {
       ;(parts ??= []).push({ sub: src.slice(i + 2, close) })
       i = close + 1; return
     }
+    // The script's own path: `${BASH_SOURCE[0]}`, and zsh and bash forms of its folder.
+    const self = /^\$\{(?:0|BASH_SOURCE(?:\[0\])?)(%\/\*|:[aA]?:?h)?\}/.exec(rest)
+    if (self) { (parts ??= []).push(self[1] ? { sub: 'dirname "$0"' } : { name: '0' }); i += self[0].length; return }
     if (rest.startsWith('${')) {
       const close = matchClose(src, i + 1, '{', '}')
       if (/[`$]/.test(src.slice(i + 2, close))) throw new Unreadable()
@@ -319,10 +322,14 @@ export function isHeavyCommand(command: string, cwd: string, deps: HeavyDeps, ba
   try { return classify(command, cwd, new Map(), { deps, depth: 0, named: false, background, inFile: false, budget: { left: 2000 } }) === 'heavy' } catch { return false }
 }
 
-function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, ctx: Context, args: Shell['args'] = null, changes: Change[] = []): Verdict {
+function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, ctx: Context, args: Shell['args'] = null, changes: Change[] = [], file: string | null = null): Verdict {
   const tokens = tokenize(src)
+  const vars = new Map(outer)
+  // `$0` belongs to the script file, not to what it starts.
+  if (file === null) vars.delete('0')
+  else vars.set('0', file)
   if (waitsForOthers(tokens)) return 'stays'
-  return judge(tokens, { dir: cwd, vars: new Map(outer), args, functions: new Map(), changes }, ctx)
+  return judge(tokens, { dir: cwd, vars, args, functions: new Map(), changes }, ctx)
 }
 
 /** A loop that sleeps until `pgrep` finds nothing. A command that waits for the slot has its own text on its
@@ -388,10 +395,21 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
   let heredoc: { text: string } | null = null
 
   const value = (p: Part): string | null => {
-    if (p === null || 'sub' in p) return null
+    if (p === null) return null
+    if ('sub' in p) return folderOf(p.sub)
     if ('lit' in p) return p.lit
     if (/^[1-9]$/.test(p.name)) return sh.args ? sh.args[Number(p.name) - 1] ?? (sh.args.length < Number(p.name) ? '' : null) : null
     return sh.vars.get(p.name) ?? null
+  }
+  /** What `$(dirname "$0")` prints, also as `$(cd "$(dirname "$0")/.." && pwd)`. Null for anything else. */
+  const folderOf = (src: string): string | null => {
+    if (!src.includes('dirname') || --ctx.budget.left < 0) return null
+    const words = tokenize(src).map((t) => ('word' in t ? text(t.word) : 'op' in t ? t.op : null))
+    if (words.some((w) => w === null)) return null
+    const [first, ...rest] = words.filter((w) => w !== '--') as string[]
+    if (first === 'dirname' && rest.length === 1) return /^\/[^/]*$/.test(rest[0]) ? '/' : rest[0].includes('/') ? rest[0].replace(/\/[^/]*$/, '') : '.'
+    if (first === 'cd' && rest[1] === '&&' && rest[2] === 'pwd' && (rest.length === 3 || (rest.length === 4 && /^-[LP]$/.test(rest[3])))) return resolveDir(sh.dir, rest[0])
+    return null
   }
   const text = (w: Word): string | null => {
     let s = ''
@@ -503,7 +521,7 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     if (name === 'tail') return args.some((a) => a === null || /^(-\w*[fF]\w*|--follow.*|--retry)$/.test(a)) ? 'other' : 'quick'
     if (name === 'node' || name === 'tsx') return nodeRun(args)
     if (name === 'bash' || name === 'sh' || name === 'zsh') return shellRun(args)
-    if (name === '.' || name === 'source') return shellScript(args) ?? 'other'
+    if (name === '.' || name === 'source') return shellScript(args, true) ?? 'other' // `$0` stays the shell's own name
     // Inline code and code on stdin. A script file could be a server (`-m http.server` is one).
     if (name === 'python3' || name === 'python') return ['-c', '-'].includes(args.find((a) => a !== '-I' && a !== '-u') ?? '') ? 'quick' : scriptFile(args)
     if (name === 'perl') return args.some((a) => a !== null && /^-\w*e$/.test(a)) ? 'quick' : 'other'
@@ -552,14 +570,14 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     return read === null || read === 'other' ? scriptFile(args.slice(k)) : read
   }
   /** A shell script file, judged by its text. Null when that is not known. */
-  const shellScript = ([file, ...args]: Array<string | null>): Verdict | null => {
+  const shellScript = ([file, ...args]: Array<string | null>, sourced = false): Verdict | null => {
     const path = ctx.inFile || typeof file !== 'string' ? null : resolveDir(sh.dir, file)
     if (path === null) return null
     // The hook reads before the line runs, so a file that the line may have changed by now is not known.
     const last = sh.changes.findLast((c) => ('path' in c ? c.path === path : c.mayChange(path)))
     const body = last ? ('path' in last ? last.text : null) : deps.readScript?.(path) ?? null
     if (body === null) return null
-    try { return classify(body, sh.dir, sh.vars, { ...ctx, depth: depth + 1, named: false, inFile: true }, args, sh.changes) } catch { return 'other' }
+    try { return classify(body, sh.dir, sh.vars, { ...ctx, depth: depth + 1, named: false, inFile: true }, args, sh.changes, sourced ? null : file as string) } catch { return 'other' }
   }
   /** A script file with its arguments. Its text is not read, so it counts only inside a script whose name says
    *  what it is for, and only when the file is a helper in `scripts/` or is named for a build, test or check.
