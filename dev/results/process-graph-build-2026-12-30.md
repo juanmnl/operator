@@ -353,3 +353,107 @@ Not seen running:
 - The Review's note that 10 of 114 tasks name a report without `#`: the card now says what it
   matched on; reading "report 412" as a citation is not added, because a bare number in a task
   is often not a report.
+
+## Fixes for Review #6538
+
+Date: 2026-12-31. On top of `7db43bd`. Not pushed.
+
+### Commits
+
+| Commit | Content |
+|---|---|
+| `d14e1df` | V1 and V6 (the tab row), with the Chromium test |
+| `7dfba08` | V2, V3, V4, V5, and the `Show <day>` point of V6 |
+| (this commit) | this section |
+
+**Two commits, not one a finding.** V1 and V6 are the same function. V2 and V4 are in the same
+effect and callback of the panel, V3 and V5 in the same types of the graph, and their tests share
+fixtures, so I did not split them.
+
+### V1, high: opening the side panel scrolls nothing but its tab row
+
+- `CanvasPanel` no longer calls `scrollIntoView`. It sets the tab row's own `scrollLeft`, from
+  the tab's and the row's positions, and only when the row is wider than its box.
+- The Work tab's own code, searched for the same fault:
+  - the list view's `scrollIntoView` (bringing a selected row into view) now sets the
+    scroller's own `scrollTop`;
+  - two `focus()` calls had no `preventScroll` (the card, and Back in the report view). Both
+    have it now. The other five already had it.
+- **Chromium test**, `components/session/panel-open.browser.test.ts`, with the harness in
+  `scripts/panel-open/harness.tsx`: the real `SidePanelSlot` and `CanvasPanel`, laid out as the
+  app lays them out, the open animated. For each placement (beside the lane, over the lane) and
+  five cases (first and last of three tabs, last of four, first and last of six at 360 px) it
+  reads, on every frame of the slide, `scrollLeft` and `scrollTop` of the window, the document,
+  the body and every ancestor of the tab row, and expects 0. 11 cases pass. With the old
+  `scrollIntoView` put back, 5 of them fail.
+- `buildHarness` in `scripts/terminal-scroll/browser.mjs` takes the harness file as an optional
+  argument, so that the new test uses the same browser launch as the terminal's.
+- Where no Chromium is found the cases are skipped, and on CI that is a failure, as for the
+  terminal's cases.
+
+### V2: selecting work that is drawn adds no day
+
+`select` adds days only when the node is not drawn. With an open task of 20 December, a blocked
+one of the 28th, five ended tasks on each of four days and one new task on the 31st: a click on
+the old task, and Arrow up from the new one to the blocked one, both leave 3 rows. A chip for a
+report that is not drawn still shows the days back to it, as the spec asks.
+
+### V3: a suspended lane's task is not shown on the role's other lane
+
+`laneOfTask` rule 3 (the role's only open lane) now applies only when the task or that lane has
+no session id. When both are known and differ, the task is tied to no lane:
+
+- it reads Waiting, and the open lane's own task keeps that lane's state;
+- the card says "Its lane is not open. The Code lane that is open holds other work.";
+- Open lane is disabled, with "This task's Code lane is not open". It does not open the other
+  lane.
+
+`laneNotOpen` tells this case from "several lanes are open and nothing says which".
+
+### V4: no write of the last look while the window is hidden
+
+The time is written at the moment the window is hidden. After that, `pagehide` and leaving the
+tab write nothing until the window is shown again. Test: hidden at 20:00, quit at 08:00 the next
+day, then a change of lane, all while hidden: the stored time stays 20:00.
+
+### V5: a turn that ended on a question counts
+
+`laneAsks` now counts the kinds the app notifies for (`NOTIFYING_KINDS`), so the tab and the
+Dock badge agree by construction; a test compares the two sets. `coordinator` stays out.
+
+The question comes from `turnEndQuestion` with main's turn floors (`needsYouTurnFloors`), the
+same inputs the notifier uses. `DashboardView` reads the floors when the tab is offered and a
+coordinator lane of the project changes phase. Until the first answer no lane is said to have
+ended on a question, so a stale question is not counted. The line above the graph reads
+"Operator lane ended its turn on a question".
+
+Not seen running: this needs a working Operator lane that ends a turn on a question.
+
+### V6
+
+- **Keyboard focus in the tab row:** a tab that takes the focus is brought whole into the row,
+  with `scrollLeft` only. The Chromium test tabs through all six at 360 px and back.
+- **`Show 30 Dec` without a number:** `Show <day>` now names the nearest earlier day that has
+  rows left to draw, and one press shows the days back to it. The button always has a count.
+- The Review's focus note (the app removing the focus from an element in the tab): no change.
+
+### Checks
+
+- The three typechecks pass (root, electron main, electron renderer).
+- Tests touched, all pass: `work-graph.test.ts` 42, `work-lanes.test.ts` 5,
+  `work-panel.test.ts` 52, `panel-open.browser.test.ts` 11, and `session-layout`,
+  `panel-toggle-wiring`, `work-graph-layout` (104 together). No full suite, as asked.
+- **V1 in the running app**, isolated instance, the Operator lane stopped at the folder-trust
+  prompt, no working agent. On every frame for 0.9 s after the click that opens the panel I read
+  the window's scroll position and `scrollLeft` and `scrollTop` of every element of the page,
+  leaving out the ones meant to scroll (the tab row, the Work tab's scroller, the terminal):
+
+  | Window | Placement | Selected tab | Most that anything scrolled |
+  |---|---|---|---|
+  | 1700 px | beside the lane | Work (first) | 0 |
+  | 1700 px | beside the lane | Diff (last) | 0 |
+  | 900 px | over the lane | Work (first) | 0 |
+  | 900 px | over the lane | Diff (last) | 0 |
+
+  Each was opened twice, 40 to 56 frames a time. Four tabs; six tabs are in the Chromium test
+  only. I did not measure the old code in the app, so the figures before the fix are Review's.
