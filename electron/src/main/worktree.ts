@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process'
 import { lstat, mkdir, open, readFile, readdir, readlink, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve as resolvePath, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { loadProjects, operatorDir } from './store'
 import { moveToTrash, scheduleSweep } from './worktree-trash'
@@ -349,7 +349,7 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
 
 /** `committed` and `uncommitted` say where a file's change is, and a file can have both. */
 interface FileChange { path: string; status: string; added: number; removed: number; committed?: boolean; uncommitted?: boolean; folderFiles?: number }
-export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string; baseMissing?: boolean; noRepo?: boolean; error?: string; moreFiles?: number; changedBack?: number; root?: string }
+export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string; baseMissing?: boolean; noRepo?: boolean; error?: string; moreFiles?: number; changedBack?: number; root?: string; newHidden?: 'setting' | 'home' }
 
 // LIMITS OF A DIFF. The renderer gets it as one string and draws it, so without them one generated
 // file, or a dependency folder nobody ignored, makes the window stop. A file past a limit stays in
@@ -357,11 +357,10 @@ export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: stri
 const FILE_DIFF_MAX = 1024 * 1024
 const WHOLE_DIFF_MAX = 8 * 1024 * 1024
 export const DIFF_MAX_FILES = 1000
-/** A new folder with more files than this is one row. Listed one by one, the files of an unignored
- *  `node_modules` took every row, and the lane's own new files were left out (Review #6475 M1). */
-export const NEW_FOLDER_MAX_FILES = 100
 const DIFF_BUFFER = 64 * 1024 * 1024
-const DIFF_TIMEOUT_MS = 30_000
+/** How long one git command, and reading the text of all the new files, may take. Without a limit on
+ *  each step a read could never end (Review #6482 R1). An object, so a test can shorten it. */
+export const diffLimits = { timeoutMs: 30_000 }
 
 /** Git for the diff: only reads. `GIT_OPTIONAL_LOCKS=0`, because it runs while the lane works, and
  *  `git status` taking `index.lock` can make the lane's own commit fail. Output is not trimmed: a
@@ -369,17 +368,38 @@ const DIFF_TIMEOUT_MS = 30_000
 async function diffGit(cwd: string, args: string[]): Promise<string> {
   try {
     const { stdout } = await execFileAsync('git', args, {
-      cwd, maxBuffer: DIFF_BUFFER, timeout: DIFF_TIMEOUT_MS, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
+      cwd, maxBuffer: DIFF_BUFFER, timeout: diffLimits.timeoutMs, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C' },
     })
     return stdout
   } catch (e) {
     const err = e as { stderr?: string; message?: string; killed?: boolean; code?: unknown }
     if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new DiffTooLarge()
-    if (err.killed) throw new Error(`git took longer than ${DIFF_TIMEOUT_MS / 1000} seconds`)
+    if (err.killed) throw new DiffTimedOut(`git took longer than ${diffLimits.timeoutMs / 1000} seconds`)
     throw new Error((err.stderr || err.message || String(e)).trim())
   }
 }
 class DiffTooLarge extends Error {}
+class DiffTimedOut extends Error {}
+/** For a question git may answer with a failure, given as null. Taking too long is no answer: read as
+ *  one, it said that the base branch does not exist. */
+const diffGitOk = (cwd: string, args: string[]): Promise<string | null> => diffGit(cwd, args).then((out) => out.trim(), (e) => {
+  if (e instanceof DiffTimedOut) throw e
+  return null
+})
+
+/** Checkouts with a read of a new file that is past its limit and still running, for example on a
+ *  network disk that is gone. Such a read cannot be stopped and holds one of the few threads that all
+ *  file work in main shares, so no other new file is read there until it ends. */
+const stuckReads = new Set<string>()
+/** `work`, or null when it is not done in `ms`. */
+async function doneIn<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([work, new Promise<null>((r) => { timer = setTimeout(() => r(null), ms) })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 const PAST_LIMIT = `all the changes together are over ${WHOLE_DIFF_MAX / 1024 / 1024} MB.`
 const megabytes = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`
@@ -443,22 +463,35 @@ export async function worktreeDiff(path: string, base?: string): Promise<Worktre
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e)
     if (/not a git repository/i.test(message)) return { files: [], diff: '', noRepo: true }
+    if (/must be run in a work tree/i.test(message)) return { files: [], diff: '', error: 'this folder is a bare git repository, which has no working files' }
+    if (e instanceof DiffTimedOut) return { files: [], diff: '', error: message }
     if (!(await pathExists(path))) return { files: [], diff: '', error: 'the folder no longer exists' }
     return { files: [], diff: '', error: message }
   }
 }
 
-/** What is new and not added: `git status` names a new folder once, with a slash at the end. A folder
- *  with few files is given as those files, a larger one as itself with its count. */
-async function newFiles(path: string, entries: string[]): Promise<Array<{ path: string; folderFiles?: number }>> {
+/** What is new and not added, file by file while that fits in `room` rows. Past that the largest new
+ *  folder is one row with its count, then the next, until it fits: an unignored `node_modules` took
+ *  every row and left out the lane's own new files (Review #6475 M1), and a folder made one row when
+ *  there is room hides work that cannot be read before a commit (Review #6482 M1b). `entries` is what
+ *  `git status` lists, which names a new folder once, with a slash at the end. */
+async function newFiles(path: string, entries: string[], room: number, only: string[]): Promise<Array<{ path: string; folderFiles?: number }>> {
   const inFolder = new Map<string, string[]>(entries.filter((e) => e.endsWith('/')).map((e) => [e, []]))
   if (!inFolder.size) return entries.map((e) => ({ path: e }))
-  for (const file of (await diffGit(path, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')) {
+  for (const file of (await diffGit(path, ['ls-files', '--others', '--exclude-standard', '-z', ...only])).split('\0')) {
     for (let at = file.indexOf('/'); at >= 0; at = file.indexOf('/', at + 1)) inFolder.get(file.slice(0, at + 1))?.push(file)
+  }
+  let rows = entries.length - inFolder.size
+  for (const files of inFolder.values()) rows += files.length
+  const oneRow = new Set<string>()
+  for (const [folder, files] of [...inFolder].sort((a, b) => b[1].length - a[1].length)) {
+    if (rows <= room || files.length < 2) break
+    oneRow.add(folder)
+    rows -= files.length - 1
   }
   return entries.flatMap((e) => {
     const files = inFolder.get(e) ?? [e]
-    return files.length > NEW_FOLDER_MAX_FILES ? [{ path: e, folderFiles: files.length }] : files.map((f) => ({ path: f }))
+    return oneRow.has(e) ? [{ path: e, folderFiles: files.length }] : files.map((f) => ({ path: f }))
   })
 }
 
@@ -466,13 +499,25 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
   // From the top of the checkout: git names files from there, and some commands list only what is
   // under the folder they run in. A lane can work in a subfolder of its project.
   const path = (await diffGit(folder, ['rev-parse', '--show-toplevel'])).replace(/\n$/, '')
+  // A HOME FOLDER THAT IS A REPOSITORY, as some people keep their settings files. A project below it
+  // without a repository of its own gets the changes in its own folder, not the user's documents
+  // (Review #6482 N1). For the home folder itself the new files are not looked for: that goes through
+  // all of it, on every read, and macOS asks the user before some of its folders are read.
+  const home = homedir()
+  const inHome = !!home.trim() && containsPath(path, home)
+  const below = inHome && !containsPath(folder, home) ? relative(path, realOf(folder)) : ''
+  const only = below ? ['--', below] : []
+  // Without a base the list is what is not committed, as `git status` gives it, so it follows the
+  // user's setting that hides new files. A lane's own branch is merged with them, so there they show.
+  const newHidden = inHome && !below ? 'home' as const
+    : !base && /^(no|false|off|0)$/i.test(await diffGitOk(path, ['config', '--get', 'status.showUntrackedFiles']) ?? '') ? 'setting' as const : undefined
   // `-z`: paths unquoted.
-  const status = (await diffGit(path, ['status', '--porcelain', '-z', '--untracked-files=normal'])).split('\0')
-  const mergeBase = base ? await gitOk(path, ['merge-base', base, 'HEAD']) : null
+  const status = (await diffGit(path, ['status', '--porcelain', '-z', `--untracked-files=${newHidden ? 'no' : 'normal'}`, ...only])).split('\0')
+  const mergeBase = base ? await diffGitOk(path, ['merge-base', base, 'HEAD']) : null
   const baseMissing = !!base && mergeBase == null
   // Without a commit yet there is no HEAD, and every file is new against git's empty tree.
-  const against = mergeBase ?? (await gitOk(path, ['rev-parse', '--verify', '--quiet', 'HEAD']) ? 'HEAD' : (await diffGit(path, ['hash-object', '-t', 'tree', '/dev/null'])).trim())
-  const branch = await gitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  const against = mergeBase ?? (await diffGitOk(path, ['rev-parse', '--verify', '--quiet', 'HEAD']) ? 'HEAD' : (await diffGit(path, ['hash-object', '-t', 'tree', '/dev/null'])).trim())
+  const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
 
   const uncommitted = new Set<string>()
   const untracked: string[] = []
@@ -485,7 +530,7 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
     // A staged rename gives its new path, then the old one as a field of its own.
     if (/[RC]/.test(code)) i++
   }
-  const committed = new Set(mergeBase ? (await diffGit(path, ['diff', '--name-only', '--no-renames', '-z', mergeBase, 'HEAD'])).split('\0') : [])
+  const committed = new Set(mergeBase ? (await diffGit(path, ['diff', '--name-only', '--no-renames', '-z', mergeBase, 'HEAD', ...only])).split('\0') : [])
 
   // THE STATUS LETTER COMES FROM THE DIFF SHOWN, not from `git status`. Against a base the list
   // holds committed files too, which `git status` never sees: every one used to read `M`, even
@@ -496,7 +541,7 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
   /** The first line of each file's block, and the file. The line alone does not say which: names with
    *  a quote or a tab are escaped in it, and one may contain ` b/` (Review #6475 L3). */
   const headers = new Map<string, { path: string; plain: boolean }>()
-  const ns = (await diffGit(path, ['diff', against, '--name-status', '-z'])).split('\0')
+  const ns = (await diffGit(path, ['diff', against, '--name-status', '-z', ...only])).split('\0')
   for (let i = 0; i < ns.length; i++) {
     const letter = ns[i]?.[0]
     if (!letter) continue
@@ -508,7 +553,7 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
     files.set(file, { path: listed(file), status: `${letter} `, added: 0, removed: 0, committed: committed.has(file), uncommitted: uncommitted.has(file) })
   }
 
-  const nums = (await diffGit(path, ['diff', against, '--numstat', '-z'])).split('\0')
+  const nums = (await diffGit(path, ['diff', against, '--numstat', '-z', ...only])).split('\0')
   for (let i = 0; i < nums.length; i++) {
     const cols = /^(\d+|-)\t(\d+|-)\t([^]*)$/.exec(nums[i]) // the name may have tabs of its own
     if (!cols) continue
@@ -521,7 +566,7 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
 
   let blocks: string[]
   try {
-    const text = await diffGit(path, ['-c', 'core.quotePath=false', 'diff', against, ...PLAIN_DIFF])
+    const text = await diffGit(path, ['-c', 'core.quotePath=false', 'diff', against, ...PLAIN_DIFF, ...only])
     // Inside a file every line has its own first character, so this is only ever a new file.
     blocks = []
     let last = ''
@@ -543,8 +588,9 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
     blocks = [...files.keys()].map((f) => notShown(f, `all the changes together are over ${megabytes(DIFF_BUFFER)}.`))
   }
 
-  const added = await newFiles(path, untracked)
-  const total = files.size + added.length
+  const room = Math.max(0, DIFF_MAX_FILES - files.size)
+  const added = await newFiles(path, untracked, room, only)
+  const moreFiles = Math.max(0, files.size - DIFF_MAX_FILES) + added.slice(room).reduce((n, f) => n + (f.folderFiles ?? 1), 0)
   blocks.length = Math.min(blocks.length, DIFF_MAX_FILES)
   // The limits apply as the text is collected, so a new file past them is never read: 600 files of
   // 1 MB took 745 MB of memory on every read (Review #6475 L2).
@@ -557,13 +603,25 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
     return `${at < 0 ? block.slice(0, block.indexOf('\n')) : block.slice(0, at)}\nNot shown: ${why}`
   }
   blocks = blocks.map(limited)
-  for (const { path: file, folderFiles } of added.slice(0, Math.max(0, DIFF_MAX_FILES - files.size))) {
+  const readUntil = Date.now() + diffLimits.timeoutMs
+  let tooSlow = stuckReads.has(path)
+  for (const { path: file, folderFiles } of added.slice(0, room)) {
     if (folderFiles) {
       blocks.push(notShown(file, `a new folder with ${folderFiles.toLocaleString('en-US')} files.`))
       files.set(file, { path: listed(file), status: '??', added: 0, removed: 0, committed: false, uncommitted: true, folderFiles })
       continue
     }
-    const { text, lines } = await untrackedBlock(path, file, WHOLE_DIFF_MAX - size)
+    let read: { text: string; lines: number } | null = null
+    if (!tooSlow) {
+      const reading = untrackedBlock(path, file, WHOLE_DIFF_MAX - size)
+      read = await doneIn(reading, readUntil - Date.now())
+      if (!read) {
+        tooSlow = true
+        stuckReads.add(path)
+        void reading.finally(() => stuckReads.delete(path))
+      }
+    }
+    const { text, lines } = read ?? { text: notShown(file, 'reading the new files takes too long.'), lines: 0 }
     blocks.push(limited(text))
     // A file staged for deletion and written again is in both lists; its status stays the diff's.
     files.set(file, { path: listed(file), status: '??', added: lines, removed: 0, committed: committed.has(file), uncommitted: true })
@@ -572,10 +630,11 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
   // Committed by the lane, then put back as it was: no change to show, but something to commit.
   const changedBack = mergeBase ? [...uncommitted].filter((f) => committed.has(f) && !files.has(f)).length : 0
   return {
-    root: path, branch: branch || undefined, files: [...files.values()].slice(0, DIFF_MAX_FILES), diff: blocks.join('\n'),
+    root: join(path, below), branch: branch || undefined, files: [...files.values()].slice(0, DIFF_MAX_FILES), diff: blocks.join('\n'),
     ...(baseMissing ? { baseMissing: true } : {}),
     ...(changedBack ? { changedBack } : {}),
-    ...(total > DIFF_MAX_FILES ? { moreFiles: total - DIFF_MAX_FILES } : {}),
+    ...(newHidden ? { newHidden } : {}),
+    ...(moreFiles ? { moreFiles } : {}),
   }
 }
 

@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { CanvasPanel } from './CanvasPanel'
 import { LaneDiffPanel, POLL_MS } from './LaneDiffPanel'
 import { EXPAND_ALL_MAX_LINES, PAGE_LINES } from './DiffBody'
-import { createLaneDiffs, type LaneDiffs } from '../../lib/lane-diff'
+import { READ_LIMIT_MS, createLaneDiffs, type LaneDiffs } from '../../lib/lane-diff'
 import type { WorktreeDiff } from '../../../shared/types'
 
 // WHEN the side panel's Diff tab reads the diff, what it keeps for each lane, and a large diff. The
@@ -265,6 +265,45 @@ describe('each lane keeps its own place', () => {
     expect(host.textContent).toContain('Reading the changes…')
     await act(async () => { ends[1]() })
     expect(host.querySelectorAll('[data-file]')).toHaveLength(1)
+  })
+
+  it('says when new files are not listed, and does not call the folder committed', async () => {
+    const texts: string[] = []
+    for (const newHidden of ['setting', 'home'] as const) {
+      answer = async () => ({ files: [], diff: '', newHidden })
+      await render({ lane: newHidden, branch: undefined })
+      texts.push(one('[data-diff-note="new-hidden"]')!.textContent!)
+      expect(one('[data-diff-note="shared-folder"]')!.textContent).toContain('Every changed file that git tracks in this folder is listed')
+      expect(one('[data-diff-empty]')!.textContent).toBe('No changesNo file that git tracks has uncommitted\u00a0changes.')
+    }
+    expect(texts).toEqual(['New files are not listed, because git is set to hide them\u00a0here.', 'New files are not listed, because this is your home\u00a0folder.'])
+  })
+
+  it('a read that never ends is given up after 2 minutes, and its late answer replaces nothing (Review #6482 R1)', async () => {
+    const ends: Array<(d: WorktreeDiff) => void> = []
+    answer = (path) => path === '/w/a' ? new Promise((r) => { ends.push(r) }) : Promise.resolve(diffOf(1))
+    await render()
+    await render({ lane: 'b', path: '/w/b' })
+    await render({ lane: 'a', path: '/w/a' })
+    await pass(READ_LIMIT_MS - 1)
+    expect(ends).toHaveLength(1)
+    await pass(1)
+    expect(one('[data-diff-note="error"]')!.textContent).toBe('The changes could not be read: the read timed out after 2 minutes')
+    // It had started before the panel was shown again, so one more follows it.
+    expect(ends).toHaveLength(2)
+    await act(async () => { ends[1](diffOf(1, 1, 'new')) })
+    expect(one('[data-diff-note="error"]')).toBeNull()
+    await act(async () => { ends[0](diffOf(1, 1, 'late')) })
+    expect(one('[data-file]')!.dataset.file).toBe('src/new0.ts')
+
+    await click(button('Refresh'))
+    expect(button('Refresh').disabled).toBe(true)
+    await pass(READ_LIMIT_MS)
+    expect(one('[data-diff-note="error"]')!.textContent).toContain('timed out')
+    expect(button('Refresh').disabled).toBe(false)
+    expect(one('[data-file]')!.dataset.file).toBe('src/new0.ts')
+    await click(button('Refresh'))
+    expect(ends).toHaveLength(4)
   })
 
   it('a refresh keeps what is open, also when the diff has become large', async () => {

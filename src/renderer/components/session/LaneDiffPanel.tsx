@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Reac
 import type { SessionPhase } from '../../../shared/types'
 import { isBetweenTurns } from '../../lib/comms'
 import { tildePath } from '../../lib/format'
-import { sameDiff, type LaneDiff, type LaneDiffs } from '../../lib/lane-diff'
+import { changedBackText, newHiddenText, sameDiff, type LaneDiff, type LaneDiffs } from '../../lib/lane-diff'
 import { localTime } from '../../lib/local-time'
 import { DiffBody, type DiffView } from './DiffBody'
 
@@ -131,22 +131,23 @@ export function LaneDiffPanel({ lane, path, branch, base: laneBase, phase, visib
         }}>Refresh</button>
       </div>
       {!branch && (
-        <Note tone="muted" hook="shared-folder">This lane has no worktree. Everything not committed in this folder is listed, also what other lanes or you&nbsp;changed.</Note>
+        <Note tone="muted" hook="shared-folder">
+          This lane has no worktree. {diff?.newHidden ? 'Every changed file that git tracks' : 'Everything not committed'} in this folder is listed, also what other lanes or you&nbsp;changed.
+        </Note>
       )}
       {branch && uncommittedOnly && (diff || !base) && (
         <Note tone="warning" hook="base-missing">
           {base ? `Base ${base} not found: showing uncommitted changes\u00a0only` : 'No base branch on record: showing uncommitted changes\u00a0only'}
         </Note>
       )}
+      {diff?.newHidden && <Note tone="muted" hook="new-hidden">{newHiddenText(diff.newHidden)}</Note>}
       {!!diff?.changedBack && (
-        <Note tone="muted" hook="changed-back">
-          {diff.changedBack === 1 ? 'A committed change to 1 file was' : `Committed changes to ${diff.changedBack} files were`}{' taken back, and that is not committed\u00a0yet.'}
-        </Note>
+        <Note tone="muted" hook="changed-back">{changedBackText(diff.changedBack)}</Note>
       )}
       {error && <Note tone="error" hook="error">The changes could not be read: {error}</Note>}
       {!diff && !error && <Empty title="Reading the changes…" />}
       {diff && diff.files.length === 0 && (
-        <Empty title="No changes">{!branch ? 'Everything in this folder is\u00a0committed.' : uncommittedOnly ? 'Everything in this lane’s worktree is\u00a0committed.' : `This lane has changed nothing against\u00a0${base}.`}</Empty>
+        <Empty title="No changes">{diff.newHidden ? 'No file that git tracks has uncommitted\u00a0changes.' : !branch ? 'Everything in this folder is\u00a0committed.' : uncommittedOnly ? 'Everything in this lane’s worktree is\u00a0committed.' : `This lane has changed nothing against\u00a0${base}.`}</Empty>
       )}
       {diff && diff.files.length > 0 && (
         <div style={{ flex: 1, minHeight: 0 }}>
