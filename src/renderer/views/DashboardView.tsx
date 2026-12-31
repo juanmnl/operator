@@ -4297,7 +4297,17 @@ export function DashboardView() {
         // 2026-08-05, message and all; the branch survives the close, so the commit is how the
         // work survives with it. A failed commit CANCELS the removal — leaving a stray directory
         // is recoverable, deleting unsaved work is not.
-        const status = await window.operator.worktreeStatus(tab.cwd).catch(() => undefined)
+        // Git that does not answer cancels it too: whether there is unsaved work is not known.
+        const status = await window.operator.worktreeStatus(tab.cwd).catch((e: unknown) => {
+          console.warn('No git status; keeping the worktree', e)
+          pushToast({ about: { terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId },
+            text: `Kept the worktree folder for ${tab.worktreeBranch}`,
+            detail: 'Git did not say whether it has unsaved work. Remove it from Settings → Worktrees if you no longer need\u00a0it.',
+            kind: 'error',
+          })
+          return null
+        })
+        if (status === null) return
         if (status?.valid && status.changes > 0) {
           const saved = await window.operator.worktreeCommit(tab.cwd, 'WIP preserved before reaping this worktree')
           if (!saved?.ok) {
@@ -6173,7 +6183,7 @@ export function DashboardView() {
             kind: 'info',
             // Clicking it opens the lane, in its own project (the default click for a lane's toast).
           })
-        })
+        }, () => { /* git did not answer in time: nothing to say */ })
       }
     }
   }, [sessions, terminals, pushToast, handleSelectSession])

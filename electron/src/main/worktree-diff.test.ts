@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type * as FsPromises from 'node:fs/promises'
 import { parseDiff } from '../../../src/renderer/components/session/DiffBody'
-import { DIFF_MAX_FILES, commitAll, createWorktree, diffLimits, worktreeDiff, type WorktreeDiff } from './worktree'
+import { DIFF_MAX_FILES, commitAll, createWorktree, diffLimits, worktreeDiff, worktreeStatus, type WorktreeDiff } from './worktree'
 
 /** The files that were read whole, by their name. */
 const readWhole: string[] = []
@@ -444,6 +444,15 @@ describe('a step that hangs (Review #6482 R1)', () => {
       expect([hanging, d]).toEqual([hanging, { files: [], diff: '', error: 'git took longer than 5 seconds' }])
     }
     expect((await worktreeDiff(dir, 'main')).error).toBeUndefined()
+  }, 40_000)
+
+  it('a git status that hangs fails at the limit, and does not read as a clean or a missing worktree (Review #6495 D2)', async () => {
+    const dir = await lane()
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    for (const hanging of ['status', 'rev-parse --abbrev-ref']) {
+      await expect(withHanging(hanging, () => worktreeStatus(dir))).rejects.toThrow('git took longer than 5 seconds')
+    }
+    expect(await worktreeStatus(dir)).toMatchObject({ valid: true, changes: 1 })
   }, 40_000)
 
   it('a new file whose read hangs leaves the rest of the diff, and no other new file is read until it ends', async () => {

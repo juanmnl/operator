@@ -108,6 +108,20 @@ describe('Review when the diff cannot be read (Review #6475 M2)', () => {
     }
   })
 
+  it('shows the failure of the diff while the status has not answered, and does not say "Nothing to commit" (Review #6495 D2)', async () => {
+    let fail = (_e: Error) => {}
+    answerWith(async () => ({ files: [], diff: '', error: 'git took longer than 30 seconds' }))
+    Object.assign((window as unknown as { operator: object }).operator, { worktreeStatus: () => new Promise((_, reject) => { fail = reject }) })
+    await render('main')
+    const field = () => host.querySelector('input')!.placeholder
+    expect(host.querySelector('[data-read-error]')?.textContent).toBe('The changes could not be read: git took longer than 30 seconds')
+    expect(says()).not.toMatch(/oading/)
+    expect(field()).toBe('Reading what is not committed…')
+    await act(async () => { fail(new Error('git took longer than 30 seconds')) })
+    expect(field()).toBe('Git did not say what is not committed')
+    expect([...host.querySelectorAll('button')].find((b) => b.textContent === 'Commit')!.disabled).toBe(true)
+  })
+
   it('names a missing repository, and offers nothing to do with it', async () => {
     answerWith(async () => ({ files: [], diff: '', noRepo: true }))
     await render('main')

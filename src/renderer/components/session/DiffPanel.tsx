@@ -43,7 +43,8 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
   const [data, setData] = useState<WorktreeDiff | null>(null)
   // Uncommitted changes in the worktree, from `git status`. The diff spans committed work too, so
   // its file count cannot say whether there is anything left to commit.
-  const [uncommitted, setUncommitted] = useState(0)
+  // Null until git has answered, and 'unknown' when it did not.
+  const [uncommitted, setUncommitted] = useState<number | null | 'unknown'>(null)
   const [commitMessage, setCommitMessage] = useState('')
   const [busy, setBusy] = useState<null | 'commit' | 'merge' | 'discard'>(null)
   const [error, setError] = useState<string | null>(null)
@@ -57,19 +58,18 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
   // uncommitted diff, as before. A base git cannot find also gives the uncommitted diff, and the
   // panel says so (`baseMissing`).
   const reload = useCallback(async () => {
-    const [diff, status] = await Promise.all([
-      window.operator.worktreeDiff(worktreePath, baseBranch).catch((e): WorktreeDiff => ({ files: [], diff: '', error: e instanceof Error ? e.message : String(e) })),
-      window.operator.worktreeStatus(worktreePath).catch(() => null),
-    ])
+    // Each shows as soon as it is known: with a git that hangs, a diff that had failed already waited
+    // for the status under "Loading diff…" (Review #6495 D2).
+    window.operator.worktreeStatus(worktreePath).then((s) => setUncommitted(s.valid ? s.changes : 'unknown'), () => setUncommitted('unknown'))
+    const diff = await window.operator.worktreeDiff(worktreePath, baseBranch).catch((e): WorktreeDiff => ({ files: [], diff: '', error: e instanceof Error ? e.message : String(e) }))
     setReadError(diff.error ?? null)
     if (!diff.error) setData(diff)
-    setUncommitted(status?.changes ?? 0)
   }, [worktreePath, baseBranch])
 
   // Another worktree or base: what is on screen is not its diff.
-  useEffect(() => { setData(null); setReadError(null); reload() }, [reload])
+  useEffect(() => { setData(null); setReadError(null); setUncommitted(null); reload() }, [reload])
 
-  const hasChanges = uncommitted > 0
+  const hasChanges = typeof uncommitted === 'number' && uncommitted > 0
   const canMerge = !!sourceRoot && !!branch && !!baseBranch
 
   const handleCommit = async () => {
@@ -197,7 +197,7 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
             type="text"
             value={commitMessage}
             onChange={(e) => setCommitMessage(e.target.value)}
-            placeholder={hasChanges ? `Commit message — defaults to "Operator session changes on ${branch}"` : 'Nothing to commit'}
+            placeholder={hasChanges ? `Commit message — defaults to "Operator session changes on ${branch}"` : uncommitted === null ? 'Reading what is not committed…' : uncommitted === 'unknown' ? 'Git did not say what is not committed' : 'Nothing to commit'}
             disabled={!hasChanges || !!busy}
             style={{
               flex: 1, minWidth: 0,

@@ -340,10 +340,12 @@ export async function createWorktree(sourceCwd: string, reuseBranch?: string | n
 
 export interface WorktreeStatus { branch?: string; changes: number; valid: boolean }
 
+/** Rejects when git does not answer in time (`diffLimits`). That is not "nothing to commit": closing a
+ *  lane saves its unsaved work before it removes the worktree only when this counts any. */
 export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
-  const porcelain = await gitOk(path, ['status', '--porcelain'])
+  const porcelain = await diffGitOk(path, ['status', '--porcelain'])
   if (porcelain == null) return { valid: false, changes: 0 }
-  const branch = await gitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
   return { valid: true, branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length }
 }
 
