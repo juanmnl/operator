@@ -94,6 +94,9 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
   const attach = useCallback((targetId: string) => {
     if (!terminalId || !window.operator.previewCdpAttach) return
     setError(null)
+    // A window chosen while Retry is still reading the app's windows: that reading's answer is no
+    // longer taken, so it is ended here, or the row kept saying "Looking for the app…" (Review #6494 P5).
+    setChecking(false)
     const mine = ++askedRef.current
     pending(targetId)
     void window.operator.previewCdpAttach(terminalId, targetId).catch((e) => ({ ok: false as const, error: String(e) })).then((r) => {

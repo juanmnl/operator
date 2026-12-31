@@ -24,6 +24,8 @@ let main: {
   visible: boolean[]
   /** `previewCdpReload` calls, as `lane window`. */
   reloads: string[]
+  /** How long reading the app's windows takes. */
+  targetsMs: number
 }
 let detachedCb: (reason: string) => void
 type Frame = { data: string; cssWidth: number; cssHeight: number }
@@ -41,7 +43,7 @@ const empty = () => q('[data-electron-empty]')?.dataset.electronEmpty ?? null
 const lose = async (reason = 'target_closed') => { main.attached = null; await act(async () => { detachedCb(reason) }); await settle() }
 
 beforeEach(() => {
-  main = { attached: null, latest: 0, asked: [], detaches: 0, windows: {}, held: false, finish: {}, visible: [], reloads: [] }
+  main = { attached: null, latest: 0, asked: [], detaches: 0, windows: {}, held: false, finish: {}, visible: [], reloads: [], targetsMs: 0 }
   frameCbs = new Set()
   const mine = ++run
   const drop = (reason: string) => {
@@ -49,7 +51,10 @@ beforeEach(() => {
     main.attached = null
   }
   installPanelGlobals({
-    previewCdpTargets: async (t: string) => ({ port: t in main.windows ? 9333 : null, targets: main.windows[t] ?? [] }),
+    previewCdpTargets: async (t: string) => {
+      if (main.targetsMs) await new Promise((r) => setTimeout(r, main.targetsMs))
+      return { port: t in main.windows ? 9333 : null, targets: main.windows[t] ?? [] }
+    },
     previewCdpAttach: (t: string, id: string) => {
       const asked = ++main.latest
       drop('switching')
@@ -407,6 +412,37 @@ describe('P4: an attach that is given up is ended in main too', () => {
     await panel.setLane('b')
     await main.finish.w1()
     expect(main.attached).toBeNull()
+  })
+})
+
+// Review #6494 P5: Retry reads the app's windows, which takes up to 1.5 s. A window chosen in that
+// time is attached, but the reading's answer was then ignored and "Looking for the app…" stayed.
+describe('P5: a window chosen while Retry is reading', () => {
+  it('is attached and named on the row, also after the reading has answered and after a lane change', async () => {
+    main.windows = { 't-a': [win('w1', 'Grid app'), win('w2', 'Settings')], 't-b': [win('x1', 'Other app')] }
+    panel = await mountPanel(LANES, 'a')
+    await click(q('[data-electron-window="w1"]')!)
+    await settle()
+    await lose()
+    expect(chip().textContent).toBe('Disconnected')
+    main.targetsMs = 300
+    await click(q('[data-electron-retry="bar"]')!)
+    expect(chip().textContent).toBe('Looking for the app…')
+    // The chip is the picker while the app has several windows.
+    await click(chip())
+    await click(q('[data-preview-menu="Windows"] [data-menu-item="w2"]')!)
+    await settle()
+    expect([main.attached, chip().dataset.electronChip, chip().textContent]).toEqual(['w2', 'attached', 'Settings· 900 × 620'])
+    // The reading answers now, and the polls after it: the row still names the window.
+    await wait(400)
+    expect([main.attached, chip().dataset.electronChip, text().includes('Looking for the app')]).toEqual(['w2', 'attached', false])
+    main.targetsMs = 0
+    // The panel is not mounted again for the next lane: nothing of the reading is left there, and
+    // coming back attaches the window this lane had.
+    await panel.setLane('b')
+    expect(text().includes('Looking for the app')).toBe(false)
+    await panel.setLane('a')
+    expect([main.attached, chip().dataset.electronChip, chip().textContent]).toEqual(['w2', 'attached', 'Settings· 900 × 620'])
   })
 })
 
