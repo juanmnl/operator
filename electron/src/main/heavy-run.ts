@@ -6,8 +6,8 @@
 //
 // THE RULE FOR A WHOLE COMMAND LINE. The shell that runs the line holds the slot until the line ends, and
 // a child it leaves behind can keep holding it. So a line matches only when it contains a heavy run AND
-// every other command in it is known to end soon (`QUICK`). A dev server, a watcher or a program this file
-// does not know makes the whole line unmatched. An unmatched heavy run only costs the limit one run; a
+// every other command in it is known to end soon (`QUICK`). A dev server, a watcher, a loop that waits for
+// other runs to end, or a program this file does not know makes the whole line unmatched. An unmatched heavy run only costs the limit one run; a
 // matched server would take a slot for hours. A known run put in the background with `&` ends by itself,
 // so it may match; it keeps the slot until it ends, which is right.
 //
@@ -320,7 +320,20 @@ export function isHeavyCommand(command: string, cwd: string, deps: HeavyDeps, ba
 }
 
 function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, ctx: Context, args: Shell['args'] = null, changes: Change[] = []): Verdict {
-  return judge(tokenize(src), { dir: cwd, vars: new Map(outer), args, functions: new Map(), changes }, ctx)
+  const tokens = tokenize(src)
+  if (waitsForOthers(tokens)) return 'stays'
+  return judge(tokens, { dir: cwd, vars: new Map(outer), args, functions: new Map(), changes }, ctx)
+}
+
+/** A loop that sleeps until `pgrep` finds nothing. A command that waits for the slot has its own text on its
+ *  command line, where `pgrep -f vitest` finds it, so the two would wait for each other. */
+function waitsForOthers(tokens: readonly Token[]): boolean {
+  const said = new Set<string>()
+  for (const t of tokens) for (const p of 'word' in t ? t.word.parts : []) {
+    if (p && 'lit' in p) said.add(p.lit.replace(SYSTEM_BIN, ''))
+    else if (p && 'sub' in p) for (const w of p.sub.split(/[^\w/.-]+/)) said.add(w.replace(SYSTEM_BIN, ''))
+  }
+  return said.has('pgrep') && said.has('sleep') && ['for', 'while', 'until'].some((w) => said.has(w))
 }
 
 /** The files that a command may change, or null when it only reads. `texts` is all that it was given, with

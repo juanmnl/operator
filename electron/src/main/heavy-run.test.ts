@@ -41,14 +41,19 @@ const SCRIPTS: Record<string, string> = {
   '/app/types.sh': 'cd /app\nnode_modules/.bin/tsc -p tsconfig.json --noEmit </dev/null; echo "app $?"\nnode_modules/.bin/eslint $(git diff --name-only | grep -E "\\.ts$") </dev/null; echo "lint $?"\n',
   // Several parts at once, through a function that passes its arguments on.
   '/app/parts.sh': `cd "$1" || exit 1
+part() { local n=$1 w=$2; shift 2; local o; o=$(nice -n 5 node node_modules/vitest/vitest.mjs run --maxWorkers=$w "$@" 2>&1); local c=$?; echo "$o" | grep -aE "FAIL|Tests " | sort -u; echo "$n exit $c"; }
+part rest 3 --exclude 'src/a/**' & part one 2 src/a/b.test.ts & wait
+`,
+  // Waits until no test runs (Review #6535, H3).
+  '/app/patient.sh': `cd "$1" || exit 1
 for _ in $(seq 1 90); do
   if pgrep -f 'vites[t]' >/dev/null; then quiet=0; else quiet=$((quiet+1)); fi
   [ $quiet -ge 2 ] && break
   sleep 10
 done
-part() { local n=$1 w=$2; shift 2; local o; o=$(nice -n 5 node node_modules/vitest/vitest.mjs run --maxWorkers=$w "$@" 2>&1); local c=$?; echo "$o" | grep -aE "FAIL|Tests " | sort -u; echo "$n exit $c"; }
-part rest 3 --exclude 'src/a/**' & part one 2 src/a/b.test.ts & wait
+npx vitest run
 `,
+  '/app/patient2.sh': 'until [ -z "$(pgrep -f vitest)" ]; do /bin/sleep 5; done\nnpm test\n',
   '/app/one.sh': 'npx vitest run "$@" 2>&1 | tail -5\n',
   '/app/serve.sh': 'npm run build && npm run dev\n',
   '/app/server-in-function.sh': 'up() { node server.js & }\nup\nnpm test\n',
@@ -169,7 +174,7 @@ describe('a shell script file', () => {
   })
   it.each([
     ['one that starts a server', 'bash serve.sh'], ['a server in a function', 'bash server-in-function.sh'], ['one with syntax that is not read', 'bash odd.sh a && npm test'], ['one that is missing', 'bash none.sh && npm test'], ['a second level', 'bash outer.sh'],
-    ['nothing heavy in it', 'bash quick.sh'], ['a run over the files it is given', 'bash one.sh src/a.test.ts'], ['a server beside it', 'bash suite.sh /app; npm run dev'], ['a server in -c', `bash -c 'npm run dev'`], ['a script on stdin', 'cat x | bash -s && npm test'],
+    ['nothing heavy in it', 'bash quick.sh'], ['a run over the files it is given', 'bash one.sh src/a.test.ts'], ['a loop that waits for other runs', 'bash patient.sh /app'], ['the same with until', 'bash patient2.sh'], ['such a loop on the line', 'for i in 1 2 3; do pgrep -f vitest || break; sleep 5; done; npm test'], ['a server beside it', 'bash suite.sh /app; npm run dev'], ['a server in -c', `bash -c 'npm run dev'`], ['a script on stdin', 'cat x | bash -s && npm test'],
   ])('no slot: %s', (_n, cmd) => { expect(heavy(cmd)).toBe(false) })
   it('is judged by what the same line wrote into it, not by what was there before', () => {
     expect(heavy(`cat > new.sh <<'E'\ncd /app\nnpm test\nE\nbash new.sh`)).toBe(true)
@@ -190,7 +195,7 @@ describe('a shell script file', () => {
   it.each([
     'chmod +x suite.sh && ./suite.sh /app', 'cat suite.sh; bash suite.sh /app', `grep -n test suite.sh | head; sed -n '1,5p' suite.sh; ls -l suite.sh; bash suite.sh /app`, 'bash suite.sh /app; bash suite.sh /app', 'cp a.txt b.txt; bash suite.sh /app', 'cp suite.shx other-suite.sh; bash suite.sh /app',
     'cp a.txt out/ && bash suite.sh /app', 'rm -rf dist; bash suite.sh /app', 'bash suite.sh /app > suite.log; cp suite.log suite.sh.log', 'git status --short; git log -3 -- suite.sh; bash suite.sh /app', 'git add suite.sh && git commit -qm "Fix suite.sh" && bash suite.sh /app', 'git stash list; bash suite.sh /app', 'tar czf a.tgz src; bash suite.sh /app',
-    `sed -i '' s/a/b/ suite.sh; cat > suite.sh <<'E'\ncd /app; npm test\nE\nbash suite.sh`, 'bash suite.sh /app; cp start.sh suite.sh', 'npx vitest run && bash suite.sh /app',
+    `sed -i '' s/a/b/ suite.sh; cat > suite.sh <<'E'\ncd /app; npm test\nE\nbash suite.sh`, 'bash suite.sh /app; cp start.sh suite.sh', 'pgrep -f vitest; sleep 1; bash suite.sh /app', 'for i in 1 2; do sleep 1; done; bash suite.sh /app', 'npx vitest run && bash suite.sh /app',
   ])('is still read when the line only reads it, or changes something else: %s', (cmd) => { expect(heavy(cmd)).toBe(true) })
   it('keeps the rule for a script named in package.json when its file says nothing certain', () => {
     expect(heavy('npm run build:site')).toBe(true)
