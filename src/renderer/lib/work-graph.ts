@@ -57,7 +57,7 @@ export interface WorkReport {
   /** The task this report answers, when the lane named one. */
   taskId?: string | null
   /** The branch and commit of the lane's own folder when it reported, and whether the project's
-   *  main branch contains that commit (`workMergedHeads`; absent when not asked or not known). */
+   *  local main branch contains that commit (`workMergedHeads`; absent when not asked or not known). */
   branch?: string | null
   head?: string | null
   merged?: boolean | null
