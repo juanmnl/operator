@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react'
 import type { WorktreeDiff } from '../../../shared/types'
-import { newHiddenText } from '../../lib/lane-diff'
+import { changedBackText, newHiddenText } from '../../lib/lane-diff'
 import { DiffBody, fileCountText } from './DiffBody'
 import { discardConfirmText, discardLane, mergeLane, type LaneMergeCalls } from '../../lib/lane-merge'
 
@@ -165,6 +165,7 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
         </div>
       )}
 
+      {!!data?.changedBack && <div data-changed-back style={mutedNote}>{changedBackText(data.changedBack)}</div>}
       {data?.newHidden && <div data-new-hidden style={mutedNote}>{newHiddenText(data.newHidden)}</div>}
 
       {readError && (

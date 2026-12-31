@@ -171,8 +171,8 @@ export const DiffBody = memo(function DiffBody({ diff, compact, openSmall, marks
         <span style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--add-fg)' }}>+{totalAdded}</span>
         <span style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--del-fg)' }}>−{totalRemoved}</span>
         {uncommitted > 0 && (
-          <span data-diff-uncommitted style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, whiteSpace: 'nowrap' }}>
-            <UncommittedDot />{uncommitted} uncommitted
+          <span data-diff-uncommitted title={`${uncommitted} uncommitted`} style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, whiteSpace: 'nowrap' }}>
+            <UncommittedDot /><span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{uncommitted} uncommitted</span>
           </span>
         )}
         <button

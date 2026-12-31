@@ -77,3 +77,7 @@ export function sameDiff(a: WorktreeDiff, b: WorktreeDiff): boolean {
 /** Why new files are missing from a diff, for the tab and for Review. */
 export const newHiddenText = (why: NonNullable<WorktreeDiff['newHidden']>) =>
   why === 'home' ? 'New files are not listed, because this is your home\u00a0folder.' : 'New files are not listed, because git is set to hide them\u00a0here.'
+
+/** What there is to commit when `changedBack` files are the same as in the base again. */
+export const changedBackText = (files: number) =>
+  `${files === 1 ? 'A committed change to 1 file was' : `Committed changes to ${files} files were`} taken back, and that is not committed\u00a0yet.`

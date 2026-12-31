@@ -115,6 +115,13 @@ describe('Review when the diff cannot be read (Review #6475 M2)', () => {
     expect(says()).not.toMatch(/No changes|0 files|oading|Merge|Commit/)
   })
 
+  it('says why nothing is listed when a committed change was taken back, or when new files are hidden', async () => {
+    answerWith(async () => ({ files: [], diff: '', changedBack: 2, newHidden: 'setting' }))
+    await render('main')
+    expect(host.querySelector('[data-changed-back]')?.textContent).toBe('Committed changes to 2 files were taken back, and that is not committed\u00a0yet.')
+    expect(host.querySelector('[data-new-hidden]')?.textContent).toBe('New files are not listed, because git is set to hide them\u00a0here.')
+  })
+
   it('the header counts the same files as the bar', async () => {
     answerWith(async () => ({ ...committed, moreFiles: 29_001 }))
     await render('main')

@@ -416,6 +416,12 @@ describe('a step that hangs (Review #6482 R1)', () => {
 })
 
 describe('a diff that cannot be read', () => {
+  it('names a bare repository', async () => {
+    const dir = mkdtempSync(join(SANDBOX, 'bare-'))
+    git(dir, 'init', '-q', '--bare')
+    expect(await worktreeDiff(dir)).toEqual({ files: [], diff: '', error: 'this folder is a bare git repository, which has no working files' })
+  })
+
   it('says that the folder is in no repository, or is gone, instead of "no changes"', async () => {
     const plain = mkdtempSync(join(SANDBOX, 'plain-'))
     expect(await worktreeDiff(plain, 'main')).toEqual({ files: [], diff: '', noRepo: true })

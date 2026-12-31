@@ -463,6 +463,7 @@ export async function worktreeDiff(path: string, base?: string): Promise<Worktre
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e)
     if (/not a git repository/i.test(message)) return { files: [], diff: '', noRepo: true }
+    if (/must be run in a work tree/i.test(message)) return { files: [], diff: '', error: 'this folder is a bare git repository, which has no working files' }
     if (e instanceof DiffTimedOut) return { files: [], diff: '', error: message }
     if (!(await pathExists(path))) return { files: [], diff: '', error: 'the folder no longer exists' }
     return { files: [], diff: '', error: message }
