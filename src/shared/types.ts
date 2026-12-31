@@ -1158,6 +1158,8 @@ export interface WorktreeDiff {
   error?: string
   /** Changed files left out of `files` and `diff`, because there are too many to show. */
   moreFiles?: number
+  /** The top folder of the checkout. The changes are those of all of it. */
+  root?: string
   /** Files whose committed change was taken back without committing that: they are the same as in
    *  the base, so not in `files`, and still have something to commit. */
   changedBack?: number

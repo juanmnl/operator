@@ -8,7 +8,7 @@ import '../../../src/test-setup'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { act, createElement as h, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { CanvasPanel } from '../../../src/renderer/components/session/CanvasPanel'
@@ -150,7 +150,28 @@ describe('the Diff tab on a real worktree', () => {
     expect(host.querySelector('[data-lane-diff] input')).toBeNull()
   })
 
-  it('says so when nothing changed, when the lane has no worktree, and when the folder is in no repository', async () => {
+  it('a lane without a worktree lists what is not committed in the whole project, from a subfolder of it', async () => {
+    mkdirSync(join(dir, 'app'))
+    await commitAll(dir, 'nothing')
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    writeFileSync(join(dir, 'app', 'new.ts'), 'new\n')
+    await show({ branch: undefined, base: undefined, path: join(dir, 'app') })
+    expect(rows()).toEqual(['a.txt M +1 −1', 'app/new.ts ?? +1'])
+    expect(host.textContent).toContain('+new')
+    expect(one('[data-diff-base]')).toBe(`Uncommitted changes in ${basename(dir)}`)
+    expect(one('[data-diff-note]')).toContain('also what other lanes or you\u00a0changed.')
+    await commitAll(dir, 'work')
+    act(() => root.unmount())
+    root = createRoot(host)
+    await show({ branch: undefined, path: dir })
+    expect(one('[data-diff-empty]')).toBe('No changesEverything in this folder is\u00a0committed.')
+    act(() => root.unmount())
+    root = createRoot(host)
+    await show({ branch: undefined, path: mkdtempSync(join(SANDBOX, 'plain-')) })
+    expect(one('[data-diff-empty]')).toBe('No git repositoryThis lane’s folder is not in a git\u00a0repository.')
+  })
+
+  it('says so when nothing changed, and when the folder is in no repository', async () => {
     await show()
     expect(one('[data-diff-empty]')).toBe('No changesThis lane has changed nothing against\u00a0main.')
     const fresh = async (over: Partial<ComponentProps<typeof LaneDiffPanel>>) => {
@@ -159,7 +180,6 @@ describe('the Diff tab on a real worktree', () => {
       await show(over)
       return one('[data-diff-empty]')
     }
-    expect(await fresh({ branch: undefined })).toBe('No worktreeThis lane works in the project folder, so it has no branch of its own to\u00a0compare.')
     expect(await fresh({ path: mkdtempSync(join(SANDBOX, 'plain-')) })).toBe('No git repositoryThis lane’s folder is not in a git\u00a0repository.')
   })
 })

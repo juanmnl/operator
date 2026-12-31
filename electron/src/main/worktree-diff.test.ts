@@ -268,6 +268,34 @@ describe('what is not shown', () => {
   })
 })
 
+describe('a folder that is not a worktree of its own', () => {
+  it('from a subfolder, the whole checkout is read: names, text and counts are right (Review #6475)', async () => {
+    const dir = await lane()
+    mkdirSync(join(dir, 'app', 'node_modules'), { recursive: true })
+    mkdirSync(join(dir, 'lib'))
+    writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n')
+    writeFileSync(join(dir, 'app', 'new.ts'), 'new\n')
+    writeFileSync(join(dir, 'lib', 'other.ts'), 'other\nlane\n')
+    git(dir, 'config', 'diff.relative', 'true')
+    const d = await worktreeDiff(join(dir, 'app'))
+    expect(d.files.map((f) => [f.path, f.status.trim(), f.added])).toEqual([['a.txt', 'M', 1], ['app/new.ts', '??', 1], ['lib/other.ts', '??', 2]])
+    expect(block(d, 'app/new.ts')).toContain('+new')
+    expect(block(d, 'lib/other.ts')).toContain('+lane')
+    expect(d.root).toBe(git(dir, 'rev-parse', '--show-toplevel').trim())
+  })
+
+  it('a repository without a commit lists everything as new', async () => {
+    const dir = mkdtempSync(join(SANDBOX, 'fresh-'))
+    git(dir, 'init', '-q', '-b', 'main')
+    writeFileSync(join(dir, 'staged.txt'), 's\n')
+    git(dir, 'add', '-A')
+    writeFileSync(join(dir, 'loose.txt'), 'l\n')
+    const d = await worktreeDiff(dir)
+    expect(d.files.map((f) => [f.path, f.status.trim(), f.added])).toEqual([['staged.txt', 'A', 1], ['loose.txt', '??', 1]])
+    expect(d.error).toBeUndefined()
+  })
+})
+
 describe('a diff that cannot be read', () => {
   it('says that the folder is in no repository, or is gone, instead of "no changes"', async () => {
     const plain = mkdtempSync(join(SANDBOX, 'plain-'))

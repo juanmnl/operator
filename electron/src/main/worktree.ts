@@ -349,7 +349,7 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
 
 /** `committed` and `uncommitted` say where a file's change is, and a file can have both. */
 interface FileChange { path: string; status: string; added: number; removed: number; committed?: boolean; uncommitted?: boolean; folderFiles?: number }
-export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string; baseMissing?: boolean; noRepo?: boolean; error?: string; moreFiles?: number; changedBack?: number }
+export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string; baseMissing?: boolean; noRepo?: boolean; error?: string; moreFiles?: number; changedBack?: number; root?: string }
 
 // LIMITS OF A DIFF. The renderer gets it as one string and draws it, so without them one generated
 // file, or a dependency folder nobody ignored, makes the window stop. A file past a limit stays in
@@ -462,12 +462,16 @@ async function newFiles(path: string, entries: string[]): Promise<Array<{ path: 
   })
 }
 
-async function readDiff(path: string, base?: string): Promise<WorktreeDiff> {
+async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
+  // From the top of the checkout: git names files from there, and some commands list only what is
+  // under the folder they run in. A lane can work in a subfolder of its project.
+  const path = (await diffGit(folder, ['rev-parse', '--show-toplevel'])).replace(/\n$/, '')
   // `-z`: paths unquoted.
   const status = (await diffGit(path, ['status', '--porcelain', '-z', '--untracked-files=normal'])).split('\0')
   const mergeBase = base ? await gitOk(path, ['merge-base', base, 'HEAD']) : null
   const baseMissing = !!base && mergeBase == null
-  const against = mergeBase ?? 'HEAD'
+  // Without a commit yet there is no HEAD, and every file is new against git's empty tree.
+  const against = mergeBase ?? (await gitOk(path, ['rev-parse', '--verify', '--quiet', 'HEAD']) ? 'HEAD' : (await diffGit(path, ['hash-object', '-t', 'tree', '/dev/null'])).trim())
   const branch = await gitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
 
   const uncommitted = new Set<string>()
@@ -568,7 +572,7 @@ async function readDiff(path: string, base?: string): Promise<WorktreeDiff> {
   // Committed by the lane, then put back as it was: no change to show, but something to commit.
   const changedBack = mergeBase ? [...uncommitted].filter((f) => committed.has(f) && !files.has(f)).length : 0
   return {
-    branch: branch || undefined, files: [...files.values()].slice(0, DIFF_MAX_FILES), diff: blocks.join('\n'),
+    root: path, branch: branch || undefined, files: [...files.values()].slice(0, DIFF_MAX_FILES), diff: blocks.join('\n'),
     ...(baseMissing ? { baseMissing: true } : {}),
     ...(changedBack ? { changedBack } : {}),
     ...(total > DIFF_MAX_FILES ? { moreFiles: total - DIFF_MAX_FILES } : {}),

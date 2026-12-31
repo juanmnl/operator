@@ -174,11 +174,22 @@ describe('when the diff is read', () => {
     expect(one('[data-diff-note="error"]')).toBeNull()
   })
 
-  it('reads nothing for a lane without a worktree', async () => {
-    await render({ branch: undefined })
-    await pass(POLL_MS * 2)
-    expect(reads).toEqual([])
-    expect(one('[data-diff-empty]')!.textContent).toContain('No worktree')
+  it('at the same times for a lane without a worktree, which names its folder and has no base or dots', async () => {
+    const bases: unknown[] = []
+    Object.assign((window as unknown as { operator: object }).operator, { homeDir: () => '/Users/jane', worktreeDiff: async (path: string, base?: string) => {
+      reads.push(path); bases.push(base)
+      const d = diffOf(1)
+      return { ...d, root: '/Users/jane/code/shop', files: d.files.map((f) => ({ ...f, uncommitted: true })) }
+    } })
+    await render({ branch: undefined, path: '/Users/jane/code/shop/app', phase: 'running' })
+    expect(one('[data-diff-base]')!.textContent).toBe('Uncommitted changes in shop')
+    expect(one('[data-diff-base]')!.title).toBe('~/code/shop')
+    expect(one('[data-diff-note="shared-folder"]')!.textContent).toBe('This lane has no worktree. Everything not committed in this folder is listed, also what other lanes or you\u00a0changed.')
+    expect([one('[data-diff-note="base-missing"]'), one('[data-file-uncommitted]')]).toEqual([null, null])
+    await render({ phase: 'waiting' })
+    await pass(POLL_MS)
+    expect(reads).toHaveLength(3)
+    expect(bases).toEqual([undefined, undefined, undefined])
   })
 })
 
