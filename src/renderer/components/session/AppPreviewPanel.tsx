@@ -124,7 +124,7 @@ function NoteCard({ pin, area, actions, children }: {
   )
 }
 
-export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onVisitEnd, projectId, projectName, onToast, onDispatch, view, onViewChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
+export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, visitReturnsToList = false, onVisitEnd, projectId, projectName, onToast, onDispatch, view, onViewChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
   url: string | null
   /** The session's terminal, so we can ask the backend which ports IT is serving on. */
   terminalId?: string | null
@@ -133,6 +133,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
    *  in place of the stored pin and path, which are left as they are. */
   visit?: PreviewVisit | null
   /** The visit is over: the user went back, kept the address, or chose another one here. */
+  /** Leaving the visit goes back to the side panel's Artifacts list, so its Back control says
+   *  so. True only for a visit started from that list and shown in the side panel: the same
+   *  visit moved to the main view goes back to the lane's address. */
+  visitReturnsToList?: boolean
   /** `left`: by the visit's Back control, not by choosing an address or keeping the page. */
   onVisitEnd?: (left?: boolean) => void
   /** The lane's project, for where note screenshots are stored (`~/.operator/preview-shots/<project>`). */
@@ -1328,7 +1332,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               and the other alone on the next line. */}
           <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: 10, flexShrink: 0 }}>
           <button data-preview-visit-back onClick={leaveVisit} style={{ ...linkBtn, color: 'var(--accent)' }}>
-            {liveVisit.fromList ? 'Back to Artifacts' : 'Back to the lane’s address'}
+            {visitReturnsToList ? 'Back to Artifacts' : 'Back to the lane’s address'}
           </button>
           <button
             data-preview-visit-keep

@@ -7496,7 +7496,7 @@ export function DashboardView() {
       />
     )
   }
-  const renderPreview = (session: AgentSession) => {
+  const renderPreview = (session: AgentSession, inPanel = false) => {
     // The reserved port is only the starting hint — AppPreviewPanel asks the
     // backend which ports this session is ACTUALLY serving on and picks (or
     // offers) among those.
@@ -7510,6 +7510,7 @@ export function DashboardView() {
         // annotations on every move.
         storageKey={`main-${session.id}`}
         visit={previewVisits[session.id] ?? null}
+        visitReturnsToList={inPanel && !!previewVisits[session.id]?.fromList}
         onVisitEnd={endPreviewVisit}
         projectId={projId}
         projectName={projects.find((p) => p.id === projId)?.name ?? session.projectName}
@@ -8232,7 +8233,7 @@ export function DashboardView() {
             onSelectMode={selectPanelTab}
             // Not `previewInPanel`, which turns false the moment the panel is told to close: the
             // Preview has to stay in the panel while it slides out, or the panel leaves blank.
-            preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession) : undefined}
+            preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession, true) : undefined}
             design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
             artifacts={effPanelTab === 'artifacts' ? <ArtifactsPanel laneKey={activeLaneKey} folders={activeLaneFolders} /> : undefined}
             image={effPanelTab === 'image' && panelImage ? <ImagePanel key={activeSessionId} path={panelImage.path} seq={panelImage.seq} onClose={closePanelImage} initialView={activeSessionId ? panelImageViews.get(activeSessionId, panelImage.path) : undefined} onViewChange={(path, view) => { if (activeSessionId) panelImageViews.set(activeSessionId, path, view) }} /> : undefined}
