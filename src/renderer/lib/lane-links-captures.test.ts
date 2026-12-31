@@ -49,3 +49,55 @@ describe('captured Claude Code 2.1.358 sessions', () => {
     }
   })
 })
+
+// TEXT TYPED INTO A WORKING LANE (Review #6469 M1). Three more sessions of Claude Code 2.1.358 at
+// 100 columns, captured by Review: one message with three addresses typed by hand, pasted, or
+// sent as Operator's submit queue sends it, each while a reply was streaming. Claude Code redraws
+// the prompt box as the text grows, and each drawing reads as an address.
+//
+// What the list may still hold besides the whole addresses is written out here, so that a change
+// in either direction shows:
+//   - `http://l`: Claude Code skips the characters already on the screen, so the row is never
+//     written whole. Not caused by typing speed, and there before the rule for typed text.
+//   - one piece of an address at the moment it moved to the next row of the prompt box: the text
+//     before it changed with the row.
+// Before the rule these sessions left 13, 13 and 4 pieces.
+interface Typed { columns: number; typed: string[][]; chunks: [number, string][] }
+const TYPED_FILES = import.meta.glob('./__fixtures__/lane-links-typed/*.json', { query: '?raw', import: 'default', eager: true }) as Record<string, string>
+const typed = Object.fromEntries(Object.entries(TYPED_FILES).map(([file, raw]) => [file.split('/').pop()!.replace('claude-code-2.1.358-', '').replace('.json', ''), JSON.parse(raw) as Typed]))
+
+/** Read as the collector reads a lane: chunk by chunk, the unfinished line after 1.5 s of quiet. */
+function listedTyped(c: Typed): string[] {
+  const s = createOutputScanner(c.columns)
+  const store = createLaneLinkStore()
+  c.chunks.forEach(([ms, text], i) => {
+    store.add(s.feed(text), '/w', ms)
+    const next = c.chunks[i + 1]
+    if (!next || next[0] - ms >= 1500) store.add(s.flush(), '/w', ms + 1500)
+  })
+  return store.list().flatMap((l) => (l.target.kind === 'image' ? [] : [l.target.url])).filter((u) => !u.includes('claude.com'))
+}
+
+describe('captured Claude Code 2.1.358 sessions with addresses typed into a working lane', () => {
+  const PIECES: Record<string, string[]> = {
+    'typed-100-ms-a-key': ['http://l', 'https://example.org/r40/reports/2026/decembe'],
+    'typed-2-5-and-30-ms-a-key': ['http://l', 'https://example.org/r31/reports', 'https://example.org/r32/reports/202'],
+    'pasted-and-submitted': ['http://l'],
+  }
+  // At 2 ms a key the first address was never on the screen whole in any read.
+  const NEVER_WHOLE: Record<string, string[]> = { 'typed-2-5-and-30-ms-a-key': ['http://localhost:6030'] }
+
+  it('there are three', () => {
+    expect(Object.keys(typed).sort()).toEqual(Object.keys(PIECES).sort())
+  })
+
+  for (const name of Object.keys(PIECES)) {
+    it(`${name}: the whole addresses are listed, and only the known pieces besides`, () => {
+      const c = typed[name]
+      const whole = c.typed.flat()
+      const got = listedTyped(c)
+      expect(whole.filter((u) => !got.includes(u)), 'missing').toEqual(NEVER_WHOLE[name] ?? [])
+      expect(got.filter((u) => !whole.includes(u)).sort(), 'pieces').toEqual(PIECES[name])
+    })
+  }
+})

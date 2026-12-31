@@ -245,6 +245,60 @@ describe('what Claude Code 2.1.358 was seen to print (2026-12-30)', () => {
     }
   })
 
+  // Review #6469 M1: where the rule for typed text and the list meet. A marker that is read with
+  // its address says the two are items of a list, so both are kept whatever the frames are.
+  it('a plain-text list read with its markers keeps both addresses, the longer one drawn in a later frame', () => {
+    for (const marker of ['- ', '  * ', '1. ', ' 12) ', '• ']) {
+      const store = createLaneLinkStore()
+      const s = createOutputScanner(89)
+      const a = 'http://localhost:5061', b = 'http://localhost:5061/admin'
+      store.add(s.feed(`${marker}${a}\r\n`), '/w', 1000)
+      store.add(s.feed(`${ESC}[1A${ESC}[1B${marker}${b}\r\n`), '/w', 1100)
+      expect(store.list().map((i) => i.key).sort(), marker).toEqual([`url:${a}`, `url:${b}`])
+    }
+  })
+
+  // The cost of the rule, stated: with the markers skipped by a cursor move both rows read as
+  // blanks and an address, which is also what a wrapped row of the prompt box reads as. When the
+  // shorter one is not drawn again with the longer one, it is taken as a piece of it.
+  it('plain text after blanks only: the shorter one is dropped unless it is drawn again in the later frame', () => {
+    const a = 'http://localhost:5061', b = 'http://localhost:5061/admin'
+    for (const again of [false, true]) {
+      for (const hyperlinks of [false, true]) {
+        const store = createLaneLinkStore()
+        const s = createOutputScanner(89)
+        const draw = (u: string) => (hyperlinks ? osc(u, u) : u)
+        store.add(s.feed(`${ESC}[4C${draw(a)}\r${ESC}[1B`), '/w', 1000)
+        store.add(s.feed(`${ESC}[1A${again ? `${ESC}[4C${draw(a)}\r` : ''}${ESC}[1B${ESC}[4C${draw(b)}\r${ESC}[1B`), '/w', 1100)
+        const kept = store.list().map((i) => i.key).sort()
+        expect(kept, `${again} ${hyperlinks}`).toEqual(again || hyperlinks ? [`url:${a}`, `url:${b}`] : [`url:${b}`])
+      }
+    }
+  })
+
+  it('text typed into a prompt that is redrawn: the pieces go, the whole address stays', () => {
+    const whole = 'https://example.org/reports/summary.html'
+    for (const lead of ['❯ see ', '  ']) {
+      const store = createLaneLinkStore()
+      const s = createOutputScanner(100)
+      let at = 1000
+      for (let n = 'https://e'.length; n <= whole.length; n += 3) store.add(s.feed(`${ESC}[1A\r${ESC}[2K${lead}${whole.slice(0, n)}\r\n`), '/w', (at += 100))
+      store.add(s.feed(`${ESC}[1A\r${ESC}[2K${lead}${whole}\r\n`), '/w', at + 100)
+      expect(store.list().map((i) => i.key), lead).toEqual([`url:${whole}`])
+    }
+  })
+
+  it('the same label after STREAM_MS, or in the same frame, drops nothing', () => {
+    const a = 'http://localhost:5061', b = 'http://localhost:5061/admin'
+    const late = createLaneLinkStore(), s1 = createOutputScanner(89)
+    late.add(s1.feed(`Local: ${a}\r\n`), '/w', 1000)
+    late.add(s1.feed(`${ESC}[1A${ESC}[1BLocal: ${b}\r\n`), '/w', 1000 + 60_000)
+    expect(late.list().map((i) => i.key).sort()).toEqual([`url:${a}`, `url:${b}`])
+    const together = createLaneLinkStore(), s2 = createOutputScanner(89)
+    together.add(s2.feed(`Local: ${a}\r\nLocal: ${b}\r\n`), '/w', 1000)
+    expect(together.list().map((i) => i.key).sort()).toEqual([`url:${a}`, `url:${b}`])
+  })
+
   it('two addresses printed together, one the beginning of the other, are both kept', () => {
     const store = createLaneLinkStore()
     const s = createOutputScanner(89)
@@ -450,7 +504,8 @@ describe('cost', () => {
   //     0.38 s (5 to 11 MB/s), quiet and with 40 busy processes; the limit is 2 s.
   //   - that time against the same lines without the address and the image, read the same way
   //     in the same run, which does not depend on the machine's speed. Measured 10 to 18
-  //     times; the limit is 40. A rule for addresses that costs three times more fails here.
+  //     times; the limit is 40. A rule for addresses that costs three times more still passes; one that costs
+  //     five times more fails (measured by Review #6469: ratio 47.6).
   const cpuMs = (run: () => void): number => {
     const proc = (globalThis as unknown as { process: { cpuUsage(from?: { user: number; system: number }): { user: number; system: number } } }).process
     let best = Infinity
