@@ -2,7 +2,7 @@
 
 2026-12-31. Branch `operator/worktree-loss-followups`, from main `249f8f1`. Not merged, not pushed. Not run in the Electron app. No real worktree was touched.
 
-The last section, "After Review #6544", changes parts of V1 and V2 below.
+The last two sections change parts of what is above them: "After Review #6544" changes V1 and V2, and "After Review #6562" changes W2, W4 and W7.
 
 ## Result
 
@@ -105,7 +105,7 @@ All of these must hold for every checkout found; otherwise the folder is refused
 
 The confirmation in Settings and in Discard names every path. Lane close, the next start, the safe button, Merge and a release do not take such a folder. The removal checks again before it moves the folder.
 
-**Limit:** SwiftPM's checkouts have a remote inside the same build folder. The rule accepts such a remote, so a commit pushed only there would go too.
+SwiftPM's checkouts are refused since X2 below.
 
 ### W6
 
@@ -126,3 +126,88 @@ It covers more than the case V3 added: any commit on a detached HEAD that was le
 New tests, on real git in temporary folders: `submodule-loss.test.ts` (W1, W2, W5, W6), `large-worktree.test.ts` (W3, W4, W7) and `close-lane-worktree.test.ts` (both ways to resume, in the mounted app).
 
 Not run: the full renderer suite, the Electron app, and a real SwiftPM build; the tests make clones at a release tag in ignored output.
+
+## After Review #6562
+
+One commit per point. X4 is not done: the reviewer asked for no change, and I found no small fix.
+
+| Point | Now |
+|---|---|
+| X1 | No program that a found checkout names is run |
+| X2 | A remote that is deleted with the folder does not count as a remote |
+| X3 | A changed clone in `node_modules` can go after a confirmation that names it |
+| X5 | Discard finishes when git's record has to stay, and says what is left and where |
+
+### X1
+
+**The check.** Before git does anything else in a checkout found in a folder, its settings are listed, which runs nothing. If one is not on a list of harmless settings, git is asked nothing more and the folder is refused, also when confirmed. The message names the setting.
+
+**I chose the allow-list.** A setting that a later git version adds is then refused, not run. The list has what `git clone`, `git submodule`, SwiftPM and common editors write. An `include` is refused and not followed. `core.fsmonitor` passes only with the value `false`, which SwiftPM writes.
+
+**Submodules inside such a checkout.** The same check covers every repository in its `.git/modules`, and every submodule folder through the `.git` that git itself would follow. A `.git` file can lead somewhere else; that case has a test.
+
+**Every command there** also gets `GIT_NO_LAZY_FETCH=1`, `GIT_TERMINAL_PROMPT=0`, `protocol.ext.allow=never`, `core.fsmonitor=false` and `core.hooksPath=/dev/null`. I added `GIT_ALLOW_PROTOCOL=none`, which blocks every kind of fetch, because none of these commands needs one. The questions to a lane's own submodules about unpushed commits use the same function, so they have this too.
+
+**Limit:** a filter in the user's own global settings, such as Git LFS, still runs, as it does for any `git status`.
+
+**Tests:** Review's three cases, a submodule in both ways, and 11 single settings. The program is a `touch` of a marker file that must not appear. For the filter, the `ext::` remote and the submodules, the test also runs plain `git status` afterwards and expects the marker, so the case is a real one. Without the fix 16 of these tests fail.
+
+### X2
+
+- A remote counts as inside when its address or push address is a path in the worktree or in git's record of it. Relative paths and `file://` are included.
+- A clone of the lane's own folder counts as outside, because its commits go to the project's repository, which stays.
+- A remote inside counts only for commits it has from a remote of its own outside, read from its remote-tracking branches.
+- Otherwise the folder is refused, also when confirmed: "with 1 commit that is on no remote outside the folder".
+- **Limit:** a submodule of the lane itself whose remote is in the lane's folder is not covered. Its commits still count as pushed.
+
+**What a SwiftPM build looks like.** The one build folder on this machine is empty, so I read SwiftPM's source and resolved a small package of my own in a temporary folder:
+
+- `.build/repositories/<name>-<hash>` is a mirror (`git clone --mirror`) of the network address.
+- `.build/checkouts/<name>` is a clone of that mirror with `--shared`, at the release. Its only remote is the mirror, by an absolute path in the same `.build`.
+
+A mirror has no remote-tracking branches, and it does not record whether a commit came from the network or was pushed into it. So the strict rule **refuses every worktree with a SwiftPM build inside**, also after a confirmation. This is the case W4 was meant to solve. The person can delete `.build` and then remove the worktree. The rule was not weakened.
+
+**To decide:** the other option is Review's first one: allow it after a confirmation that says "its remote is in the same folder and is deleted too". That sentence would be true, and the risk is a commit pushed only into the mirror.
+
+### X5
+
+The branch is deleted. The record keeps the commit the branch was at, because that commit names the submodule's commit. The answer gives the record's folder and says that it can be deleted by hand, or that git does it after about three months. The Diff panel shows that and stays open, as after a merge that left something.
+
+### Other places on main where Operator runs git in a repository it did not create
+
+I ran each function of main `2dc06a7` against repositories made for this in a temporary folder, with a marker program in their settings. "Runs" means the marker appeared.
+
+| Where | A filter | File monitor | `ext::` fetch of a missing object | Hooks |
+|---|---|---|---|---|
+| Project page: branch and change count | runs | runs | no | no |
+| Diff tab, of a project or a lane | runs | runs | runs | no |
+| Status of a lane's worktree, overview | runs | no | no | no |
+| Lane close, saving the work (`commitAll`) | runs | runs | runs | runs |
+| Launch of a lane (`git worktree add`) | not covered by the test | runs | runs | runs |
+| Work tab: "is this commit in main" | no | no | runs | no |
+| Report: branch and commit stamp | no | no | no | no |
+| `inspectRepo` (is it a repository, which branch) | no | no | no | no |
+
+A `textconv` or an external diff program did not run anywhere.
+
+The same by the kind of repository:
+
+- **The project's own folder.** Its settings are the user's, unless the project was unpacked from an archive with its `.git`. The project page and the Diff tab then run them without a question.
+- **A submodule of a lane's worktree.** A filter in its settings runs in the status, the overview, the Diff tab, a lane close and `commitAll`. The `ext::` fetch also ran in the check for unpushed commits, the status and the overview. On this branch it no longer does, because of the shared settings.
+- **A repository inside the lane's folder that is tracked as a link.** A filter runs in the lane's status, the overview, the Diff tab and `commitAll`.
+- **An untracked repository in the lane's folder.** A filter runs only in `commitAll`, which adds it.
+- **A lane that replaced its own `.git`.** A filter runs in the status, the overview, the Diff tab and `commitAll`.
+
+None of this is fixed here. Suggested for Code, in this order:
+
+1. Give the read-only commands (project page, Diff tab, overview, status, Work tab) the settings that turn off the file monitor and the `ext` protocol. The Diff tab must keep fetching for a project that is a real partial clone.
+2. Read the settings of submodules and linked repositories first, as X1 does.
+3. The project's own filters need a decision. Git LFS is one, so a list of harmless settings would refuse ordinary projects. Asking once, when a project is added whose own `.git/config` names a program, would cover it.
+
+### Checks
+
+- Root and electron typechecks: pass.
+- Full electron suite, once, on the final code: 99 files, 1,999 tests, all pass.
+- The touched renderer tests with the Settings and lane-close tests: 8 files, 65 tests, all pass.
+- No text conflict with main `2dc06a7` or `operator/process-graph-followups`.
+- Not run: the full renderer suite and the Electron app.
