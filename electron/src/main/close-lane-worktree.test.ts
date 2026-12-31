@@ -187,6 +187,15 @@ describe('closing a lane whose only change is a new file that git is set to hide
     expect(git(repo, 'log', '-1', '--format=%s', branch)).toBe('WIP preserved before reaping this worktree')
   }, 60_000)
 
+  // Review #6606 G5.
+  it('keeps the folder and names the submodule and the setting that stopped the check', async () => {
+    addSubmodule()
+    git(join(lane, 'sub'), 'config', 'filter.x.clean', 'cat')
+    await closeLane(() => toasts().includes('Kept the worktree folder'))
+    expect(toasts()).toContain('It was not checked for unsaved work, because the submodule sub was not read: its git settings have "filter.x.clean"')
+    expect(existsSync(join(lane, 'only-new.txt'))).toBe(true)
+  }, 60_000)
+
   // Review #6504 W1: git vouches for each of these worktrees and cannot give a status.
   const broken: Record<string, () => void> = {
     'a damaged index': () => writeFileSync(join(gitDir(), 'index'), 'not an index'),
@@ -212,7 +221,7 @@ describe('closing a lane whose only change is a new file that git is set to hide
       await closeLane(() => toasts().includes('Kept the worktree folder') || !existsSync(lane))
       expect(existsSync(join(lane, 'only-new.txt'))).toBe(true)
       expect(toasts()).toContain(`Kept the worktree folder for ${branch}`)
-      expect(toasts()).toContain('Git did not say whether it has unsaved work.')
+      expect(toasts()).toContain(name.startsWith('a submodule') ? 'because the submodule sub was not read: fatal: not a git repository' : 'Git did not say whether it has unsaved work.')
       // Main refuses on its own, whatever the renderer asks.
       await expect(removeWorktreeDurably(lane, repo)).rejects.toThrow(/could not say whether it has unsaved work/)
       expect(existsSync(join(lane, 'only-new.txt'))).toBe(true)

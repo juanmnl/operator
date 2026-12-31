@@ -210,7 +210,7 @@ describe('a repository inside a lane\'s worktree', () => {
   /** Everything that looks at the files of the lane answers "not known" and changes nothing. */
   const refused = async (lane: string, what = NAMED) => {
     const head = git(lane, 'rev-parse', 'HEAD')
-    expect((await wt.worktreeStatus(lane)).valid).toBe(false)
+    expect(await wt.worktreeStatus(lane)).toEqual({ valid: false, changes: 0, why: expect.stringContaining(what) })
     expect((await wt.worktreeDiff(lane, 'main')).error).toContain(what)
     expect((await reap.reapPlan({ withSizes: false })).entries).toMatchObject([{ path: lane, auto: false, unsavedKnown: false }])
     expect(await reap.workFingerprint(lane, undefined)).toBeNull()

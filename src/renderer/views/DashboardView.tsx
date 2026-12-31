@@ -4365,7 +4365,7 @@ export function DashboardView() {
         const status = await window.operator.worktreeStatus(tab.cwd).catch((e: unknown) => { console.warn('No git status', e); return null })
         if (!status?.valid && (await window.operator.pathExists?.(tab.cwd).catch(() => true)) !== false) {
           console.warn('Git gave no status; keeping the worktree', tab.cwd)
-          kept('Git did not say whether it has unsaved work. Remove it from Settings → Worktrees if you no longer need\u00a0it.')
+          kept(`${status?.why ? `It was not checked for unsaved work, because ${status.why}.` : 'Git did not say whether it has unsaved work.'} Remove it from Settings → Worktrees if you no longer need\u00a0it.`)
           return
         }
         if (status?.valid && status.changes > 0) {

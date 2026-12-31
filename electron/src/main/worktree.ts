@@ -391,16 +391,18 @@ export async function createWorktree(sourceCwd: string, reuseBranch?: string | n
   return withDependencies(root, { path, branch, baseBranch: baseRef })
 }
 
-/** `submoduleCommits`: see `unpushedInSubmodules`; null when git could not say. */
-export interface WorktreeStatus { branch?: string; changes: number; valid: boolean; submoduleCommits?: SubmoduleCommits[] | null; inside?: InsideWorktree }
+/** `why`: the repository inside it that was not read, and the reason, when that is why it is not `valid`.
+ *  `submoduleCommits`: see `unpushedInSubmodules`; null when git could not say. */
+export interface WorktreeStatus { branch?: string; changes: number; valid: boolean; why?: string; submoduleCommits?: SubmoduleCommits[] | null; inside?: InsideWorktree }
 
 /** Rejects when git does not answer in time (`diffLimits`), and is not `valid` when git answers with an
  *  error. Neither is "nothing to commit": closing a lane saves its unsaved work before it removes the
  *  worktree only when this counts any. `withInside` also looks for other checkouts in it, which reads
  *  every folder: for the confirmation of Discard. */
 export async function worktreeStatus(path: string, withInside = false): Promise<WorktreeStatus> {
-  const porcelain = await answerOrNull(plainInside(path).then(() => diffGit(path, unsavedStatus())))
-  if (porcelain == null) return { valid: false, changes: 0 }
+  let why: string | undefined
+  const porcelain = await answerOrNull(plainInside(path).then(() => diffGit(path, unsavedStatus()), (e) => { if (e instanceof NotRead) why = e.message; throw e }))
+  if (porcelain == null) return { valid: false, changes: 0, ...(why ? { why } : {}) }
   const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
   const admin = await diffGitOk(path, ['rev-parse', '--absolute-git-dir'])
   const subs = admin ? await unpushedInSubmodules(admin).catch(() => null) : null
