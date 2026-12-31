@@ -28,10 +28,66 @@ beforeAll(async () => {
 })
 afterAll(async () => { await rm(dir, { recursive: true, force: true }) })
 
+// Review #6460 S2. The Artifacts list reads a thumbnail nobody clicked for, and says which
+// folders the file may be in. The test's own folder is under the system's temporary folder,
+// which is always allowed, so the tests name the temporary folders themselves.
+describe('a read that names the folders the file has to be in', () => {
+  let lane: string, elsewhere: string
+  beforeAll(async () => {
+    lane = p('lane'); elsewhere = p('elsewhere')
+    await mkdir(lane); await mkdir(elsewhere)
+    await writeFile(join(lane, 'inside.png'), PNG)
+    await writeFile(join(elsewhere, 'private.png'), PNG)
+    await symlink(join(elsewhere, 'private.png'), join(lane, 'link-out.png'))
+    await symlink(elsewhere, join(lane, 'folder-link'))
+    await symlink(join(lane, 'inside.png'), join(elsewhere, 'link-in.png'))
+    imagePreviewTestHooks.tempFolders = []
+  })
+  afterAll(() => { imagePreviewTestHooks.tempFolders = undefined })
+
+  it('reads a file in one of the folders', async () => {
+    expect((await imagePreview(join(lane, 'inside.png'), undefined, undefined, [lane])).ok).toBe(true)
+    expect((await imageInfo(join(lane, 'inside.png'), [elsewhere, lane])).ok).toBe(true)
+  })
+
+  it('refuses a link in the folder that points outside it, and a path through a linked folder', async () => {
+    for (const path of [join(lane, 'link-out.png'), join(lane, 'folder-link', 'private.png'), join(lane, '..', 'elsewhere', 'private.png')]) {
+      expect(await imagePreview(path, undefined, undefined, [lane]), path).toEqual({ ok: false, reason: 'outside', name: path.split('/').pop() })
+      expect(await imageInfo(path, [lane]), path).toEqual({ ok: false, reason: 'outside', name: path.split('/').pop() })
+    }
+  })
+
+  it('goes by what the path resolves to: a link outside that points in is read', async () => {
+    expect((await imagePreview(join(elsewhere, 'link-in.png'), undefined, undefined, [lane])).ok).toBe(true)
+  })
+
+  it('a folder with the same beginning is another folder', async () => {
+    await mkdir(p('lane-other'))
+    await writeFile(join(p('lane-other'), 'x.png'), PNG)
+    expect(await imageInfo(join(p('lane-other'), 'x.png'), [lane])).toMatchObject({ ok: false, reason: 'outside' })
+  })
+
+  it('a list that is not a short list of folders allows nothing', async () => {
+    for (const within of [[], 'x', null, ['/'], [42], Array.from({ length: 9 }, () => lane)]) {
+      expect(await imageInfo(join(lane, 'inside.png'), within), JSON.stringify(within)).toMatchObject({ ok: false, reason: 'outside' })
+    }
+  })
+
+  it('the system\'s temporary folders are allowed without being named', async () => {
+    imagePreviewTestHooks.tempFolders = undefined
+    try { expect((await imageInfo(join(elsewhere, 'private.png'), [])).ok).toBe(true) } finally { imagePreviewTestHooks.tempFolders = [] }
+  })
+
+  it('a read that names no folders, which is a click, is as before', async () => {
+    expect((await imagePreview(join(lane, 'link-out.png'))).ok).toBe(true)
+    expect((await imageInfo(join(elsewhere, 'private.png'))).ok).toBe(true)
+  })
+})
+
 describe('imagePreview', () => {
   it('returns a regular image file as a data URL with its name and size', async () => {
     const r = await imagePreview(p('shot.png'))
-    expect(r).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length, dataUrl: `data:image/png;base64,${PNG.toString('base64')}`, width: 1, height: 1 })
+    expect(r).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length, dataUrl: `data:image/png;base64,${PNG.toString('base64')}`, width: 1, height: 1, mtimeMs: expect.any(Number) })
   })
 
   it('accepts a name with spaces, parentheses and an upper-case extension', async () => {
@@ -205,7 +261,11 @@ describe('imagePreview', () => {
 
 describe('imageInfo', () => {
   it('gives the name and size without the bytes', async () => {
-    expect(await imageInfo(p('shot.png'))).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length })
+    const info = await imageInfo(p('shot.png'))
+    expect(info).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length, mtimeMs: expect.any(Number) })
+    // The same modified time as the preview reports: the Artifacts list compares the two.
+    const again = await imagePreview(p('shot.png'))
+    expect(again.ok && info.ok && again.mtimeMs === info.mtimeMs).toBe(true)
   })
 
   it('refuses what imagePreview refuses', async () => {
