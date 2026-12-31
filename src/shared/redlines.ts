@@ -138,6 +138,16 @@ export function describeRelation(a: Box, b: Box, name: string): string {
   return shown.length ? head + ' (' + shown.join(', ') + ')' : head
 }
 
+/** A redline's number in the project's unit. `px` is `formatPx`'s rule (repeated here: these
+ *  functions are copied into the page one by one, so none may call another). `rem` divides by the
+ *  page's root font size and always shows two decimals, with the unit, since a bare `1.50` would read
+ *  as px. A root size that is not a positive number counts as 16. */
+export function formatMeasure(v: number, unit: 'px' | 'rem', rootPx: number): string {
+  if (unit === 'rem') return (v / (rootPx > 0 ? rootPx : 16)).toFixed(2) + ' rem'
+  const r = Math.round(v)
+  return Math.abs(v - r) <= 0.01 ? String(r) : v.toFixed(1)
+}
+
 /** Rule 5: CSS px as an integer when within 0.01 of one, otherwise one decimal (`12.5`). */
 export function formatPx(v: number): string {
   const r = Math.round(v)

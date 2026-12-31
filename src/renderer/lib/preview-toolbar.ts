@@ -62,3 +62,180 @@ export function pointerMode(annotate: boolean, inspecting: boolean): PointerMode
   if (annotate) return 'annotate'
   return inspecting ? 'inspect' : 'interact'
 }
+
+// ── WHAT FITS ON THE BAR ────────────────────────────────────────────────────────────────────────────
+//
+// The bar is one row when everything fits beside everything else, and two rows otherwise: the address
+// row, then the tools row. Never three. On each row the controls have a fixed PRIORITY; a control is
+// drawn only if it and every control before it fit, with the path field at PATH_MIN_W. An address
+// control that is not drawn is in the More menu, so each is in exactly one place and the same
+// control is always the next to go.
+//
+// DECIDED FROM THE BAR'S MEASURED WIDTH AND THE WIDTHS BELOW, never from the drawn controls' own
+// sizes: a rule that read the result of the last layout could move a control out, find room, and
+// move it back. The widths are what the controls measure with the app's fonts, rounded up; the path
+// field takes whatever is left, so a control a few pixels narrower than its figure costs nothing.
+//
+// The tools row: the pointer modes and View never move. Grid and Redlines leave as one unit when
+// they do not fit, and are not in More: both are switches in the View band. The scale readout is
+// text and is dropped last.
+
+/** The path field is never narrower. */
+export const PATH_MIN_W = 120
+/** The path's width that the one-row bar is measured with. */
+export const PATH_ONE_ROW_W = 160
+/** The Electron source's window chip is never narrower: about `Grid app · 900 × 620`. */
+export const WINDOW_CHIP_MIN_W = 150
+
+/** Control widths in px. `gap` is between two controls of a row, `pad` a row's two paddings. */
+export const BAR_W = {
+  gap: 6, pad: 20,
+  /** Back, Forward, Reload: 18 each, 2 apart. A second and third one cost 20 each beside the first. */
+  nav: 18, navNext: 20,
+  /** Screenshot, Open in browser, More. */
+  icon: 22,
+  /** Back to /. */
+  root: 18,
+  sourceShort: 80, sourceLong: 124,
+  /** The server chip without its label: dot, caret, padding, border. Plus `chipChar` a character. */
+  chipBase: 46, chipChar: 6.7, chipMax: 190,
+  /** Interact | Annotate | Inspect, without the note counts. Plus `modesChar` a character of those. */
+  modes: 178, modesChar: 6,
+  /** The hairline with its margins, before Grid and Redlines. */
+  overlayRule: 17,
+  grid: 34, redlines: 59, redlinesPaused: 44,
+  /** View, with its caret. */
+  view: 52,
+  /** The scale readout without its text: its margin. Plus `readoutChar` a character. */
+  readoutBase: 6, readoutChar: 6.1,
+  retry: 50,
+} as const
+
+/** Everything the bar can hold. `view` opens the View band; `overlays` is Grid and Redlines as one unit. */
+export type BarControl =
+  | 'back' | 'forward' | 'reload' | 'source' | 'chip' | 'window' | 'path' | 'root' | 'shot' | 'open' | 'more'
+  | 'modes' | 'view' | 'overlays' | 'readout'
+
+export interface BarInput {
+  /** The Preview's own measured width. */
+  width: number
+  source: 'web' | 'electron'
+  /** The lane's project is an Electron app, so the source control exists. */
+  electronProject: boolean
+  /** The server chip's label in its short and its long form (lib `originChipLabel`). */
+  chip: { short: string; long: string }
+  /** The path is not empty and this is not a visit: Back to / exists. */
+  root: boolean
+  /** The Electron row shows Retry beside the window chip. */
+  retry?: boolean
+  /** Pointer modes exist (the panel can send to the lane). `notes`: the count text after Annotate. */
+  modes: { notes: string } | null
+  /** Grid and Redlines, where the parent offers them. */
+  overlays: { grid: boolean; redlines: boolean; paused: boolean } | null
+  /** The scale readout's text, when a device width is scaled down. */
+  readout: string | null
+}
+
+export interface BarFit {
+  rows: 1 | 2
+  /** Drawn on the address row, in priority order. */
+  address: BarControl[]
+  /** Drawn on the tools row (or the tools group of a one-row bar), in priority order. */
+  tools: BarControl[]
+  /** In the More menu, in the menu's order. Empty: no More button. */
+  more: BarControl[]
+  /** Not on the bar and not in More: reached in the View band (`overlays`, when they do not fit). */
+  band: BarControl[]
+  /** `Web | Electron app`, not `Web | App`. */
+  sourceLong: boolean
+  /** `localhost:1431`, not `:1431`. */
+  chipLong: boolean
+  /** What is left for the path field, or for the window chip on the Electron source. */
+  flexW: number
+}
+
+const chipW = (label: string) => Math.min(BAR_W.chipMax, Math.ceil(BAR_W.chipBase + BAR_W.chipChar * label.length))
+const rowW = (widths: number[]) => BAR_W.pad + widths.reduce((n, w) => n + w, 0) + BAR_W.gap * Math.max(0, widths.length - 1)
+
+/** The order of the More menu, top to bottom. */
+const MORE_ORDER: BarControl[] = ['source', 'back', 'forward', 'shot', 'open', 'root']
+
+/** The longest prefix of `order` that fits in `width`, never shorter than `keep`. `more`: this row
+ *  holds the More button, whose width counts as soon as something is left out here. */
+function prefix(order: BarControl[], w: (c: BarControl) => number, width: number, keep: number, more: 'never' | 'if-needed'): BarControl[] {
+  const shown = order.slice()
+  const total = (list: BarControl[]) => {
+    const withMore = more === 'if-needed' && list.length < order.length
+    return rowW([...list.map(w), ...(withMore ? [BAR_W.icon] : [])])
+  }
+  while (shown.length > keep && total(shown) > width) shown.pop()
+  return shown
+}
+
+export function fitBar(i: BarInput): BarFit {
+  const web = i.source === 'web'
+  const toolW = (c: BarControl): number => {
+    if (c === 'modes') return BAR_W.modes + Math.ceil(BAR_W.modesChar * (i.modes?.notes.length ?? 0))
+    if (c === 'overlays') {
+      const o = i.overlays!
+      return BAR_W.overlayRule + (o.grid ? BAR_W.grid : 0) + (o.redlines ? BAR_W.redlines + (o.paused ? BAR_W.redlinesPaused : 0) : 0) - BAR_W.gap
+    }
+    if (c === 'readout') return Math.ceil(BAR_W.readoutBase + BAR_W.readoutChar * (i.readout?.length ?? 0))
+    return BAR_W.view
+  }
+  const toolOrder: BarControl[] = [
+    ...(i.modes ? ['modes' as const] : []),
+    'view',
+    ...(i.overlays && (i.overlays.grid || i.overlays.redlines) ? ['overlays' as const] : []),
+    ...(web && i.readout ? ['readout' as const] : []),
+  ]
+  /** The pointer modes and View never move. */
+  const toolKeep = toolOrder.filter((c) => c === 'modes' || c === 'view').length
+  const addrOrder: BarControl[] = web
+    ? ['reload', 'chip', 'path', 'back', 'forward', ...(i.electronProject ? ['source' as const] : []), 'shot', 'open', ...(i.root ? ['root' as const] : [])]
+    : ['reload', 'window', 'shot', ...(i.electronProject ? ['source' as const] : [])]
+  const addrW = (long: { source: boolean; chip: boolean }, flex: number) => (c: BarControl): number => {
+    switch (c) {
+      case 'reload': return BAR_W.nav
+      // 2px from Reload, where every other control is a gap away.
+      case 'back': case 'forward': return BAR_W.navNext - BAR_W.gap
+      case 'chip': return chipW(long.chip ? i.chip.long : i.chip.short)
+      case 'path': return flex
+      case 'window': return flex + (i.retry ? BAR_W.retry + BAR_W.gap : 0)
+      case 'source': return long.source ? BAR_W.sourceLong : BAR_W.sourceShort
+      case 'root': return BAR_W.root
+      default: return BAR_W.icon
+    }
+  }
+  const flexMin = web ? PATH_MIN_W : WINDOW_CHIP_MIN_W
+  const keep = web ? 3 : 2
+
+  // One row: everything, at its long form, beside everything else.
+  const allTools = rowW(toolOrder.map(toolW))
+  const allAddr = rowW(addrOrder.map(addrW({ source: true, chip: true }, web ? PATH_ONE_ROW_W : WINDOW_CHIP_MIN_W)))
+  // The tools group of a one-row bar has no left padding of its own.
+  const oneRowW = allAddr + (toolOrder.length ? allTools - 12 : 0)
+  if (i.width >= oneRowW) {
+    return { rows: 1, address: addrOrder, tools: toolOrder, more: [], band: [], sourceLong: true, chipLong: true, flexW: (web ? PATH_ONE_ROW_W : WINDOW_CHIP_MIN_W) + i.width - oneRowW }
+  }
+
+  const tools = prefix(toolOrder, toolW, i.width, toolKeep, 'never')
+  const short = addrW({ source: false, chip: false }, flexMin)
+  const address = prefix(addrOrder, short, i.width, keep, 'if-needed')
+  const out = addrOrder.filter((c) => !address.includes(c))
+  const more = MORE_ORDER.filter((c) => out.includes(c))
+  const used = (long: { source: boolean; chip: boolean }) => rowW([...address.map(addrW(long, flexMin)), ...(more.length ? [BAR_W.icon] : [])])
+  // The long labels only once every control of the address row is on it (a label that grew sooner
+  // would shrink again at the width where the next control comes back): the source's, then the chip's.
+  const whole = address.length === addrOrder.length
+  const sourceLong = whole && address.includes('source') && used({ source: true, chip: false }) <= i.width
+  const chipLong = whole && web && i.chip.long !== i.chip.short && used({ source: sourceLong, chip: true }) <= i.width
+  return { rows: 2, address, tools, more, band: toolOrder.filter((c) => c === 'overlays' && !tools.includes(c)), sourceLong, chipLong, flexW: flexMin + Math.max(0, i.width - used({ source: sourceLong, chip: chipLong })) }
+}
+
+/** The width at which `i` becomes a one-row bar. For the tests and the write-up. */
+export function oneRowMinW(i: Omit<BarInput, 'width'>): number {
+  let w = 300
+  while (fitBar({ ...i, width: w }).rows === 2 && w < 4000) w++
+  return w
+}

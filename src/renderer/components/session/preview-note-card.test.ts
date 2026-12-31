@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
-import { click, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, storeView, type PanelHarness } from './preview-panel-harness'
+import { click, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, storeView, type PanelHarness, chooseWidth } from './preview-panel-harness'
 
 // D2 of the Preview audit (2026-12-29): a note made low on the page opened a card whose buttons were
 // below the panel's edge. The card's drawn height is stubbed (jsdom has no layout); its place is read
@@ -55,7 +55,7 @@ describe('D2: the note card stays inside the page area', () => {
     for (const width of ['Fit', '375', '768', '1280']) {
       it(`at every edge, at ${width} in ${area.w}×${area.h}`, async () => {
         await mount(area)
-        await click(panel.button(width))
+        await chooseWidth(panel.host, width as 'Fit')
         for (const [where, fx, fy] of EDGES) {
           const page = await clickPage(fx, fy)
           expect(page.w).toBe(width === 'Fit' ? area.w : Math.min(Number(width), area.w))

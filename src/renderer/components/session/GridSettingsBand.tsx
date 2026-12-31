@@ -7,11 +7,9 @@ import {
 import { PANEL_SUBHEAD_H } from '../../lib/chrome'
 import { CONTROL_OFF_INK } from '../../lib/preview-toolbar'
 
-// The layout grid's settings: a band UNDER the Preview's tools row. A band and not a popover,
-// because you edit a gutter while watching the columns move, so it has to sit beside the page. It
-// pushes the stage down instead of covering it, which also keeps it clear of the native inspect
-// view (nothing Operator draws may overlap the stage while that view is up). It wraps to more
-// lines when the preview is narrow; every group is one band high, so each line is 30px.
+// The layout grid's settings: the Grid section of the View band (PreviewViewBand.tsx), shown while
+// the grid is on. They are in a band and not a popover because you edit a gutter while watching the
+// columns move. The groups wrap to more lines when the preview is narrow.
 
 const PRESET_SEGMENTS: { id: GridPresetId | 'custom'; label: string; title: string }[] = [
   { id: 'auto', label: 'Auto', title: '4 columns below 600px page width, 8 from 600, 12 from 840' },
@@ -28,7 +26,7 @@ const FIELDS: { field: GridField; label: string }[] = [
   { field: 'maxWidth', label: 'Max width' },
 ]
 
-export function GridSettingsBand({ spec, pageW, savedTo, onChange, onDone }: {
+export function GridSettings({ spec, pageW, savedTo, pageUp = true, onChange }: {
   spec: GridSpec
   /** The page's own width in CSS px (the device preset's, not the panel's). Auto resolves
    *  against it. */
@@ -36,8 +34,9 @@ export function GridSettingsBand({ spec, pageW, savedTo, onChange, onDone }: {
   /** The project the spec is saved to; null when the session has no project and edits live only
    *  in memory. */
   savedTo: string | null
+  /** False with no page: the line says the settings apply when one is loaded. */
+  pageUp?: boolean
   onChange: (spec: GridSpec) => void
-  onDone: () => void
 }) {
   const layout = layoutGrid(spec, pageW)
   // With Auto selected the fields show what Auto resolved for this page width.
@@ -45,9 +44,9 @@ export function GridSettingsBand({ spec, pageW, savedTo, onChange, onDone }: {
     columns: layout.columns, gutter: layout.gutter, margin: layout.margin, maxWidth: spec.maxWidth,
   }
   return (
-    <div data-no-drag style={{
+    <div data-no-drag data-grid-settings style={{
       display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 14, rowGap: 0,
-      padding: '0 8px 0 12px', borderTop: '1px solid var(--border)', boxSizing: 'border-box',
+      flexBasis: '100%', minWidth: 0, boxSizing: 'border-box',
     }}>
       <span style={group}>
         <span style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 6, padding: 1 }}>
@@ -87,26 +86,14 @@ export function GridSettingsBand({ spec, pageW, savedTo, onChange, onDone }: {
       <ColorGroup spec={spec} onChange={onChange} />
 
       {/* The column width is the number people tune for, so it sits in this row. */}
-      <span style={{ ...group, gap: 6, fontFamily: 'var(--font-mono)', fontSize: 10, whiteSpace: 'nowrap' }}>
+      <span style={{ ...group, columnGap: 6, fontFamily: 'var(--font-mono)', fontSize: 10 }}>
         <span style={{ color: 'var(--fg)', fontVariantNumeric: 'tabular-nums' }}>
           {layout.cols.length > 0 ? `${formatColumnWidth(layout.colW)} columns` : 'Columns don’t fit at this width'}
         </span>
         {layout.autoColumns != null && <span style={{ color: 'var(--fg-muted)' }}>Auto → {layout.autoColumns}</span>}
-        <span style={{ color: 'var(--fg-muted)' }}>
-          · {savedTo ? `Saved to ${savedTo}` : 'Not saved — this lane has no project'}
+        <span data-grid-saved style={{ color: 'var(--fg-muted)', whiteSpace: 'normal' }}>
+          · {!pageUp ? 'applies when a page is\u00a0loaded' : savedTo ? `saved to\u00a0${savedTo}` : 'not saved: this lane has no\u00a0project'}
         </span>
-      </span>
-
-      <span style={{ ...group, marginLeft: 'auto' }}>
-        <button
-          onClick={onDone}
-          title="Close grid settings"
-          style={{
-            fontFamily: 'var(--font-body)', fontSize: 10, fontWeight: 600, padding: '2px 6px',
-            border: 'none', borderRadius: 4, background: 'transparent', cursor: 'pointer', outline: 'none',
-            color: CONTROL_OFF_INK,
-          }}
-        >Done</button>
       </span>
     </div>
   )
@@ -322,8 +309,10 @@ function HexField({ value, onCommit }: { value: string | null; onCommit: (color:
 /** Same focus edge as the Preview's path field: an edge change on a 4px radius, no ring. */
 const FOCUS_EDGE = 'color-mix(in srgb, var(--accent) 45%, var(--border))'
 
+/** One group of the settings. At least a band high; in a narrow band its own items wrap (the four
+ *  fields take two lines at 360 px) instead of running past the panel's edge. */
 const group: React.CSSProperties = {
-  display: 'flex', alignItems: 'center', height: PANEL_SUBHEAD_H, flexShrink: 0,
+  display: 'flex', alignItems: 'center', flexWrap: 'wrap', rowGap: 'var(--sp-2)', minHeight: PANEL_SUBHEAD_H, minWidth: 0, maxWidth: '100%',
 }
 
 const inputBox: React.CSSProperties = {

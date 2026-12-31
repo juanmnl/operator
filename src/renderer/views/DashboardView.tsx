@@ -1,3 +1,4 @@
+import { coerceRedlineUnit, type RedlineUnit } from '../lib/preview-view'
 import { useEffect, useState, useCallback, useMemo, useRef, useReducer, useSyncExternalStore } from 'react'
 import { AgentSession, SavedSession, Project, ProjectPatch, Role, ProjectTask, SessionConfig, DispatchRecord, ArtifactReport, EffortLevel, GoneCheckout, OwedSubmission, McpPrint } from '../../shared/types'
 import { resolveProject } from '../lib/resolve-project'
@@ -7047,8 +7048,9 @@ export function DashboardView() {
   const gridProject = activeSession?.projectId ? projects.find((p) => p.id === activeSession.projectId) : undefined
   const gridProjectId = gridProject?.id
   const [looseGridSpec, setLooseGridSpec] = useState<GridSpec>(DEFAULT_GRID_SPEC)
-  const [gridEditing, setGridEditing] = useState(false)
-  useEffect(() => { setGridEditing(false); setLooseGridSpec(DEFAULT_GRID_SPEC) }, [activeSessionId])
+  // Bumped to ask the Preview for its View band, where the grid's settings are.
+  const [viewBandAsk, setViewBandAsk] = useState(0)
+  useEffect(() => { setLooseGridSpec(DEFAULT_GRID_SPEC) }, [activeSessionId])
   const storedGrid = gridProject?.previewGrid
   // Memoised: a new object on every render would re-send the overlay configuration to the page on
   // every render while the inspect view is up.
@@ -7064,13 +7066,22 @@ export function DashboardView() {
   }, [gridProjectId, updateProject])
   // Opening the settings turns the grid on: they are opened to watch the columns move.
   const editGrid = useCallback((open: boolean) => {
-    setGridEditing(open)
-    if (open) patchLayout({ tools: { grid: true } })
+    if (!open) return
+    patchLayout({ tools: { grid: true } })
+    setViewBandAsk((n) => n + 1)
   }, [patchLayout])
   // REDLINES: shown or not per session, like the grid. They draw inside the page, so the Preview
   // hosts the page in the native inspect view while they are on (and pauses them in Annotate).
   const redlinesOn = activeLayout?.tools.redlines ?? false
   const toggleRedlines = useCallback(() => patchLayout({ tools: { redlines: !redlinesOn } }), [patchLayout, redlinesOn])
+  // Their unit is the project's, beside its grid; a lane with no project keeps it in memory.
+  const [looseRedlineUnit, setLooseRedlineUnit] = useState<RedlineUnit>('px')
+  useEffect(() => { setLooseRedlineUnit('px') }, [activeSessionId])
+  const redlineUnit = gridProjectId ? coerceRedlineUnit(gridProject?.previewRedlineUnit) : looseRedlineUnit
+  const changeRedlineUnit = useCallback((unit: RedlineUnit) => {
+    if (gridProjectId) updateProject(gridProjectId, { previewRedlineUnit: unit })
+    else setLooseRedlineUnit(unit)
+  }, [gridProjectId, updateProject])
   // Whether a measurement anchor is set in the page, for ⌘K's "Clear measurement anchor". The page
   // reports it through the preview panel; the main process reports false when overlays close or the
   // page navigates.
@@ -7564,11 +7575,12 @@ export function DashboardView() {
         // A layout move slides the stage without resizing it, which the view's placement does not
         // follow; hidden for the move, it is re-placed at the stage's settled rect when it shows.
         inspectHidden={resizingPanel || paletteOpen || !!quitRequest || !!closeGuard || !!activeMove || panelOverlaid}
-        grid={{ on: gridOn, spec: gridSpec, editing: gridEditing, savedTo: gridProject?.name ?? null }}
+        grid={{ on: gridOn, spec: gridSpec, savedTo: gridProject?.name ?? null }}
         onGridToggle={toggleGrid}
         onGridSpecChange={changeGridSpec}
-        onGridEditingChange={editGrid}
-        redlines={{ on: redlinesOn }}
+        viewBandAsk={viewBandAsk}
+        redlines={{ on: redlinesOn, unit: redlineUnit, savedTo: gridProject?.name ?? null }}
+        onRedlineUnitChange={changeRedlineUnit}
         onRedlinesToggle={toggleRedlines}
         onAnchorChange={setPreviewAnchored}
       />

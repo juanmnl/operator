@@ -193,6 +193,7 @@ export const SPEC: Record<ApiMethod, MethodSpec> = {
   previewInspectClearAnchor: { delivery: 'send', impl: 'native' },
   previewCdpTargets:      { delivery: 'invoke', impl: 'native' },
   previewCdpAttach:       { delivery: 'invoke', impl: 'native' },
+  previewCdpReload:       { delivery: 'invoke', impl: 'native' },
   previewCdpDetach:       { delivery: 'send',   impl: 'native' },
   previewCdpInput:        { delivery: 'send',   impl: 'native' },
   previewCdpEditCommand:  { delivery: 'send',   impl: 'native' },

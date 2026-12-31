@@ -116,12 +116,24 @@
   }
   function place(c, left, top) { c.node.style.left = left + 'px'; c.node.style.top = top + 'px'; }
 
+  // A redline's number, in the unit the project chose (`cfg.redlineUnit`, px when absent). The root
+  // font size is read at each draw: a page can change it at a breakpoint.
+  function num(v) {
+    if (cfg.redlineUnit !== 'rem' || !F.formatMeasure) return F.formatPx(v);
+    return F.formatMeasure(v, 'rem', parseFloat(getComputedStyle(document.documentElement).fontSize));
+  }
+  // A box's two sides share one unit label.
+  function size(w, h) {
+    if (cfg.redlineUnit !== 'rem' || !F.formatMeasure) return F.formatPx(w) + ' × ' + F.formatPx(h);
+    return num(w).replace(' rem', '') + ' × ' + num(h);
+  }
+
   function outline(n, anchored) {
     var b = boxOf(n);
     div(redLayer,
       'left:' + b.left + 'px;top:' + b.top + 'px;width:' + (b.right - b.left) + 'px;height:' + (b.bottom - b.top) + 'px;' +
       'border:' + s(1) + ' solid ' + cfg.tokens.measure + ';' + (anchored ? 'background:' + tint(cfg.tokens.measure, 8) : ''));
-    var c = chip(F.formatPx(b.right - b.left) + ' × ' + F.formatPx(b.bottom - b.top));
+    var c = chip(size(b.right - b.left, b.bottom - b.top));
     // Above the box's top-left corner, or below the box when there is no room above.
     var top = b.top - c.h - 2 / cfg.scale;
     if (top < 0) top = b.bottom + 2 / cfg.scale;
@@ -150,7 +162,7 @@
       div(redLayer, 'left:' + (x - tick / 2) + 'px;top:' + (y - t / 2) + 'px;width:' + tick + 'px;height:' + t + 'px;' + ink);
       div(redLayer, 'left:' + (x - tick / 2) + 'px;top:' + (y + len - t / 2) + 'px;width:' + tick + 'px;height:' + t + 'px;' + ink);
     }
-    var c = chip(F.formatPx(g.value));
+    var c = chip(num(g.value));
     var p = F.placeChip(g, c.w, c.h, viewW(), viewH());
     place(c, p.left, p.top);
   }

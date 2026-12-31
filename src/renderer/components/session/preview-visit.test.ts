@@ -254,7 +254,7 @@ describe('L1: nothing from a visit is stored except through Keep', () => {
 })
 
 describe('L2: the Electron source and a visit', () => {
-  const sourceButton = (label: string) => [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!
+  const sourceButton = (label: 'Web' | 'App') => host.querySelectorAll<HTMLButtonElement>('[data-preview-source] button')[label === 'Web' ? 0 : 1]
   /** The web source draws the frame; the Electron source, with no window attached, does not. */
   const onWeb = () => host.querySelector('iframe') !== null
   const twoLanes = () => {
@@ -268,7 +268,7 @@ describe('L2: the Electron source and a visit', () => {
     twoLanes()
     await mount('a')
     await settle()
-    await act(async () => { sourceButton('Electron app').click() })
+    await act(async () => { sourceButton('App').click() })
     await settle()
     expect(onWeb()).toBe(false)
   }
@@ -312,7 +312,7 @@ describe('L2: the Electron source and a visit', () => {
     await settle()
     await act(async () => { ui.click('http://localhost:4000/x') })
     await settle()
-    await act(async () => { sourceButton('Electron app').click() })
+    await act(async () => { sourceButton('App').click() })
     await settle()
     expect(onWeb()).toBe(false)
     await act(async () => { ui.setLane('b') })
@@ -353,7 +353,7 @@ describe('L2: the Electron source and a visit', () => {
     await act(async () => { ui.click('http://localhost:4000/x') })
     await settle()
     // The user goes to the Electron app and returns to Web themselves.
-    await act(async () => { sourceButton('Electron app').click() })
+    await act(async () => { sourceButton('App').click() })
     await settle()
     await act(async () => { sourceButton('Web').click() })
     await settle()
@@ -366,7 +366,7 @@ describe('L2: the Electron source and a visit', () => {
     await startOnElectron()
     await act(async () => { ui.click('http://localhost:4000/x') })
     await settle()
-    await act(async () => { sourceButton('Electron app').click() })
+    await act(async () => { sourceButton('App').click() })
     await settle()
     await act(async () => { sourceButton('Web').click() })
     await settle()
@@ -380,7 +380,7 @@ describe('L2: the Electron source and a visit', () => {
     // And the other way: Electron chosen by hand, then a link, then back.
     await act(async () => { ui.click('http://localhost:4000/x') })
     await settle()
-    await act(async () => { sourceButton('Electron app').click() })
+    await act(async () => { sourceButton('App').click() })
     await settle()
     await act(async () => { ui.click('http://localhost:4000/y') })
     await settle()

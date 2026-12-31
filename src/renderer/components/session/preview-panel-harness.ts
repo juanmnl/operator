@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { AppPreviewPanel } from './AppPreviewPanel'
 import type { SessionPort } from '../../../shared/types'
 import { forgetHeld } from '../../lib/preview-held'
+import { forgetElectronWindows } from './PreviewElectron'
 import { endedVisit, startedVisit, type PreviewVisit } from '../../lib/preview-port'
 import { applyLayout, coerceLayouts, shownLayout, type PreviewView, type SessionLayout } from '../../lib/session-layout'
 
@@ -49,10 +50,50 @@ export const type = (el: HTMLInputElement | HTMLTextAreaElement, text: string) =
 
 /** Give the page area a size: jsdom lays nothing out. `card` is a note card's natural height. The stage
  *  is as wide as the device width chosen, or as the page area when that is narrower. */
+/** The source control's button for a source. Its second label is `App` or `Electron app` by the
+ *  bar's width, so tests find it by place. */
+export function sourceButton(host: Element, source: 'web' | 'electron'): HTMLButtonElement {
+  const b = host.querySelectorAll<HTMLButtonElement>('[data-preview-source] button')[source === 'web' ? 0 : 1]
+  if (!b) throw new Error(`no source control (${source})`)
+  return b
+}
+/** The source the control shows as chosen, or null when the lane has no source control on the bar. */
+export function shownSource(host: Element): 'web' | 'electron' | null {
+  const b = [...host.querySelectorAll<HTMLButtonElement>('[data-preview-source] button')]
+  const on = b.findIndex((x) => x.getAttribute('aria-pressed') === 'true')
+  return on < 0 ? null : on === 0 ? 'web' : 'electron'
+}
+
+/** Choose a width in the View band, opening the band for it and closing it again after. */
+export async function chooseWidth(host: Element, label: 'Fit' | '375' | '768' | '1280'): Promise<void> {
+  const view = host.querySelector<HTMLButtonElement>('[data-preview-view]')!
+  const wasOpen = host.querySelector('[data-preview-view-band]') !== null
+  if (!wasOpen) await click(view)
+  const seg = [...host.querySelectorAll<HTMLButtonElement>('[data-view-section="Width"] [role="radio"]')].find((b) => b.textContent === label)
+  if (!seg) throw new Error(`no width "${label}" in the View band`)
+  await click(seg)
+  if (!wasOpen) await click(view)
+}
+/** The lane's width as the panel holds it: `Fit`, `768`, `768 rotated`, `900`. */
+export function shownWidth(host: Element): string {
+  const w = host.querySelector('[data-preview-panel]')?.getAttribute('data-preview-width') ?? ''
+  return w === 'fit' ? 'Fit' : w
+}
+
+/** The panel's own width, which the bar's rows are decided from. Null: the page area's width. */
+let panelWidth: number | null = null
+const resizeWatchers = new Set<() => void>()
+/** Give the panel another width, as a drag of the side panel's edge does. */
+export async function resizePanel(w: number): Promise<void> {
+  panelWidth = w
+  await act(async () => { for (const cb of [...resizeWatchers]) cb() })
+}
+
 export function layOut(area: { w: number; h: number }, card = 0): () => void {
+  panelWidth = null
   const inWrap = (el: Element) => !!el.querySelector(':scope > [data-preview-stage]')
   const props: Array<[keyof HTMLElement, object, (el: HTMLElement) => number]> = [
-    ['clientWidth', Element.prototype, (el) => (inWrap(el) ? area.w : 0)],
+    ['clientWidth', Element.prototype, (el) => (el.hasAttribute('data-preview-panel') ? panelWidth ?? area.w : inWrap(el) ? area.w : 0)],
     ['clientHeight', Element.prototype, (el) => (inWrap(el) ? area.h : 0)],
     ['offsetHeight', HTMLElement.prototype, (el) => (el.matches('[data-annotation-card]') ? Math.min(card, parseFloat(el.style.maxHeight) || card) : 0)],
   ]
@@ -75,7 +116,13 @@ const savedGlobals: Record<string, unknown> = {}
 export function installPanelGlobals(operator: Record<string, unknown> = {}, answers: (url: string) => boolean = () => true): void {
   const g = globalThis as Record<string, unknown>
   for (const k of ['ResizeObserver', 'fetch']) savedGlobals[k] = g[k]
-  g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  // Nothing is laid out here, so an observer fires only when a test calls `resizePanel`.
+  g.ResizeObserver = class {
+    constructor(private cb: () => void) {}
+    observe() { resizeWatchers.add(this.cb) }
+    unobserve() {}
+    disconnect() { resizeWatchers.delete(this.cb) }
+  }
   g.fetch = async (url: string) => { if (!answers(String(url))) throw new Error('refused'); return new Response('') }
   ;(window as { operator?: unknown }).operator = operator
   localStorage.clear()
@@ -86,6 +133,7 @@ export function removePanelGlobals(): void {
   delete (window as { operator?: unknown }).operator
   localStorage.clear()
   forgetHeld()
+  forgetElectronWindows()
 }
 
 const LAYOUT_KEY = 'operator.sessionLayouts'

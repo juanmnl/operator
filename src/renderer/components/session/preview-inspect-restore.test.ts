@@ -113,11 +113,13 @@ it('another window of an Electron app gets the settings too', async () => {
   storeView('a', { mode: 'inspect', source: 'electron' })
   panel = await mountPanel(LANES, 'a')
   const choose = async (id: string) => {
-    const select = [...panel.host.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === id))!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, id)
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    // In the page area while no window is attached; after that in the bar's window picker.
+    const inPage = panel.host.querySelector<HTMLButtonElement>(`[data-electron-window="${id}"]`)
+    if (inPage) await act(async () => { inPage.click() })
+    else {
+      await act(async () => { panel.host.querySelector<HTMLButtonElement>('button[data-electron-chip]')!.click() })
+      await act(async () => { panel.host.querySelector<HTMLButtonElement>(`[data-menu-item="${id}"]`)!.click() })
+    }
     // Main's two messages, the old window gone and the new one attached, arrive before the next render.
     await act(async () => { answer() })
     await settle()

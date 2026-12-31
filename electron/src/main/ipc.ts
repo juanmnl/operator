@@ -392,6 +392,11 @@ export function registerIpc(d: Deps): void {
       if (!port || !previewCdp) return { ok: false as const, error: 'This lane has no Electron debugging port.' }
       return previewCdp.attach(port, String(targetId))
     },
+    previewCdpReload: async (terminalId, targetId) => {
+      const port = d.terminals.cdpPort(String(terminalId))
+      if (!port || !previewCdp) return { ok: false as const, error: 'This lane has no Electron debugging port.' }
+      return previewCdp.reload(port, String(targetId))
+    },
     previewCdpShot: async (req) => previewCdp?.shot(req) ?? null,
     previewShotCapture: (req) => capturePreviewShot(req, {
       window: d.getWindow,

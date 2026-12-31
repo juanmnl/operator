@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import OVERLAY_JS from './preview-overlay.js?raw'
 import INSPECTOR_JS from './preview-inspector.js?raw'
 import { layoutGrid, gridInk } from './layout-grid'
-import { measureBetween, formatPx, placeChip, describeRelation } from './redlines'
+import { measureBetween, formatPx, formatMeasure, placeChip, describeRelation } from './redlines'
 import type { PreviewOverlayConfig } from './types'
 
 // The scripts that run inside the Preview page (injected into its iframe by Electron's main process), run here in jsdom. jsdom has no
@@ -44,7 +44,7 @@ beforeEach(() => {
   // No frame ever fires on its own: draws happen only through `redraw()`, synchronously.
   vi.useFakeTimers()
   document.body.innerHTML = ''
-  page.__operatorOverlayFns = { layoutGrid, gridInk, measureBetween, formatPx, placeChip, describeRelation }
+  page.__operatorOverlayFns = { layoutGrid, gridInk, measureBetween, formatPx, formatMeasure, placeChip, describeRelation }
   bridge = vi.fn()
   page.__operatorAnchorBridge = bridge as unknown as (anchored: boolean) => void
   page.__operatorInspector = { selector: (el) => `#${el.id}` }
@@ -273,5 +273,37 @@ describe('preview-inspector — switched by the overlay', () => {
 
   it('exposes the selector the overlay re-finds an anchor with', () => {
     expect(page.__operatorInspector!.selector(target)).toBe('html:nth-of-type(1) > body:nth-of-type(1) > button:nth-of-type(1)')
+  })
+})
+
+describe('preview-overlay — the unit of the numbers', () => {
+  const chips = () => {
+    const host = document.querySelector('[data-operator-overlay]') as HTMLElement
+    return [...host.shadowRoot!.querySelectorAll('div')].map((d) => d.textContent ?? '').filter((t) => /\d/.test(t) && !/[{;]/.test(t))
+  }
+  const anchorOn = (unit?: 'px' | 'rem') => {
+    const card = add('card')
+    page.__operatorOverlay!.configure(config(unit ? { redlineUnit: unit } : {}))
+    altClick(card)
+    vi.runOnlyPendingTimers()
+  }
+
+  // jsdom lays nothing out, so every box is 0 by 0: what is checked is the unit of the label.
+  it('px by default, and when the configuration has no unit', () => {
+    anchorOn()
+    expect(chips()).toContain('0 × 0')
+  })
+
+  it('rem divides by the root font size, with two decimals and the unit once', () => {
+    document.documentElement.style.fontSize = '20px'
+    anchorOn('rem')
+    expect(chips()).toContain('0.00 × 0.00 rem')
+    document.documentElement.style.fontSize = ''
+  })
+
+  it('a page with an older helper set (no formatMeasure) keeps px', () => {
+    delete (page.__operatorOverlayFns as Record<string, unknown>).formatMeasure
+    anchorOn('rem')
+    expect(chips()).toContain('0 × 0')
   })
 })

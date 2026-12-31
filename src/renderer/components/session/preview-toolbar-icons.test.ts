@@ -33,9 +33,8 @@ beforeAll(async () => {
       url: 'http://localhost:5173/',
       storageKey: 'test-preview',
       onDispatch: () => {},
-      grid: { on: true, spec: DEFAULT_GRID_SPEC, editing: false, savedTo: null },
+      grid: { on: true, spec: DEFAULT_GRID_SPEC, savedTo: null },
       onGridToggle: () => {},
-      onGridEditingChange: () => {},
       redlines: { on: false },
       onRedlinesToggle: () => {},
     }))
@@ -72,11 +71,11 @@ describe('the Preview toolbar draws its icons as SVG', () => {
     }
   })
 
-  it('draws back, forward, reload, open in browser and the grid caret as named icons', () => {
+  it('draws back, forward, reload, open in browser and the View caret as named icons', () => {
     const icon = (title: string) => host.querySelector(`button[title="${title}"] svg`)?.getAttribute('data-toolbar-icon')
     expect(icon('Reload')).toBe('reload')
     expect(icon('Open in browser')).toBe('external')
-    expect(icon('Grid settings')).toBe('caret-down')
+    expect(icon('View: width, grid and redlines')).toBe('caret-down')
     expect(host.querySelector('button[title^="Back to the last address"] svg')?.getAttribute('data-toolbar-icon')).toBe('back')
     expect(host.querySelector('button[title^="Forward to the next address"] svg')?.getAttribute('data-toolbar-icon')).toBe('forward')
   })

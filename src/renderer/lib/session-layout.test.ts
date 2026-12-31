@@ -126,8 +126,10 @@ describe('coerceLayouts', () => {
   it('keeps a stored preview setup, and gives each value it does not know its default', () => {
     const stored = { width: 768, mode: 'inspect', source: 'electron' }
     expect(coerceLayouts({ s1: { preview: stored } }).s1.preview).toEqual(stored)
-    expect(coerceLayouts({ s1: { preview: { width: 900, mode: 'annotate', source: 'tv' } } }).s1.preview)
+    // A width outside 240 to 3840 is Fit; inside it, any whole number is a custom width.
+    expect(coerceLayouts({ s1: { preview: { width: 9000, mode: 'annotate', source: 'tv' } } }).s1.preview)
       .toEqual({ width: 'fit', mode: 'annotate', source: 'web' })
+    expect(coerceLayouts({ s1: { preview: { width: 900 } } }).s1.preview.width).toBe(900)
     expect(coerceLayouts({ s1: { preview: 'x' } }).s1.preview).toEqual(DEFAULT_LAYOUT.preview)
   })
 
