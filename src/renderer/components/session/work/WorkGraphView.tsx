@@ -27,7 +27,8 @@ export function WorkGraphView({ layout, graph, lanes, selected, chain, filter, f
   onShowEarlier: () => void
   onSelect: (key: string) => void
   onNodeKey: (e: KeyboardEvent, key: string) => void
-  onNodeFocus: (key: string | null, byKeyboard: boolean) => void
+  /** A node took the focus, or (null) lost it. */
+  onNodeFocus: (key: string | null) => void
 }) {
   const first = lanes[0]?.roleId ?? ''
   const laneName = (id: string) => lanes.find((l) => l.roleId === id)?.name ?? id
@@ -46,7 +47,7 @@ export function WorkGraphView({ layout, graph, lanes, selected, chain, filter, f
       <div data-work-heads style={{ position: 'sticky', top: 0, zIndex: 4, display: 'flex', width: layout.contentW, height: WORK_HEAD_H, boxSizing: 'border-box', alignItems: 'center', background: 'var(--bg-terminal)', borderBottom: '1px solid var(--border)' }}>
         <span style={{ width: WORK_GUTTER, flexShrink: 0 }} />
         {lanes.map((l) => (
-          <span key={l.roleId} data-work-head={l.roleId} title={`${l.name} lane`} style={{ ...MONO, width: layout.colW, flexShrink: 0, boxSizing: 'border-box', padding: '0 2px', fontSize: 'var(--text-2xs)', fontWeight: 500, letterSpacing: '0.08em', textTransform: 'uppercase', textAlign: 'center', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: laneTextColor(l.accent) }}>{l.name}</span>
+          <span key={l.roleId} data-work-head={l.roleId} title={`${l.name} lane`} style={{ ...MONO, width: layout.colW, flexShrink: 0, boxSizing: 'border-box', fontSize: 'var(--text-2xs)', fontWeight: 500, letterSpacing: '0.02em', textTransform: 'uppercase', textAlign: 'center', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: laneTextColor(l.accent) }}>{l.name}</span>
         ))}
       </div>
       <div data-work-body style={{ position: 'relative', width: layout.contentW, height: bottom }}>
@@ -122,8 +123,8 @@ export function WorkGraphView({ layout, graph, lanes, selected, chain, filter, f
             tabIndex={r.key === tabKey ? 0 : -1}
             onClick={() => onSelect(r.key)}
             onKeyDown={(e) => onNodeKey(e, r.key)}
-            onFocus={(e) => { let kb = true; try { kb = e.currentTarget.matches(':focus-visible') } catch { /* an engine without the selector */ } onNodeFocus(r.key, kb) }}
-            onBlur={() => onNodeFocus(null, false)}
+            onFocus={() => onNodeFocus(r.key)}
+            onBlur={() => onNodeFocus(null)}
             style={{ position: 'absolute', left: r.x - WORK_ROW_H / 2, top: r.top, width: WORK_ROW_H, height: WORK_ROW_H, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer', zIndex: 2 }}
           />
         ))}

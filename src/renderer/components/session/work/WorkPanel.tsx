@@ -291,9 +291,21 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
       case 'Enter': case ' ': e.preventDefault(); return openCard(key)
     }
   }
-  const onNodeFocus = (key: string | null, byKeyboard: boolean) => {
-    setFocusRing(byKeyboard ? key : null)
-    if (key && byKeyboard && key !== selected) patch({ selected: key })
+  // Was the last input a key or the pointer? A node that takes the focus after a key gets the
+  // focus frame and is selected; one that was clicked gets neither from the focus (the click
+  // selects it). Tracked here because the frame is drawn in the SVG, where `:focus-visible` of
+  // the node's button cannot style it.
+  const byKeyboard = useRef(false)
+  useEffect(() => {
+    const onKey = () => { byKeyboard.current = true }
+    const onPointer = () => { byKeyboard.current = false; setFocusRing(null) }
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('pointerdown', onPointer, true)
+    return () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerdown', onPointer, true) }
+  }, [])
+  const onNodeFocus = (key: string | null) => {
+    setFocusRing(key && byKeyboard.current ? key : null)
+    if (key && byKeyboard.current && key !== selected) patch({ selected: key })
   }
 
   const readReport = useCallback((id: number) => (bridge.workReport ? bridge.workReport(projectId, id) : Promise.reject(new Error('no report read'))), [bridge, projectId])

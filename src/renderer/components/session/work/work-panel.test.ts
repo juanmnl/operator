@@ -571,6 +571,17 @@ describe('the keyboard', () => {
     expect(third.defaultPrevented).toBe(false)
   })
 
+  it('a node reached by a key is selected and framed; one clicked is selected and not framed', async () => {
+    await mount()
+    await key(document.body, 'Tab')
+    await act(async () => { node('t:t2').focus() })
+    await settle()
+    expect([node('t:t2').getAttribute('aria-pressed'), $$('[data-work-focus]').length, card()]).toEqual(['true', 1, null])
+    await act(async () => { window.dispatchEvent(new Event('pointerdown')) })
+    await click(node('t:t3'))
+    expect([node('t:t3').getAttribute('aria-pressed'), $$('[data-work-focus]').length, card()!.dataset.workCard]).toEqual(['true', 0, 't:t3'])
+  })
+
   it('in the list Up and Down go along the rows and Enter opens the card', async () => {
     await mount()
     await click(viewTab('list'))
