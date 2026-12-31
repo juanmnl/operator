@@ -33,9 +33,10 @@ export const SEE_EVERY_CHANGE = ['-c', 'core.fsmonitor=false']
  *  out new files (`status.showUntrackedFiles`), changes in submodules (`diff.ignoreSubmodules`) and
  *  what a file monitor or the untracked cache did not notice; a worktree was removed as clean with a
  *  new file in it. Ignored files are never listed. `normal` names a new folder once and does not walk
- *  it; `all` lists its files. */
+ *  it; `all` lists its files. The setting for new files is given with `-c` as well: only that reaches
+ *  the status git runs inside each submodule. */
 export const unsavedStatus = (untracked: 'normal' | 'all' = 'normal'): string[] =>
-  [...SEE_EVERY_CHANGE, '-c', 'core.untrackedCache=false', 'status', '--porcelain=v1', `--untracked-files=${untracked}`, '--ignore-submodules=none']
+  [...SEE_EVERY_CHANGE, '-c', 'core.untrackedCache=false', '-c', 'status.showUntrackedFiles=normal', 'status', '--porcelain=v1', `--untracked-files=${untracked}`, '--ignore-submodules=none']
 
 /** Run git in `cwd`. Resolves with trimmed stdout, rejects with trimmed stderr — the same
  *  Ok/Err split the Rust helper has, so the call sites read the same way. */
@@ -826,6 +827,22 @@ async function nestedCheckout(root: string, budget = 4000, maxDepth = 8): Promis
   return walk(root, 0)
 }
 
+/** A removal refused because of what it would lose. `left` says what, as the end of a sentence. */
+export class UnsavedWorkError extends Error {
+  constructor(path: string, readonly left: string) {
+    super(`Refusing to remove worktree ${path}: ${left}`)
+  }
+}
+
+/** What removing the worktree would lose, or null. */
+async function unsavedLeft(path: string, savedElsewhere?: () => Promise<boolean>): Promise<string | null> {
+  const changed = await diffGit(path, [...unsavedStatus(), '-z']).then(statusEntries, () => null)
+  if (!changed) return 'git could not say whether it has unsaved work'
+  if (!changed.length || await savedElsewhere?.()) return null
+  const names = changed.slice(0, 3).map((e) => listed(e.path)).join(', ')
+  return `it still has ${changed.length} uncommitted change${changed.length === 1 ? '' : 's'} (${names}${changed.length > 3 ? ', …' : ''})`
+}
+
 /** Remove the DIRECTORY. The branch always survives — that is what lets a suspended lane's
  *  reattach path put a directory back on it later.
  *
@@ -836,8 +853,11 @@ async function nestedCheckout(root: string, budget = 4000, maxDepth = 8): Promis
  *  form refused, so the non-force attempt protected nothing; callers that must keep uncommitted
  *  work run `commitAll` first (reap, merge) or ask the user (Settings).
  *
- *  A WORKTREE WHOSE STATUS GIT CANNOT READ IS REFUSED, whoever asks: nobody can have saved what is in
- *  it. `unreadOk` is for a person who confirmed that loss: a removal in Settings, or Discard.
+ *  A WORKTREE WITH UNSAVED WORK IS REFUSED (`UnsavedWorkError`), whoever asks, and so is one whose
+ *  status git cannot read. The caller saved what it could before; a commit leaves out what changed
+ *  inside a submodule, and a file can be written after it (Review #6517 U1). `lossConfirmed` is for a
+ *  person who confirmed that loss: a removal in Settings, or Discard. `savedElsewhere` is asked only
+ *  about a worktree that has changes, and says whether all of them exist somewhere else.
  *
  *  THE GUARD BELOW IS UNTOUCHED. Every rule in it exists because some path shape would otherwise
  *  have taken something that was not a worktree, and the lifecycle audit named it the one piece
@@ -845,17 +865,19 @@ async function nestedCheckout(root: string, budget = 4000, maxDepth = 8): Promis
  *
  *  The durable half of a lane close lives in `worktree-reap.ts`, not here — see
  *  `removeWorktreeDurably` below for why this function is not the one the renderer should call. */
-export async function removeWorktree(path: string, sourceRoot: string, opts: { unreadOk?: boolean } = {}): Promise<void> {
+export async function removeWorktree(path: string, sourceRoot: string, opts: { lossConfirmed?: boolean; savedElsewhere?: () => Promise<boolean> } = {}): Promise<void> {
   const reason = dangerousRemovalReason(path, sourceRoot) ?? await projectPathReason(path)
   if (reason) throw new Error(`Refusing to remove worktree ${path}: ${reason}`)
   const vouched = await gitVouches(path, sourceRoot)
   if (!vouched.ok) throw new Error(`Refusing to remove worktree ${path}: ${vouched.why}`)
-  if (!opts.unreadOk && !(await worktreeStatus(path).catch(() => null))?.valid) {
-    throw new Error(`Refusing to remove worktree ${path}: git could not say whether it has unsaved work`)
-  }
   for (const scan of [await nestedRegisteredWorktree(path, sourceRoot), await nestedCheckout(path)]) {
     if (scan.kind === 'nested') throw new Error(`Refusing to remove worktree ${path}: it contains ${scan.what}`)
     if (scan.kind === 'unknown') throw new Error(`Refusing to remove worktree ${path}: cannot rule out a nested checkout — ${scan.why}`)
+  }
+  // Last, so nothing slow runs between this answer and the move.
+  if (!opts.lossConfirmed) {
+    const left = await unsavedLeft(path, opts.savedElsewhere)
+    if (left) throw new UnsavedWorkError(path, left)
   }
   await moveToTrash(path)
   // Only THIS worktree's record. A bare `git worktree prune` expires every record whose directory
@@ -1137,9 +1159,11 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
     }
   }
   // Best-effort: the merge is what the caller asked for and it succeeded; a worktree that
-  // refuses to be removed (the guard above) must not turn that into a failure.
-  await removeWorktree(worktreePath, sourceRoot).catch(() => {})
-  return { ok: true }
+  // refuses to be removed (the guard above) must not turn that into a failure. Work left in it is said.
+  const left = await removeWorktree(worktreePath, sourceRoot).then(() => null, (e) => (e instanceof UnsavedWorkError ? e.left : null))
+  return left
+    ? { ok: true, message: `Merged ${branch} into ${baseBranch}. The worktree was kept, because ${left}: ${worktreePath}` }
+    : { ok: true }
 }
 
 export async function discardBranch(worktreePath: string, sourceRoot: string, branch: string, guard: LiveGuard, lane: LaneStop = {}): Promise<void> {
@@ -1147,7 +1171,7 @@ export async function discardBranch(worktreePath: string, sourceRoot: string, br
   const blocking = await liveLaneBlocking(worktreePath, sourceRoot, branch, guard)
   if (blocking) throw new Error(liveLaneRefusal('discard', blocking, branch))
   if (lane.stopLane) await lane.stopLane()
-  await removeWorktree(worktreePath, sourceRoot, { unreadOk: true }).catch(() => {})
+  await removeWorktree(worktreePath, sourceRoot, { lossConfirmed: true }).catch(() => {})
   await gitOk(sourceRoot, ['branch', '-D', branch])
 }
 

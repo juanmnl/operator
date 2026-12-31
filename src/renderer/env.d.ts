@@ -257,7 +257,8 @@ declare global {
       /** Does this path still exist as a directory? See `path_exists` in lib.rs for why this
        *  is not `worktreeStatus` — that conflates "deleted" with "not a git repo". */
       pathExists?: (path: string) => Promise<boolean>
-      worktreeRemove: (path: string, sourceRoot: string) => Promise<{ ok: boolean; error?: string }>
+      /** `left`: refused because of this unsaved work, as the end of a sentence. */
+      worktreeRemove: (path: string, sourceRoot: string) => Promise<{ ok: boolean; error?: string; left?: string }>
       worktreeDiff: (path: string, base?: string) => Promise<WorktreeDiff>
       worktreeCommit: (path: string, message: string) => Promise<{ ok: boolean; sha?: string; error?: string }>
       /** Refused while a lane other than `ownTerminalId` runs in the worktree that has `branch`

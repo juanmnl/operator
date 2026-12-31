@@ -336,7 +336,7 @@ export function registerIpc(d: Deps): void {
     // the directory orphaned with nothing anywhere that could resume it. The intent is written to
     // `worktree-pending.json` before the attempt, so boot and quit retry what never finished.
     worktreeRemove: async (path, sourceRoot) => {
-      try { await removeWorktreeDurably(String(path), String(sourceRoot)); return { ok: true } } catch (e) { return { ok: false, error: String(e) } }
+      try { await removeWorktreeDurably(String(path), String(sourceRoot)); return { ok: true } } catch (e) { return { ok: false, error: String(e), left: e instanceof wt.UnsavedWorkError ? e.left : undefined } }
     },
     // Read-only. Returns the classification of every directory under `~/.operator/worktrees`
     // with sizes, for the Settings list. Sizes are one `du` over the root's children — skipped

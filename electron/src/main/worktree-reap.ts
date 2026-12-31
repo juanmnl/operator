@@ -902,11 +902,7 @@ export async function gatherFacts(opts: { withSizes?: boolean; refreshSizes?: bo
 
     // Only asked of a dirty tree: a clean one has nothing to excuse.
     const nonWork = gitValid && status ? await dirtIsNonWork(path, sourceRepoExists ? sourceRepo : undefined) : false
-    // A rescue covers the work as it was when copied. Anything changed since (a new edit, a new
-    // commit, a file rewritten) changes the fingerprint, and the work counts as unsaved again.
-    const rescue = rescues.get(path)
-    const rescuedTo = gitValid && rescue && existsSync(rescue.dir) && (await workFingerprint(path, branch)) === rescue.fingerprint
-      ? rescue.dir : undefined
+    const rescuedTo = gitValid ? await rescuedNow(path, branch, rescues) : undefined
 
     const activity = [prov?.createdAt, headAt, lastActive.get(path)].filter((n): n is number => typeof n === 'number')
     return {
@@ -1132,7 +1128,7 @@ export async function removeSelected(paths: readonly string[], confirmedUnsaved:
       const claim = await liveClaimNow(path)
       if (claim) throw new Error(`Refused: ${claim}.`)
       if (decision.kind === 'git') {
-        await removeWorktreeDurably(path, decision.sourceRepo, { branch: f.branch, reason: 'removed from Settings', unreadOk: confirmed.has(path) })
+        await removeWorktreeDurably(path, decision.sourceRepo, { branch: f.branch, reason: 'removed from Settings', lossConfirmed: confirmed.has(path) })
       } else {
         await removePlainDirectory(path)
       }
@@ -1192,6 +1188,23 @@ export async function workFingerprint(path: string, branch: string | undefined):
     blobs += ids + '\n'
   }
   return createHash('sha256').update([head, status, diff, blobs, commits].join('\0')).digest('hex')
+}
+
+/** Where the work in `path` was rescued to. A rescue covers the work as it was when copied. Anything
+ *  changed since (a new edit, a new commit, a file rewritten) changes the fingerprint, and the work
+ *  counts as unsaved again. */
+async function rescuedNow(path: string, branch: string | undefined, rescues: ReadonlyMap<string, RescueRecord>): Promise<string | undefined> {
+  const rescue = rescues.get(path)
+  return rescue && existsSync(rescue.dir) && (await workFingerprint(path, branch)) === rescue.fingerprint ? rescue.dir : undefined
+}
+
+/** Every uncommitted change in `path` exists somewhere else too: copies of files the source checkout
+ *  or the default branch has, or work that was rescued. The two cases `unsavedWorkOf` does not count,
+ *  asked again when the folder is about to go. */
+async function savedElsewhere(path: string, sourceRepo: string): Promise<boolean> {
+  if (await dirtIsNonWork(path, sourceRepo)) return true
+  const branch = (await git(path, ['rev-parse', '--abbrev-ref', 'HEAD'])) ?? undefined
+  return !!await rescuedNow(path, branch, await loadRescues())
 }
 
 export interface RescueResult {
@@ -1378,7 +1391,7 @@ export async function drainPending(dryRun: boolean, which: (e: PendingRemoval) =
       continue
     }
     try {
-      await removeWorktree(entry.path, entry.sourceRepo)
+      await removeWorktree(entry.path, entry.sourceRepo, { savedElsewhere: () => savedElsewhere(entry.path, entry.sourceRepo) })
       await clearPending(entry.path)
       removed.push(entry.path)
     } catch (e) {
@@ -1554,7 +1567,7 @@ export async function reapOnQuit(armed = AUTO_REAP_ON_TRIGGERS): Promise<void> {
 export async function removeWorktreeDurably(
   path: string,
   sourceRepo: string,
-  opts: { branch?: string; reason?: string; unreadOk?: boolean } = {},
+  opts: { branch?: string; reason?: string; lossConfirmed?: boolean } = {},
 ): Promise<void> {
   await queueRemoval({
     path,
@@ -1564,7 +1577,7 @@ export async function removeWorktreeDurably(
     reason: opts.reason ?? 'lane close',
   })
   try {
-    await removeWorktree(path, sourceRepo, { unreadOk: opts.unreadOk })
+    await removeWorktree(path, sourceRepo, { lossConfirmed: opts.lossConfirmed, savedElsewhere: () => savedElsewhere(path, sourceRepo) })
   } catch (e) {
     // ALREADY GONE IS DONE. A lane released with `worktree_done` is removed by main when its pty
     // exits, and the renderer's close path asks for the same removal moments later; whichever

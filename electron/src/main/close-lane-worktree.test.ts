@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
 import '../../../src/test-setup'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { act, createElement as h } from 'react'
@@ -15,7 +15,7 @@ import type { SavedSession } from '../../../src/shared/types'
 
 const SANDBOX = realpathSync(mkdtempSync(join(tmpdir(), 'operator-close-lane-')))
 process.env.OPERATOR_DIR = join(SANDBOX, 'home')
-const { commitAll, createWorktree, pathExists, worktreeStatus } = await import('./worktree')
+const { UnsavedWorkError, commitAll, createWorktree, pathExists, worktreeStatus } = await import('./worktree')
 const { removeWorktreeDurably } = await import('./worktree-reap')
 const { default: App } = await import('../../../src/renderer/App')
 afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
@@ -59,7 +59,7 @@ beforeEach(async () => {
     pendingReleases: async () => [],
     pathExists, worktreeStatus,
     worktreeCommit: (path: string, message: string) => commitAll(path, message).then((sha) => ({ ok: true, sha }), (e) => ({ ok: false, error: String(e) })),
-    worktreeRemove: (path: string, source: string) => removeWorktreeDurably(path, source).then(() => ({ ok: true }), (e) => ({ ok: false, error: String(e) })),
+    worktreeRemove: (path: string, source: string) => removeWorktreeDurably(path, source).then(() => ({ ok: true }), (e) => ({ ok: false, error: String(e), left: e instanceof UnsavedWorkError ? e.left : undefined })),
   })
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -127,6 +127,29 @@ describe('closing a lane whose only change is a new file that git is set to hide
       expect(existsSync(join(lane, 'only-new.txt'))).toBe(true)
     }, 60_000)
   }
+
+  // Review #6517 U1.
+  it('keeps the folder, and says what is left, when the commit cannot take an edit inside a submodule', async () => {
+    const sub = mkdtempSync(join(SANDBOX, 'sub-'))
+    git(sub, 'init', '-q', '-b', 'main')
+    writeFileSync(join(sub, 's.txt'), 'one\n')
+    git(sub, 'add', '-A')
+    git(sub, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'sub')
+    git(lane, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
+    git(lane, 'commit', '-qm', 'add sub')
+    writeFileSync(join(lane, 'sub', 's.txt'), 'edited\n')
+    await closeLane(() => toasts().includes('Kept the worktree folder') || !existsSync(lane))
+    expect(readFileSync(join(lane, 'sub', 's.txt'), 'utf8')).toBe('edited\n')
+    expect(git(repo, 'show', `${branch}:only-new.txt`)).toBe('unsaved work')
+    expect(toasts()).toContain('Not removed, because it still has 1 uncommitted change (sub).')
+  }, 60_000)
+
+  it('keeps the folder, and says what is left, when a file is written after the commit', async () => {
+    writeFileSync(join(repo, '.git', 'hooks', 'post-commit'), '#!/bin/sh\necho late > late.txt\n', { mode: 0o755 })
+    await closeLane(() => toasts().includes('Kept the worktree folder') || !existsSync(lane))
+    expect(existsSync(join(lane, 'late.txt'))).toBe(true)
+    expect(toasts()).toContain('Not removed, because it still has 1 uncommitted change (late.txt).')
+  }, 60_000)
 
   it('keeps the folder, and says so, when the commit fails (Review #6504 W4)', async () => {
     writeFileSync(join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })

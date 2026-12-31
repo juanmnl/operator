@@ -4322,7 +4322,8 @@ export function DashboardView() {
           console.warn('Worktree removal failed:', result?.error ?? 'no result')
           // Shown, not only logged: a refusal now means git did not vouch for the folder (broken
           // .git, not a worktree of this repo, locked), and it stays on disk for Settings to handle.
-          kept(`${result?.error ?? 'No answer from the removal.'} Remove it from Settings → Worktrees if you no longer need\u00a0it.`)
+          // `left`: work the commit above could not take, or that was written after it.
+          kept(`${result?.left ? `Not removed, because ${result.left}.` : result?.error ?? 'No answer from the removal.'} Remove it from Settings → Worktrees if you no longer need\u00a0it.`)
         }
       })
       // Recorded for the close of a suspended lane, which holds the lane's gate until it settles
