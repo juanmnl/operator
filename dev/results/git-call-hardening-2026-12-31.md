@@ -1,6 +1,6 @@
 # Git commands that ran a program named by a repository
 
-2026-12-31. Branch `operator/git-call-hardening`, from main `11db0c4`, with main `5cb7eaa` merged in. Not merged into main, not pushed. Not run in the Electron app. Follows the third review of `worktree-loss-followups`.
+2026-12-31. Branch `operator/git-call-hardening`, from main `11db0c4`, with main `5cb7eaa` merged in. Not merged into main, not pushed. Not run in the Electron app. Follows the third review of `worktree-loss-followups`. The last section, "After Review #6606", changes some of what is above it.
 
 **Still open, and it needs a decision: opening the project page can still run a filter** from the settings of a project that was unpacked from an archive with its `.git`. No file has to be changed for that: git takes every file of a fresh unpack as possibly changed, and hands it to the filter. I tested it in a temporary folder. The file monitor and the `ext::` download no longer run there. See "For the user to decide".
 
@@ -15,7 +15,7 @@
 
 `readOnly` in `electron/src/main/worktree.ts` makes the arguments and the environment. It is used by the project page, the Diff tab, the lane status, the overview, the Work tab, the checks for unpushed commits, `inspectRepo`, the report's commit stamp, and the smaller questions around them.
 
-It is not used inside `commitAll` and `mergeBranch`, where the same programs run a moment later in the command that writes. The questions that `createWorktree` asks first do use it; its `git worktree add` does not.
+It is not used for commands that write, and not inside `commitAll`, where the same programs run a moment later. What a merge, a launch and a discard look up first does use it.
 
 **The Diff tab and partial clones.** The diff against the base can need a file that a partial clone never downloaded, so the download stays possible there, and only there:
 
@@ -35,7 +35,7 @@ Before git looks at the files of a lane's worktree, Operator reads the settings 
 - the status is not known, so closing the lane keeps the worktree;
 - the Diff tab names the submodule and the setting;
 - a commit from Operator stops before it adds anything, also for a new repository that `git add` would make a link of;
-- a merge is done, and the worktree is kept;
+- a merge takes what is committed and keeps the worktree; it is refused when there is something left to commit;
 - a person can still remove the folder in Settings, after the question that says its state is not known.
 
 The check costs two git commands, about 20 ms together in this project.
@@ -49,7 +49,7 @@ The check costs two git commands, about 20 ms together in this project.
 ## 3. Y1 and Y2
 
 - Added to the list: `advice.*`, `gc.auto`, `fetch.prune`, `core.abbrev`, `core.sparseCheckout`, `lfs.repositoryformatversion`, `http.sslVerify` and about 30 more that hold only a number, yes or no.
-- `core.hooksPath` and `remote.<name>.partialclonefilter` stay refused: they are neither.
+- `core.hooksPath` and `remote.<name>.partialclonefilter` stay refused: they are neither. A submodule in which husky was installed has the first one.
 - A submodule whose `core.worktree` leads to another folder than its own is refused.
 
 ## 4. SwiftPM
@@ -108,3 +108,38 @@ Recommended for Design (the question) and Code (the check), if the user wants it
 - New tests: 14 with marker programs, for the project page, the Diff tab, the status, the overview, the Work tab, a report and a lane's submodules; 12 for parts 3 and 4. Of the first 10, 7 fail on main's code, and the other 3 are cases that must keep working.
 - No conflict with main `5cb7eaa`. The one with the merged process graph work, in the imports of `mcp-serve.ts`, is resolved.
 - Not run: the full renderer suite (no renderer file changed), and the Electron app.
+
+## After Review #6606
+
+| Point | Commit | Now |
+|---|---|---|
+| G1 | `fc41beb` | Merge no longer stops the lane and then fails |
+| G2 | `7d490bb` | Settings that Git LFS and git write by themselves are accepted |
+| G3 | `f5831ca` | The Diff tab starts no `git-remote-<name>` program |
+| G4 | `f2780c1` | A project with a damaged settings file is not called unchanged |
+| G5 | `1b88325` | The message at a lane close names the submodule and the setting |
+| Reads | `cd89c2a` | A refused merge runs no file monitor and no hook |
+
+**G1.** The repositories inside the worktree are now checked with the other refusals, before the lane is stopped. When one must not be read:
+
+- **Nothing is left to commit:** what is committed is merged, the worktree is kept, and the answer names the submodule and the setting.
+- **Something is left to commit:** nothing is merged and the lane keeps running. The answer gives the number of changes and says to commit in the lane. Another commit of the submodule that the lane has not recorded counts as a change, and so does a new repository.
+- **The setting appears while the lane is being stopped:** what is committed is merged, and the worktree is kept.
+
+The check for untracked files in the project's folder would have refused the same merge for another reason. It no longer asks about the lane's uncommitted files when none will be committed.
+
+A commit can still fail after the lane was stopped for other reasons, such as the project's own pre-commit hook. That is as before.
+
+**G2.** Accepted: `lfs.<address>.access`, `lfs.<address>.locksverify`, `maintenance.auto`, `maintenance.strategy`, and `submodule.<name>.update` with the value `checkout`, `rebase`, `merge` or `none`. `core.hooksPath` stays refused.
+
+**G3.** `::` is refused in remote names and in `extensions.partialClone`. An address such as `name://host` starts a helper as well, so a download may now use only what git has itself: files, `git`, `http`, `https` and `ssh`. **A partial clone from an address that needs an installed helper no longer downloads in the Diff tab**, unless `GIT_ALLOW_PROTOCOL` is set in the environment.
+
+**The project page question** is not built. Review suggests another way: no status, and a button to check anyway, when the project's settings name a filter that is not Git LFS's own. I agree that it is better than my proposal above: it stops the only program that runs without anyone acting, and it asks nothing about hooks.
+
+### Checks
+
+- Root and electron typechecks: pass, with main `51ab65d` merged in.
+- Full electron suite, once, on the final code: 101 files, 2,172 tests, all pass.
+- The two renderer test files for a lane close and a merge: 9 tests, all pass.
+- Without the fix for G1, 6 of its 7 tests fail. The seventh is a merge with harmless settings.
+- Not run: the full renderer suite, the Electron app, real Git LFS.
