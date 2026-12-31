@@ -1,6 +1,6 @@
 # Git commands that ran a program named by a repository
 
-2026-12-31. Branch `operator/git-call-hardening`, from main `11db0c4`. Not merged, not pushed. Not run in the Electron app. Follows the third review of `worktree-loss-followups`.
+2026-12-31. Branch `operator/git-call-hardening`, from main `11db0c4`, with main `5cb7eaa` merged in. Not merged into main, not pushed. Not run in the Electron app. Follows the third review of `worktree-loss-followups`.
 
 **Still open, and it needs a decision: opening the project page can still run a filter** from the settings of a project that was unpacked from an archive with its `.git`. No file has to be changed for that: git takes every file of a fresh unpack as possibly changed, and hands it to the filter. I tested it in a temporary folder. The file monitor and the `ext::` download no longer run there. See "For the user to decide".
 

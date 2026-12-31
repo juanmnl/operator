@@ -265,7 +265,8 @@ declare global {
       /** `left`: refused because of this unsaved work, as the end of a sentence. */
       worktreeRemove: (path: string, sourceRoot: string) => Promise<{ ok: boolean; error?: string; left?: string }>
       worktreeDiff: (path: string, base?: string) => Promise<WorktreeDiff>
-      /** Which of these commits (full ids, at most 1,000) are in the project's main branch, `base`. One
+      /** Which of these commits (full ids, at most 1,000) are in the project's local main branch, `base`
+       *  (`origin/…` only when there is no local one). One merged on GitHub and not pulled yet is not. One
        *  that is not in the answer is unknown: not in the repository, or git did not answer (`error`).
        *  Runs git, so the Work tab asks only while it is visible. */
       workMergedHeads?: (projectId: string, heads: string[]) => Promise<{ base?: string; merged: Record<string, boolean>; error?: string }>

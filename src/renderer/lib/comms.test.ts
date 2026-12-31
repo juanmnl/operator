@@ -120,6 +120,18 @@ describe('projectComms — labels come from the shared vocabulary, never a secon
     }
   })
 
+  // Review #6540 G5.
+  it('says "routed" of one sent over the bus until its delivery was seen', () => {
+    const chip = (over: Partial<DispatchRecord>) => {
+      const [row] = projectComms({ projectId: 'p', reports: [], records: [record({ outcome: 'sent', overBus: true, ...over })] })
+      return row.kind === 'dispatch' ? row.chip : null
+    }
+    expect(chip({})).toEqual({ label: 'routed · delivery not seen', tone: 'muted' })
+    expect(chip({ deliveredAt: '2026-12-31T10:00:00.000Z' })).toEqual({ label: 'delivered', tone: 'accent' })
+    expect(chip({ outcome: 'undelivered' })!.label).toBe('sent · never started')
+    expect(chip({ overBus: undefined })!.label).toBe('delivered')
+  })
+
   // A surface deciding whether to offer Approve must branch on the ENUM. Carrying the raw
   // outcome next to its chip is what stops the next reader string-matching the label.
   it('carries the raw outcome alongside the chip', () => {

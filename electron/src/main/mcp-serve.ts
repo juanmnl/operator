@@ -14,10 +14,11 @@ import { execFileSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
-import { ArtifactStore, type ArtifactReport } from './chat-store'
+import { ArtifactStore, type ArtifactReport, type KnownTask } from './chat-store'
 import { readOnly } from './worktree'
 import { evaluateWorktreeDone } from './worktree-reap'
-import { COORDINATOR_ROLE_IDS } from '../../../src/renderer/lib/dispatch'
+import { COORDINATOR_ROLE_IDS, mayMarkTask } from '../../../src/renderer/lib/dispatch'
+import { taskRef } from '../../../src/shared/task-ref'
 import { headline } from '../../../src/renderer/lib/comms'
 import { hasControlChars } from '../../../src/shared/control-chars'
 
@@ -376,6 +377,11 @@ function awaitVerdict(store: ArtifactStore, id: number): StoredVerdict | null {
   }
 }
 
+/** A task as an answer names it: its ref and first words, so a lane that passed a wrong ref can see it. */
+const taskWords = (t: KnownTask): string => `${taskRef(t.id)}${t.title ? ` ("${t.title.length > 80 ? `${t.title.slice(0, 79).trimEnd()}…` : t.title}")` : ''}`
+const othersTask = (t: KnownTask): string =>
+  `${taskWords(t)} belongs to the ${t.roleId} lane. Only that lane and the coordinator can use it. If you meant your own task, call this again with the ref from the message that gave it to you.`
+
 function callTool(name: string, args: Record<string, unknown>): unknown {
   let caller: Caller
   try { caller = resolveCaller() } catch (e) { return errorResult(String((e as Error).message)) }
@@ -393,7 +399,8 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
       // ONLY A TASK OF THIS PROJECT IS STORED. Anything else a lane passes would be read later as a
       // link, so the report is filed without one and the lane is told.
       const given = typeof args.taskId === 'string' ? args.taskId.trim() : ''
-      const taskId = given ? store.resolveTask(caller.projectId, given) : null
+      const task = given ? store.resolveTask(caller.projectId, given) : null
+      const taskId = task && mayMarkTask(task.roleId, caller.roleId) ? task.id : null
       const verdict = args.verdict === 'pass' || args.verdict === 'changes' ? args.verdict : null
       const artifactsJson = Array.isArray(args.artifacts) ? JSON.stringify(args.artifacts) : '[]'
       // Addressed: a lane's report is for its project's coordinator. `to_role` was never written, so
@@ -409,7 +416,9 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
         `Saved as report #${id} in Operator's store. That is the write, not a read receipt — a line `
         + `announcing it is typed into the coordinator the next time it is between turns, and the report `
         + `is marked delivered once that line has gone in. The full text stays in the project Comms log.`
-        + (given && !taskId ? ` It is linked to no task: "${given.slice(0, 80)}" is not a task of this project.` : '')
+        + (taskId ? ` It is linked to the task ${taskWords(task!)}.` : '')
+        + (task && !taskId ? ` It is linked to no task: ${othersTask(task)}` : '')
+        + (given && !task ? ` It is linked to no task: "${given.slice(0, 80)}" is not a task of this project.` : '')
         + (args.verdict != null && !verdict ? ' No verdict was stored: it is either `pass` or `changes`.' : ''),
       )
     }
@@ -453,12 +462,16 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
       const status = typeof args.status === 'string' ? args.status.trim() : ''
       if (!id || !status) return errorResult('`id` and `status` are both required.')
       if (!VALID_STATUS.has(status)) return errorResult('`status` must be one of: queued, running, done, blocked.')
-      const taskId = store.resolveTask(caller.projectId, id)
-      // STORED EITHER WAY. The app reads a `done` as "this lane finished" whatever the id is, and it
-      // looks an id that is not resolved here up once more, among this project's tasks only.
-      store.insertStatus(at, caller.terminalId, caller.projectId, taskId ?? id, status)
-      return textResult(taskId
-        ? `Task ${id} marked ${status}.`
+      const task = store.resolveTask(caller.projectId, id)
+      // STORED EITHER WAY. The app reads a `done` as "this lane finished" whatever the id is. It looks an
+      // id that is not resolved here up once more, among this project's tasks only, and it asks
+      // `mayMarkTask` again before it changes a task.
+      store.insertStatus(at, caller.terminalId, caller.projectId, task?.id ?? id, status, caller.roleId)
+      if (task && !mayMarkTask(task.roleId, caller.roleId)) {
+        return textResult(`Recorded that this lane says ${status}, but no task was marked: ${othersTask(task)}`)
+      }
+      return textResult(task
+        ? `Task ${taskWords(task)} marked ${status}.`
         : `Recorded that this lane says ${status}, but "${id.slice(0, 80)}" is not a task Operator knows in this project, so no task was marked.`)
     }
 

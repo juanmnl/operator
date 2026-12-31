@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import type { DispatchRecord, OwedSubmission, SkippedDirective } from '../../shared/types'
-import { canDismissDispatch, chipForOutcome, needsHuman, waitingCounts, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded, skippedDirectiveRecord, findDispatch, replyRecorded, withOutcome, skipLogged, logRecord, wasTypedAs, withWholeText, HELD_LOST_NOTE, type ChipTone } from './dispatch-outcome'
+import type { DispatchRecord, OwedSubmission, ProjectTask, SkippedDirective } from '../../shared/types'
+import { canDismissDispatch, chipForOutcome, needsHuman, waitingCounts, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded, skippedDirectiveRecord, findDispatch, replyRecorded, withOutcome, skipLogged, logRecord, logDispatched, wasTypedAs, withWholeText, HELD_LOST_NOTE, type ChipTone } from './dispatch-outcome'
 import { busRecord } from './comms'
 
 // Ported from `project-channel.test.ts`, which was deleted whole with the channel. The claim at
@@ -79,7 +79,7 @@ describe('chipForOutcome — derived, never invented', () => {
     const TONES: ChipTone[] = ['accent', 'warn', 'muted', 'progress']
     const every: DispatchRecord['outcome'][] = [
       'sent', 'launched', 'queued', 'pending-approval', 'rejected', 'unassigned',
-      'hop-limit', 'pair-brake', 'paused', 'undelivered',
+      'hop-limit', 'pair-brake', 'paused', 'undelivered', 'resent',
     ]
     for (const o of every) {
       const chip = chipForOutcome(o)
@@ -89,6 +89,35 @@ describe('chipForOutcome — derived, never invented', () => {
       // before the vocabulary was shared.
       expect(chip.label, o).not.toBe(o)
     }
+  })
+})
+
+// Review #6540 G4.
+describe('logDispatched — a failed bus send whose task is dispatched again', () => {
+  const task = (id: string, text: string) => ({ id, text, status: 'running', createdAt: '' }) as ProjectTask
+  const TASKS = [task('a', 'Fix it\nthe header'), task('b', 'Fix it\nthe header'), task('c', 'Fix it\nthe footer')]
+  const rec = (id: string, over: Partial<DispatchRecord> = {}): DispatchRecord =>
+    ({ id, at: '', fromRoleId: 'operator', toRoleId: 'code', task: 'Fix it', taskId: id, outcome: 'sent', overBus: true, ...over })
+  const failed = (over: Partial<DispatchRecord> = {}) => rec('a', { outcome: 'undelivered', ...over })
+  const after = (first: DispatchRecord, next: DispatchRecord, tasks = TASKS) => logDispatched([first], next, tasks).map((d) => d.outcome)
+
+  it('stops waiting for the person, by whichever way the new one goes', () => {
+    expect(after(failed(), rec('b'))).toEqual(['resent', 'sent'])
+    expect(waitingCounts(logDispatched([failed()], rec('b'), TASKS)).total).toBe(0)
+    expect(after(failed(), rec('b', { overBus: undefined, task: 'Fix it\nthe header', outcome: 'launched' }))).toEqual(['resent', 'launched'])
+    expect(after(failed(), rec('b', { overBus: undefined, task: 'Fix it\nthe header', outcome: 'pending-approval' }))).toEqual(['resent', 'pending-approval'])
+  })
+
+  it('keeps waiting when the new one is other work, from or to another lane, or was stopped', () => {
+    expect(after(failed(), rec('c'))[0]).toBe('undelivered') // the same first line
+    expect(after(failed(), rec('b', { toRoleId: 'design' }))[0]).toBe('undelivered')
+    expect(after(failed(), rec('b', { fromRoleId: 'research' }))[0]).toBe('undelivered')
+    expect(after(failed(), rec('b', { overBus: undefined, task: 'Fix it\nthe header', outcome: 'hop-limit' }))[0]).toBe('undelivered')
+    expect(after(failed(), rec('b'), TASKS.slice(1))[0]).toBe('undelivered') // its task was removed
+  })
+
+  it('leaves a typed one, which may still be in the composer', () => {
+    expect(after(failed({ overBus: undefined, task: 'Fix it\nthe header' }), rec('b'))[0]).toBe('undelivered')
   })
 })
 

@@ -385,8 +385,64 @@ describe('the task of a report and of a status', () => {
     const TWIN = '3f9a2c1d-0000-4000-8000-00000000000f'
     store.noteTasks([{ id: 'p9', tasks: [{ id: OLDER }, { id: TWIN }] }])
     expect(store.resolveTask('p9', '3f9a2c1d')).toBeNull()
-    expect(store.resolveTask('p9', TWIN)).toBe(TWIN)
+    expect(store.resolveTask('p9', TWIN)?.id).toBe(TWIN)
     expect(store.resolveTask(null, OLDER)).toBeNull()
+  })
+
+  // Review #6540 G1.
+  describe('from a lane of one role', () => {
+    const as = <T>(role: string | undefined, run: () => T): T => {
+      const was = process.env.OPERATOR_ROLE_ID
+      if (role === undefined) delete process.env.OPERATOR_ROLE_ID
+      else process.env.OPERATOR_ROLE_ID = role
+      try { return run() } finally { process.env.OPERATOR_ROLE_ID = was }
+    }
+    const save = (roleId: string | undefined, text = '\n  Fix the header\nand the footer') =>
+      store.noteTasks([{ id: 'p1', tasks: [{ id: OLDER, text, roleId }] }])
+    beforeEach(() => save('code'))
+
+    it('is used for a task of its own role, and the answer has the first words of the task', () => {
+      const r = as('code', () => report('3f9a2c1d'))
+      expect(r.stored).toBe(OLDER)
+      expect(r.text).toContain('It is linked to the task 3f9a2c1d ("Fix the header").')
+      expect(as('code', () => status('3f9a2c1d')).said).toBe('Task 3f9a2c1d ("Fix the header") marked done.')
+      expect(store.pendingStatus().at(-1)).toMatchObject({ taskId: OLDER, roleId: 'code' })
+      save('code', 'word '.repeat(60))
+      expect(as('code', () => status('3f9a2c1d')).said.length).toBeLessThan(120)
+    })
+
+    it('is refused for another role\'s task, by the ref and by the full id, and the lane is told whose it is', () => {
+      for (const role of ['review', undefined]) {
+        for (const given of ['3f9a2c1d', OLDER]) {
+          const r = as(role, () => report(given))
+          expect(r, given).toMatchObject({ isError: false, stored: undefined })
+          expect(r.text).toContain('It is linked to no task: 3f9a2c1d ("Fix the header") belongs to the code lane.')
+          const s = as(role, () => status(given))
+          expect(s.said).toContain('Recorded that this lane says done, but no task was marked: 3f9a2c1d ("Fix the header") belongs to the code lane.')
+        }
+      }
+      // The app still learns that this lane finished, and from which role.
+      as('review', () => status('3f9a2c1d'))
+      expect(store.pendingStatus().at(-1)).toMatchObject({ status: 'done', roleId: 'review' })
+    })
+
+    it('is used for every task from the coordinator, and for a task that has no role', () => {
+      for (const role of ['operator', 'orchestrator']) expect(as(role, () => report('3f9a2c1d')).stored, role).toBe(OLDER)
+      save(undefined)
+      expect(as('review', () => report('3f9a2c1d')).stored).toBe(OLDER)
+    })
+
+    it('follows the task to another role', () => {
+      save('review')
+      expect(as('review', () => report('3f9a2c1d')).stored).toBe(OLDER)
+      expect(as('code', () => report('3f9a2c1d')).stored).toBeUndefined()
+    })
+
+    it('says the same of another project\'s task as of an unknown one', () => {
+      store.noteTasks([{ id: 'p2', tasks: [{ id: OTHERS, text: 'secret', roleId: 'code' }] }])
+      expect(as('review', () => report('c0ffee00')).text).toContain('It is linked to no task: "c0ffee00" is not a task of this project.')
+      expect(as('review', () => status('c0ffee00')).said).not.toContain('secret')
+    })
   })
 
   it('still names a task that was removed from the project since', () => {
@@ -443,8 +499,10 @@ describe('the branch and commit of a report', () => {
     expect(stamped(plain)).toEqual(none)
     expect(stamped(join(SANDBOX, 'gone'))).toEqual(none)
     // This process runs in a repository, and that is not the lane's folder.
-    expect(git(process.cwd(), 'rev-parse', 'HEAD')).toMatch(/^[0-9a-f]{40}$/)
-    expect(stamped(undefined)).toEqual(none)
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'one')
+    const was = process.cwd()
+    process.chdir(repo)
+    try { expect(stamped(undefined)).toEqual(none) } finally { process.chdir(was) }
   })
 })
 

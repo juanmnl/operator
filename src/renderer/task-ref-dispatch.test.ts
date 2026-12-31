@@ -178,6 +178,24 @@ describe('a bus dispatch whose send failed', () => {
     expect(record('bus-11')).toMatchObject({ outcome: 'sent', taskId, task: long })
     expect(record('bus-11')!.overBus).toBeUndefined()
   })
+
+  it('reads routed until the lane\'s send is seen to succeed (Review #6540 G5)', async () => {
+    await ask(14, 'operator', 't0', 'code', 'Bus work that arrives')
+    await until(() => record('bus-14'), 'logged')
+    const label = async () => (await rowControl<HTMLElement>('row', 'bus-14')).querySelector('[data-dispatch-outcome]')!.textContent
+    expect(await label()).toBe('routed · delivery not seen')
+    await act(async () => { deliver({ terminalId: 't0', to: 'uds:/tmp/cc-socks/1.sock', result: '{"success":true,"msg_id":"m1"}' }) })
+    await until(() => record('bus-14')!.deliveredAt, 'delivered')
+    expect(await label()).toBe('delivered')
+    expect(record('bus-14')!.outcome).toBe('sent')
+  })
+
+  it('no longer waits for the person when the lane dispatches the same task again (Review #6540 G4)', async () => {
+    await lose(12)
+    await ask(13, 'operator', 't0', 'code', long)
+    await until(() => record('bus-13'), 'logged')
+    expect([record('bus-12')!.outcome, record('bus-13')!.outcome]).toEqual(['resent', 'sent'])
+  })
 })
 
 describe('a status by ref', () => {
@@ -189,5 +207,19 @@ describe('a status by ref', () => {
     statuses.push({ id: 1, at: new Date().toISOString(), terminalId: 't1', projectId: projects[0].id, taskId: taskRef(older.id), status: 'blocked' })
     await until(() => tasksOf('Older work')[0].blockedAt || (tasksOf('Older work')[0].status !== 'running'), 'applied')
     expect(tasksOf('Newer work')[0]).toMatchObject({ id: newer.id, status: 'running' })
+  })
+
+  it('changes no task of another role, unless the coordinator sent it (Review #6540 G1)', async () => {
+    await dispatch('g1', 't0', 'code', 'Work of Code')
+    const task = await until(() => tasksOf('Work of Code')[0], 'task')
+    const now = () => tasksOf('Work of Code')[0]
+    const row = { at: new Date().toISOString(), projectId: projects[0].id, taskId: taskRef(task.id), status: 'done' }
+    // By the role in the row, and by the lane's own role for a row that an older MCP server stored.
+    statuses.push({ ...row, id: 1, terminalId: 't2', roleId: 'research' }, { ...row, id: 2, terminalId: 't2' })
+    await until(() => !statuses.length, 'read')
+    await settle()
+    expect(now().status).toBe('running')
+    statuses.push({ ...row, id: 3, terminalId: 't0', roleId: 'operator' })
+    await until(() => now().status === 'done', 'applied')
   })
 })
