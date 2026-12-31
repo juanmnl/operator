@@ -17,6 +17,7 @@ let projects: Project[]
 let open: Array<Record<string, unknown>>
 let answers: Array<Record<string, unknown>>
 let statuses: Array<Record<string, unknown>>
+let deliver: (d: { terminalId: string; to: string; result: string }) => void
 const saved: Record<string, unknown> = {}
 const settle = (ms = 100) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 const click = async (el: Element) => { await act(async () => { (el as HTMLElement).click() }); await settle() }
@@ -49,6 +50,7 @@ beforeEach(async () => {
   bridge.answerDispatch = async (id: number, v: object) => { answers.push({ id, ...v }) }
   bridge.artifactPendingStatus = async () => statuses.splice(0)
   bridge.artifactAckStatus = async () => {}
+  bridge.onLaneDelivery = (cb: typeof deliver) => { deliver = cb; return () => {} }
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -149,9 +151,32 @@ describe('the ref of a task reaches its lane', () => {
     const sent = await ask(1, 'operator', 't0', 'code', 'Bus work')
     const [task] = await until(() => { const t = tasksOf('Bus work'); return t.length ? t : null }, 'task')
     expect(sent).toMatchObject({ outcome: 'send', taskId: task.id, text: `${header('Operator', task.id)}Bus work` })
+    expect(record('bus-1')).toMatchObject({ outcome: 'sent', overBus: true, taskId: task.id, task: 'Bus work', fromRoleId: 'operator', toRoleId: 'code' })
     const launching = await ask(2, 'operator', 't0', 'design', 'Bus launch')
     expect(launching.outcome).toBe('launching')
     expect(await firstOf(() => spawnedWith('Bus launch'), 'launched')).toContain(header('Operator', launching.taskId as string))
+  })
+})
+
+describe('a bus dispatch whose send failed', () => {
+  const long = `Bus work that is lost\n\n${'detail '.repeat(20)}end`
+  const lose = async (id: number) => {
+    await ask(id, 'operator', 't0', 'code', long)
+    await until(() => record(`bus-${id}`), 'logged')
+    await act(async () => { deliver({ terminalId: 't0', to: 'uds:/tmp/cc-socks/1.sock', result: '{"success":false,"message":"this socket path is stale"}' }) })
+    await until(() => record(`bus-${id}`)!.outcome === 'undelivered', 'undelivered')
+  }
+
+  it('reads undelivered with its first line only, and Retry types the whole task under the same ref', async () => {
+    await lose(11)
+    const { taskId, task } = record('bus-11')!
+    expect(task).toBe('Bus work that is lost')
+    await click(await rowControl('retry', 'bus-11'))
+    const text = await firstOf(() => typedInto('t1', 'Bus work that is lost'), 'typed')
+    expect(text).toBe(`${header('Operator', taskId!)}${long}`)
+    expect(tasksOf(long).map((t) => [t.id, t.status])).toEqual([[taskId, 'running']])
+    expect(record('bus-11')).toMatchObject({ outcome: 'sent', taskId, task: long })
+    expect(record('bus-11')!.overBus).toBeUndefined()
   })
 })
 

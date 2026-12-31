@@ -429,6 +429,8 @@ export interface PendingSend {
   projectId: string
   /** When the address was handed out, for the TTL above. */
   at: number
+  /** The dispatch's record in the project's log, which reads `undelivered` when the send fails. */
+  recordId?: string
 }
 
 /** Sends handed out and not yet confirmed, keyed by SENDER and address.

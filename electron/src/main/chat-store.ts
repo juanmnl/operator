@@ -732,9 +732,10 @@ export class ArtifactStore {
     ).run(new Date().toISOString(), v.outcome, v.address ?? null, v.text ?? null, v.taskId ?? null, v.reason ?? null, id)
   }
 
-  /** Drop answered rows older than a day. The table is a mailbox, not a log — the dispatch
-   *  record that matters is the TASK, which lives in `projects.json`. */
-  pruneDispatches(olderThanMs = 24 * 60 * 60 * 1000): number {
+  /** Drop answered rows older than a week. The table is a mailbox, not a log — the dispatch
+   *  record that matters is the TASK, which lives in `projects.json`: a retry and the Work tab read
+   *  that one. The week is for looking into a delivery that went wrong. */
+  pruneDispatches(olderThanMs = 7 * 24 * 60 * 60 * 1000): number {
     const cutoff = new Date(Date.now() - olderThanMs).toISOString()
     return Number(this.db.prepare(
       'DELETE FROM dispatch_requests WHERE answered_at IS NOT NULL AND at < ?',

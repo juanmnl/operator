@@ -1,4 +1,4 @@
-import type { DispatchRecord, OwedSubmission, SkippedDirective } from '../../shared/types'
+import type { DispatchRecord, OwedSubmission, ProjectTask, SkippedDirective } from '../../shared/types'
 
 // WHAT A DISPATCH OUTCOME SAYS TO A HUMAN. One vocabulary, for every surface that shows one.
 //
@@ -129,6 +129,33 @@ export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip 
 /** The note on a `held` record that no message came back for after a reload or relaunch. */
 export const HELD_LOST_NOTE = 'Held, not typed into the lane, when Operator quit or reloaded; it was never typed.'
 
+/** Is `text`, as it was typed into a lane, the delivery of this record? A record has no terminal, so it is
+ *  found by its task, which the text ends with. One sent over the bus was never typed. */
+export function wasTypedAs(d: Pick<DispatchRecord, 'task' | 'overBus'>, text: string): boolean {
+  return !d.overBus && text.endsWith(d.task)
+}
+
+/** How many records a project keeps: the newest of those Operator delivers itself, and the newest of
+ *  those sent over the bus. Counted apart, because the first are also what `replyRecorded` reads, and
+ *  the bus carries most dispatches. */
+const LOG_CAP = 100
+
+export function logRecord(records: readonly DispatchRecord[] | undefined, rec: DispatchRecord): DispatchRecord[] {
+  const next = [...(records ?? []), rec]
+  let extra = next.filter((d) => !d.overBus === !rec.overBus).length - LOG_CAP
+  return extra > 0 ? next.filter((d) => !d.overBus !== !rec.overBus || extra-- <= 0) : next
+}
+
+/** A record ready to be delivered again by Operator: with its whole text, which for one sent over the
+ *  bus is on its task. Undefined when that task has been removed: the first line is not the task. */
+export function withWholeText(d: DispatchRecord, tasks: readonly ProjectTask[] | undefined): DispatchRecord | undefined {
+  if (!d.overBus) return d
+  const task = tasks?.find((t) => t.id === d.taskId)
+  if (!task) return undefined
+  const { overBus: _, ...rest } = d
+  return { ...rest, task: task.text }
+}
+
 /** `sent` → `held` (`on`) or back, on the newest record to `roleId` whose task `text` ends with
  *  (the submitted text is the task, or a reply prefix plus it). Undefined when none matches, so the
  *  caller can keep its state as it is. */
@@ -136,7 +163,7 @@ export function flipHeld(records: readonly DispatchRecord[], text: string, roleI
   const from: DispatchRecord['outcome'] = on ? 'sent' : 'held'
   for (let i = records.length - 1; i >= 0; i--) {
     const d = records[i]
-    if (d.outcome !== from || d.toRoleId !== roleId || !text.endsWith(d.task)) continue
+    if (d.outcome !== from || d.toRoleId !== roleId || !wasTypedAs(d, text)) continue
     return records.map((x, j) => (j === i ? { ...x, outcome: on ? 'held' : 'sent' } : x))
   }
   return undefined

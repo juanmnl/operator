@@ -607,6 +607,20 @@ describe('ArtifactStore — expiring unanswered dispatch requests', () => {
     expect(store.dispatchVerdict(id)).not.toBeNull()
   })
 
+  it('prunes answered requests after a week, never an open one, and does not give an id out again', () => {
+    const DAY = 24 * 60 * 60 * 1000
+    const [old, recent, open] = [aged('code', 8 * DAY), aged('code', 6 * DAY), aged('code', 8 * DAY)]
+    for (const id of [old, recent]) store.answerDispatch(id, { outcome: 'send' })
+    store.pruneDispatches()
+    expect([old, recent].map((id) => store.dispatchVerdict(id)?.outcome)).toEqual([undefined, 'send'])
+    expect(store.openDispatches().map((r) => r.id)).not.toContain(open)
+    expect(store.dispatchVerdict(open)?.outcome).toBe('refused')
+    const last = aged('code', 8 * DAY)
+    store.answerDispatch(last, { outcome: 'send' })
+    store.pruneDispatches()
+    expect(aged('code', 0)).toBeGreaterThan(last)
+  })
+
   it('expires past the SERVER\'s timeout, never inside it', () => {
     // The lane blocks 15s. Expiring a request it is still waiting on would be the worse mistake,
     // so the TTL sits beyond that with room for two processes reading two clocks.

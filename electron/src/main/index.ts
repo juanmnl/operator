@@ -63,6 +63,10 @@ let trayProjects: TrayProject[] = []
 let trayPhase: TrayPhase = 'idle'
 let stopTrayAnim: (() => void) | null = null
 let sweepTimer: ReturnType<typeof setInterval> | null = null
+/** Answered dispatch requests hold the whole text of every dispatch. Run at start and with the sweep. */
+function pruneDispatches(): void {
+  try { artifacts?.pruneDispatches() } catch (e) { console.error('[artifacts] dispatch requests not pruned:', e) }
+}
 let checkouts: CheckoutWatcher | null = null
 let claudeVersion: ClaudeVersionWatcher | null = null
 let mcpConfig: McpConfigWatcher | null = null
@@ -347,7 +351,7 @@ function boot(): void {
   // seconds. `unref` so a pending timer can never be what keeps the app from exiting.
   // The same sweep also looks for lanes whose checkout was removed outside Operator — the one
   // chance to notice for a lane that has gone quiet (see checkout-health.ts).
-  sweepTimer = setInterval(() => { void terminals?.sweepAbandoned(); void checkouts?.sweep() }, ABANDONED_SWEEP_MS)
+  sweepTimer = setInterval(() => { void terminals?.sweepAbandoned(); void checkouts?.sweep(); pruneDispatches() }, ABANDONED_SWEEP_MS)
   sweepTimer.unref?.()
 
   // DEFECT #5: nothing at launch ever cross-referenced `~/.operator/worktrees` against
@@ -390,6 +394,7 @@ function boot(): void {
   transcript.ptyPidOf = (id) => terminals?.ptyPid(id)
   chat = new ChatStore()
   artifacts = new ArtifactStore()
+  pruneDispatches()
 
   // Which lanes this run has, for the next boot. Read the previous run's record and claim the file
   // before any lane can spawn into it; writes queued before then wait for the claim.

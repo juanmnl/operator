@@ -40,7 +40,7 @@ import { reducePressure, NORMAL_BANNER, bannerVisible, autoSuspendAllowed, banne
 import { MemoryBanner, MEMORY_BANNER_H } from '../components/MemoryBanner'
 import { isWorkPrompt, replyPrefix } from '../../shared/prompt-kind'
 import { findTask } from '../../shared/task-ref'
-import { canDismissDispatch, findDispatch, flipHeld, replyRecorded, settleUnreturnedHeld, skipLogged, skippedDirectiveRecord, splitOwed, wakeOrEnded, withOutcome } from '../lib/dispatch-outcome'
+import { canDismissDispatch, findDispatch, flipHeld, logRecord, replyRecorded, settleUnreturnedHeld, skipLogged, skippedDirectiveRecord, splitOwed, wakeOrEnded, wasTypedAs, withOutcome, withWholeText } from '../lib/dispatch-outcome'
 import { endedByBackend } from '../lib/terminal-liveness'
 import { joinReattach } from '../lib/session-reattach'
 import { sidebarSessions, type SidebarEntry } from '../lib/sidebar-sessions'
@@ -59,7 +59,7 @@ import { captureLane } from '../lib/lane-capture'
 import { ShellSheet } from '../components/terminal/ShellSheet'
 import { scratchShellOwner, shellOwnersToKeep, withShellOpen, prunedShellState, type ShellOpenState } from '../lib/scratch-shell'
 import { FolderPreferencesView, type FolderPrefsTab } from '../components/preferences/FolderPreferencesView'
-import { announcement, announceSkip, canAnnounceTo, holdsTyping, heldWhy, heldRestartOffered, isBetweenTurns, isMidTurnForDelivery, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote, dropStaleInFlight, inFlightLogDue, claimLine, releaseLine, ageText, reportsPendingLog, type InFlightEntry } from '../lib/comms'
+import { busRecord, announcement, announceSkip, canAnnounceTo, holdsTyping, heldWhy, heldRestartOffered, isBetweenTurns, isMidTurnForDelivery, coordinatorsToAnnounce, announceCutoff, ANNOUNCE_TICK_MS, ANNOUNCE_MAX_UNCONFIRMED, announceUnconfirmed, announceConfirmed, staleSummary, waitingReportsFor, reportsWaitingNote, dropStaleInFlight, inFlightLogDue, claimLine, releaseLine, ageText, reportsPendingLog, type InFlightEntry } from '../lib/comms'
 import { SessionToolbar } from '../components/session/SessionToolbar'
 import { FooterReading } from '../components/session/FooterReading'
 import { usePlanLimits } from '../lib/plan-limits'
@@ -1993,7 +1993,7 @@ export function DashboardView() {
     const tab = live ?? lane
     const project = projectsRef.current.find((p) => p.id === tab?.projectId)
     const rec = [...(project?.dispatches ?? [])].reverse()
-      .find((d) => (d.outcome === 'sent' || d.outcome === 'launched' || d.outcome === 'held') && text.endsWith(d.task))
+      .find((d) => (d.outcome === 'sent' || d.outcome === 'launched' || d.outcome === 'held') && wasTypedAs(d, text))
     if (project && rec) setDispatchOutcome(project.id, rec.id, 'undelivered')
     const name = tab?.roleId
       ? (project?.roster ?? []).find((r) => r.id === tab.roleId)?.name ?? tab.roleId
@@ -2053,7 +2053,7 @@ export function DashboardView() {
     const project = projectsRef.current.find((p) => p.id === tab?.projectId)
     if (!tab?.roleId || !project) return
     const rec = [...(project.dispatches ?? [])].reverse()
-      .find((d) => d.toRoleId === tab.roleId && !!d.fromRoleId && text.endsWith(d.task))
+      .find((d) => d.toRoleId === tab.roleId && !!d.fromRoleId && wasTypedAs(d, text))
     const src = rec && terminalsRef.current.find((t) => !t.ended && t.id !== terminalId && t.projectId === project.id && t.roleId === rec.fromRoleId)
     if (!src) return
     heldToldRef.current.add(terminalId)
@@ -2110,7 +2110,7 @@ export function DashboardView() {
 
   const logDispatch = useCallback((projectId: string, rec: DispatchRecord) => {
     setProjects((prev) => prev.map((p) => (p.id === projectId
-      ? { ...p, dispatches: [...(p.dispatches ?? []), rec].slice(-100) }
+      ? { ...p, dispatches: logRecord(p.dispatches, rec) }
       : p)))
   }, [])
 
@@ -2346,6 +2346,7 @@ export function DashboardView() {
       // means the run ended without the work being seen to finish, and that is exactly true here
       // — more precisely than any other value in the union, since nothing ever started.
       setTaskStatus(pending.projectId, pending.taskId, 'abandoned')
+      if (pending.recordId) setDispatchOutcome(pending.projectId, pending.recordId, 'undelivered')
       pushToast({ about: { projectId: pending.projectId },
         text: 'A dispatch was never delivered',
         // The CLI's own sentence, unparaphrased: it names the reason (a stale socket, an unknown
@@ -2355,7 +2356,7 @@ export function DashboardView() {
       })
     })
     return () => { unsub?.() }
-  }, [setTaskStatus, pushToast])
+  }, [setTaskStatus, setDispatchOutcome, pushToast])
 
   // ── DISPATCH OVER THE SESSION BUS ────────────────────────────────────────────────────────
   //
@@ -2526,7 +2527,12 @@ export function DashboardView() {
             // the tailer this row is a claim, not a fact. Tracked against the SENDER's terminal
             // as well as the address: the result carries only a tool_use id and the `to` it was
             // called with, so without the sender any lane's send there would claim this one.
-            if (taskId) trackSend(pendingSendsRef.current, r.terminalId, verdict.to!, { taskId, projectId, at: Date.now() })
+            if (taskId) {
+              trackSend(pendingSendsRef.current, r.terminalId, verdict.to!, { taskId, projectId, at: Date.now(), recordId: `bus-${r.id}` })
+              dispatchRef.current.logDispatch(projectId, busRecord({
+                id: `bus-${r.id}`, at: new Date().toISOString(), fromRoleId, toRoleId: tgt.roleId, task: r.body, taskId,
+              }))
+            }
           }
           // WHICH PATH EACH DISPATCH USED, logged while both exist. The sentinel keeps working
           // unchanged for a release, and without this line there would be no way to tell whether
@@ -2952,8 +2958,15 @@ export function DashboardView() {
    *  refusal to retry more than one — the queue already answers it. */
   const retryDispatch = useCallback((projectId: string, id: string) => {
     const project = projectsRef.current.find((p) => p.id === projectId)
-    const rec = findDispatch(project?.dispatches, id)
-    if (!rec || rec.outcome !== 'undelivered') return
+    const found = findDispatch(project?.dispatches, id)
+    if (!found || found.outcome !== 'undelivered') return
+    const rec = withWholeText(found, project?.tasks)
+    if (!rec) {
+      pushToast({ about: { projectId, roleId: found.toRoleId }, kind: 'error', text: 'This dispatch cannot be sent again', detail: 'Its task was removed, and its text with\u00a0it.' })
+      return
+    }
+    // From here Operator types it, so its record is found by its text like any other.
+    if (rec !== found) setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, dispatches: p.dispatches?.map((d) => (d.id === id ? rec : d)) } : p)))
     // Re-routed against the CURRENT lanes, exactly as an approval is: the target may have started
     // or died since it was sent, and the retry means "do this now".
     const srcTab = terminalsRef.current.find((t) => t.roleId === rec.fromRoleId && t.projectId === projectId && !t.ended)
@@ -2964,7 +2977,8 @@ export function DashboardView() {
     // human typed beyond that survives, deliberately. Skipped by the queue while the lane has a
     // draft (`clearComposer`), and the delivery then waits for it: the walk would delete their text.
     const targetTab = terminalsRef.current.find((t) => t.roleId === rec.toRoleId && t.projectId === projectId && !t.ended)
-    if (targetTab) void submitQueue.clearComposer(targetTab.id, composerLines(rec.task))
+    // Not for one that was sent over the bus: Operator never pasted it.
+    if (targetTab && !found.overBus) void submitQueue.clearComposer(targetTab.id, composerLines(rec.task))
     deliverDispatchRef.current({
       id, roleToken: rec.toRoleId ?? '', task: rec.task, taskId: rec.taskId,
       terminalId: srcTab?.id, projectId, approving: true, fromRoleId: rec.fromRoleId,
