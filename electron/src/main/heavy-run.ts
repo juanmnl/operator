@@ -488,7 +488,10 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
         else break
       }
       if (name.endsWith('timeout')) k++
-      return k < args.length ? run(args.slice(k)) : 'quick'
+      const inner = args.slice(k)
+      // What xargs adds comes from the pipe. It counts as one more file, however many there are.
+      if (name === 'xargs' && inner.length && !QUICK.has(inner[0] ?? '')) inner.push(null)
+      return inner.length ? run(inner) : 'quick'
     }
     if (name === 'git') return args[0] === 'daemon' || args[0] === 'gui' || args[0] === 'instaweb' ? 'other' : 'quick'
     if (name === 'tail') return args.some((a) => a === null || /^(-\w*[fF]\w*|--follow.*|--retry)$/.test(a)) ? 'other' : 'quick'
@@ -518,6 +521,8 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     while (k < args.length && args[k]?.startsWith('-')) {
       // Only before the file name: in `node app.js --test` the flag belongs to app.js.
       if (args[k] === '--test') return 'quick'
+      // Can wait for a debugger. `HEAVY_TOOLS` has the same for a tool's own flags.
+      if (args[k]?.startsWith('--inspect')) return 'stays'
       k += /^(-r|--require|--import|--loader|--env-file)$/.test(args[k] ?? '') ? 2 : 1
     }
     const found = TOOL_FILE.exec(args[k] ?? '')
@@ -528,6 +533,8 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
   const shellRun = (args: Array<string | null>): Verdict => {
     let k = 0
     while (k < args.length && /^[-+][A-Za-z-]/.test(args[k] ?? '')) {
+      // Only checks the syntax.
+      if (/^-[a-z]*n[a-z]*$/.test(args[k] ?? '') || (/^-[a-z]*o$/.test(args[k] ?? '') && args[k + 1] === 'noexec')) return 'quick'
       if (/^-[a-z]*c$/.test(args[k] ?? '')) {
         const src = args[k + 1]
         return typeof src === 'string' ? classify(src, sh.dir, sh.vars, { ...ctx, depth: depth + 1 }, args.slice(k + 3), sh.changes) : 'other'

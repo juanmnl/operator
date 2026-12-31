@@ -214,6 +214,15 @@ describe('a shell function', () => {
   ])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
 })
 
+// Review #6535, H4.
+describe('small commands that start like a full run', () => {
+  it.each([
+    'bash -n suite.sh', 'zsh -n types.sh', 'bash -en suite.sh', 'bash -o noexec suite.sh', `bash -nc 'npm test'`, 'echo src/a.test.ts | xargs npx vitest run', 'ls src/*.test.ts | xargs -n 1 node node_modules/vitest/vitest.mjs run', 'echo src/a.test.ts | xargs npm test --', 'echo src/a.ts | xargs -I{} npx tsc --noEmit {}',
+    'node --inspect-brk node_modules/vitest/vitest.mjs run', 'node --inspect node_modules/vitest/vitest.mjs run', 'node --inspect-brk=9230 node_modules/vitest/vitest.mjs run src/a.test.ts; npm test', 'node --max-old-space-size=99 --inspect-wait node_modules/typescript/bin/tsc',
+  ])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+  it.each(['bash -n suite.sh && bash suite.sh /app', 'bash -e suite.sh /app', 'echo a.txt | xargs rm; npm test', 'ls | xargs tail -3; npm test', 'echo src/a.test.ts | xargs npx vitest run; npm test'])('still a full run: %s', (cmd) => { expect(heavy(cmd)).toBe(true) })
+})
+
 describe('a run over named files', () => {
   const files = (n: number) => Array.from({ length: n }, (_, i) => `src/${i}.test.ts`).join(' ')
   it('takes a slot when it names more than a handful', () => {
