@@ -4,7 +4,7 @@
 // viewport: the real TerminalPane with the repo's xterm (scripts/terminal-scroll/harness.tsx). The cases are those of
 // dev/results/terminal-scroll-bounces-to-bottom-2026-12-30.md. Where no Chromium is found they are skipped,
 // and on CI that is a failure (scripts/terminal-scroll/browser.mjs says where it looks).
-import { describe, it as base, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it as base, expect, beforeAll, afterAll, vi } from 'vitest'
 import type { Browser, Page } from 'playwright'
 // @ts-expect-error -- plain JS
 import { buildHarness, findChromium, launch, noChromium } from '../../../../scripts/terminal-scroll/browser.mjs'
@@ -13,6 +13,9 @@ import type { Lab } from '../../../../scripts/terminal-scroll/harness'
 declare const lab: Lab
 let browser: Browser
 let built: { js: string; css: string }
+
+// Not as an option of `describe`: cases made with `extend` do not take it from there.
+vi.setConfig({ testTimeout: 60_000 })
 
 /** Each case has a page of its own, so that they can run side by side. An error in the page fails the case. */
 const it = base.extend<{ page: Page }>({
@@ -43,7 +46,7 @@ const written = (page: Page) => page.evaluate(() => lab.written)
 const missing = findChromium() ? null : noChromium()
 if (missing) base('has a Chromium to run in', () => { expect.fail(missing) })
 
-describe.skipIf(!findChromium())('a scrolled-up terminal, in Chromium', { concurrent: true, timeout: 60_000 }, () => {
+describe.skipIf(!findChromium())('a scrolled-up terminal, in Chromium', { concurrent: true }, () => {
   let started: { browser: Promise<Browser>; close: () => Promise<void> }
   beforeAll(async () => { started = launch(); [built, browser] = await Promise.all([buildHarness(), started.browser]) }, 120_000)
   // Also ends whatever still runs in a page after a case that timed out.
