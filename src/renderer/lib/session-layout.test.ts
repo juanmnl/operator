@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  applyLayout, coerceLayouts, withoutDesign, shownLayout, panelToggleBlocked, panelOpenPatch, panelTabsFor, afterImageClosed, afterVisitLeft, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
+  applyLayout, coerceLayouts, withoutDesign, shownLayout, panelOpenPatch, panelTabsFor, afterImageClosed, afterVisitLeft, previewInBothSlots, surfaceInBothSlots, panelDragBounds, clampPanelW, halfPanelW,
   DEFAULT_LAYOUT, PREVIEW_PANEL_MIN_W, MIN_CONSOLE_W,
   type SessionLayout, type MainView, type PanelTab,
 } from './session-layout'
@@ -229,14 +229,12 @@ describe('the panel toggle with nothing to open (Review M1, 2026-12-07)', () => 
   // surface, so the toggle is no longer blocked there: it opens on Artifacts.
   it('is not blocked on main-view Preview with Design off: the panel opens on Artifacts', () => {
     const l = layout({ mainView: 'preview', panelOpen: false, panelTab: 'preview' })
-    expect(panelToggleBlocked(l, false)).toBe(false)
     expect(panelOpenPatch(l, false)).toEqual({ panelTab: 'artifacts' })
     expect(applyLayout(l, { ...panelOpenPatch(l, false), panelOpen: true })).toMatchObject({ mainView: 'preview', panelOpen: true, panelTab: 'artifacts' })
   })
 
   it('opens on Artifacts whatever tab is stored, when Preview is in the main view and Design is off', () => {
     const shown = shownLayout(layout({ mainView: 'preview', panelOpen: false, panelTab: 'design' }), false)
-    expect(panelToggleBlocked(shown, false)).toBe(false)
     expect(panelOpenPatch(shown, false)).toEqual({ panelTab: 'artifacts' })
   })
 
@@ -245,24 +243,18 @@ describe('the panel toggle with nothing to open (Review M1, 2026-12-07)', () => 
     expect(panelOpenPatch(layout({ mainView: 'terminal', panelTab: 'artifacts' }), false)).toEqual({})
   })
 
-  it('is not blocked on the Console or on Design', () => {
-    expect(panelToggleBlocked(layout({ mainView: 'terminal' }), false)).toBe(false)
-    expect(panelToggleBlocked(layout({ mainView: 'design', panelTab: 'preview' }), true)).toBe(false)
-  })
-
-  it('is not blocked with Design on: the panel can show Design beside Preview', () => {
-    expect(panelToggleBlocked(layout({ mainView: 'preview', panelOpen: false, panelTab: 'design' }), true)).toBe(false)
-  })
-
-  it('never stops an open panel from closing', () => {
-    expect(panelToggleBlocked(layout({ mainView: 'terminal', panelOpen: true, panelTab: 'preview' }), false)).toBe(false)
-  })
-
-  // Review #4814 L4: the Image tab was not counted, so the toggle stayed disabled.
-  it('is not blocked on main-view Preview while the session has an image open', () => {
-    const l = layout({ mainView: 'preview', panelOpen: false, panelTab: 'image' })
-    expect(panelToggleBlocked(l, false)).toBe(false)
-    expect(panelToggleBlocked(l, false, true)).toBe(false)
+  // The rule that disabled the toggle (`panelToggleBlocked`) was removed with Review #6449. What
+  // it guarded is checked directly: in every state the panel has a tab that is not the main
+  // view's surface, so opening it never has to take that surface.
+  it('in every state the panel offers a tab that is not the main view\'s surface', () => {
+    for (const prev of ALL_STATES) {
+      for (const design of [false, true]) {
+        for (const image of [false, true]) {
+          const shown = shownLayout(prev, design)
+          expect(panelTabsFor(design, image).some((t) => t !== shown.mainView), JSON.stringify(prev)).toBe(true)
+        }
+      }
+    }
   })
 
   it('opening the panel keeps the stored tab when it is free to show', () => {
@@ -282,11 +274,11 @@ describe('the panel toggle with nothing to open (Review M1, 2026-12-07)', () => 
     expect(panelOpenPatch(layout({ mainView: 'terminal', panelTab: 'image' }), false, false)).toEqual({ panelTab: 'preview' })
   })
 
-  it('with an image open, no unblocked open moves Preview out of the main view', () => {
+  it('with an image open, no open moves Preview out of the main view', () => {
     for (const prev of ALL_STATES) {
       for (const design of [false, true]) {
         const shown = shownLayout(prev, design)
-        if (shown.panelOpen || panelToggleBlocked(shown, design, true)) continue
+        if (shown.panelOpen) continue
         const next = applyLayout(shown, { ...panelOpenPatch(shown, design, true), panelOpen: true })
         expect(next.mainView, JSON.stringify(prev)).toBe(shown.mainView)
         expect(next.panelOpen).toBe(true)
@@ -294,10 +286,9 @@ describe('the panel toggle with nothing to open (Review M1, 2026-12-07)', () => 
     }
   })
 
-  it('every unblocked toggle with Design off keeps Preview where it was', () => {
+  it('every toggle with Design off keeps Preview where it was', () => {
     for (const prev of ALL_STATES) {
       const shown = shownLayout(prev, false)
-      if (panelToggleBlocked(shown, false)) continue
       // As the toggle does it: opening goes through `panelOpenPatch`.
       const next = applyLayout(shown, shown.panelOpen ? { panelOpen: false } : { ...panelOpenPatch(shown, false), panelOpen: true })
       const previewWas = shown.mainView === 'preview' ? 'main' : shown.panelOpen ? 'panel' : 'none'

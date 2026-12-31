@@ -12,7 +12,7 @@ export type MainView = 'terminal' | 'design' | 'preview'
 /** `image` is a third tab that exists only while the session has an image open from a terminal
  *  link (lib/terminal-links). It is not an app surface: the rules below about one surface per
  *  session do not apply to it, and it is not restored after a restart (`coerceLayouts`). */
-/** `links` lists the links and images the lane's terminal has printed (lib/lane-links). Every
+/** `artifacts` lists the links and images the lane's terminal has printed (lib/lane-links). Every
  *  session has it, it is not an app surface, and it is restored after a restart. */
 export type PanelTab = 'preview' | 'design' | 'artifacts' | 'image'
 const APP_SURFACES: PanelTab[] = ['preview', 'design']
@@ -135,23 +135,12 @@ export function afterVisitLeft(l: SessionLayout, fromList: boolean): LayoutPatch
   return fromList && l.panelOpen && l.panelTab === 'preview' ? { panelTab: 'artifacts' } : {}
 }
 
-/** The panel toggle has nothing to open: every tab the panel offers is the surface the main view
- *  already shows. Opening it would move that surface into the panel, sending the main view to the
- *  Console and reloading the page, so the toggle is disabled instead. With the Design view off that
- *  is any time the main view shows Preview (Review M1, 2026-12-07). An open panel can always be
- *  closed. `l` is the layout on screen (`shownLayout`).
- *
- *  `image`: the session has an image open. The Image tab is never the main view's surface, so
- *  with one the panel always has something to open. Without this the toggle stayed disabled
- *  after the panel was closed on an image with Preview in the main view, and the image came
- *  back only by clicking its link again (Review #4814 L4).
- *
- *  SINCE THE ARTIFACTS TAB (2026-12-30) THIS IS NEVER TRUE: Artifacts is offered to every session and is
- *  never the main view's surface, so the panel always has a tab to open on (`panelOpenPatch`
- *  picks it when it is the only free one). The rule stays, for a build without that tab. */
-export function panelToggleBlocked(l: SessionLayout, design: boolean, image = false): boolean {
-  return !l.panelOpen && panelTabsFor(design, image).every((t) => t === l.mainView)
-}
+// THE PANEL TOGGLE IS NEVER DISABLED. Until 2026-12-30 it was, when every tab the panel offered
+// was the surface the main view already showed (`panelToggleBlocked`, Review M1, 2026-12-07):
+// with the Design view off and Preview in the main view, opening the panel would have moved
+// Preview into it. The Artifacts tab is offered to every session and is never the main view's
+// surface, so the panel always has a tab to open on, and `panelOpenPatch` picks it when it is
+// the only free one.
 
 /** What goes with opening the panel from its toggle: the tab to open on, when the stored one
  *  cannot be it. The stored tab is kept while the panel offers it and the main view does not

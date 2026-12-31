@@ -112,7 +112,7 @@ import { planTaskSend, laneSendKind, laneStateOfTab } from '../lib/task-send'
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
-  applyLayout, coerceLayouts, shownLayout, panelTabsFor, afterImageClosed, afterVisitLeft, panelToggleBlocked, panelOpenPatch, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
+  applyLayout, coerceLayouts, shownLayout, panelTabsFor, afterImageClosed, afterVisitLeft, panelOpenPatch, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
   PREVIEW_PANEL_MIN_W, consoleMinWidth, placePanel,
   type MainView, type PanelTab, type SessionLayout, type LayoutPatch, type PreviewView,
 } from '../lib/session-layout'
@@ -409,7 +409,6 @@ export function DashboardView() {
   const panelImageViews = useMemo(() => createPanelImageViews(), [])
   panelImagesRef.current = panelImages
   const panelImage = activeSessionId ? panelImages[activeSessionId] : undefined
-  const panelToggleOff = panelToggleBlocked(activeLayout, designView, !!panelImage)
   // A localhost URL clicked in a session's terminal, by session id: the Preview shows it without
   // changing the session's stored pin (lib/preview-port, "A VISIT"). In memory only.
   const [previewVisits, setPreviewVisits] = useState<Record<string, PreviewVisit>>({})
@@ -572,7 +571,6 @@ export function DashboardView() {
     if (!sid) return
     const shown = shownLayout(sessionLayoutsRef.current[sid], designViewRef.current)
     const image = !!panelImagesRef.current[sid]
-    if (panelToggleBlocked(shown, designViewRef.current, image)) return
     if (shown.panelOpen) setPanelOpen(false)
     else setPanelOpen(true, panelOpenPatch(shown, designViewRef.current, image))
   }, [setPanelOpen])
@@ -7173,7 +7171,7 @@ export function DashboardView() {
       if (designView) view('design', 'Show Design', 'screens and flows')
       view('preview', 'Show Preview')
       actions.push(
-        ...(panelToggleOff ? [] : [{ id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel', run: togglePanel }]),
+        { id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel', run: togglePanel },
         // One patch, so the move out of the main view and the open land together.
         { id: 'panel-preview', group: 'View', label: 'Side panel: Preview', run: () => setPanelOpen(true, { panelTab: 'preview' }) },
         { id: 'close-session', group: 'Session', label: 'Close this session', hint: '⌘W', run: () => closeOrArmRef.current(activeSession, false, (name) => `Choose Close this session again, or press ⌘W, to close ${name} — it is mid-turn`) },
@@ -7901,7 +7899,6 @@ export function DashboardView() {
               designView={designView}
               panelOpen={panelOpen}
               onTogglePanel={togglePanel}
-              panelToggleDisabled={panelToggleOff}
               sidebarCollapsed={sidebarCollapsed}
               onToggleSidebar={toggleSidebar}
               // A second click on ⋯ closes it: the trigger is not "outside" for the menu's dismiss.

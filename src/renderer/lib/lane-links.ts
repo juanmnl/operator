@@ -1,6 +1,6 @@
 // The links and images a lane's terminal has printed, for the side panel's Artifacts tab. Pure: the
 // scanner reads output text, the store keeps what it found. lib/lane-links-collector feeds them
-// from the lane's output as it arrives; components/session/LinksPanel shows the result.
+// from the lane's output as it arrives; components/session/ArtifactsPanel shows the result.
 //
 // WHY THE OUTPUT AND NOT THE xterm BUFFER. Rows go missing from scrollback: Claude Code repaints
 // the screen in place, and a lane's buffer is trimmed to 2,000 lines when it is left
@@ -28,8 +28,10 @@
 // well only when there is evidence for it: the row ended at exactly the last column, or it ended
 // within WRAP_SLACK columns of it and the next row's first word looks like more of an address
 // (CONTINUES_ADDRESS_RE). A hard-wrapped address therefore gives two items, the cut one and the
-// whole one; an address is never replaced by a guess. Measured in lane-links-wrap.test.ts. A repaint prints the same address again, and the store keys items by what they
-// point at, so that is the same item seen again.
+// whole one; an address is never replaced by a guess. Measured in lane-links-wrap.test.ts.
+//
+// A repaint prints the same address again, and the store keys items by what they point at, so
+// that is the same item seen again.
 //
 // TEXT THAT IS STREAMED IS DRAWN HALF-WRITTEN. Claude Code draws a reply as it arrives: one frame
 // shows `https://example.org/a/very/lo`, and the next moves the cursor up and writes the row
