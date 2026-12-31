@@ -100,7 +100,7 @@ type PanelApi = Partial<Pick<Window['operator'], 'imagePreview' | 'imageInfo' | 
 function useThumb(path: string | null, seenAt: number | null, inView: boolean, api: PanelApi | undefined, shrink: typeof shrinkImage): ThumbEntry | null {
   const [, bump] = useState(0)
   const entry = path ? thumbs.get(path) ?? null : null
-  // Printed again at least five seconds after the last read: the file may have been written since.
+  // Printed again at least five seconds after the last look: the file may have been written since.
   const stale = !!entry && seenAt !== null && (entry.readFor === null || seenAt > entry.readFor + 5000)
   useEffect(() => {
     if (!path || !inView || (entry && !stale)) return
@@ -108,6 +108,17 @@ function useThumb(path: string | null, seenAt: number | null, inView: boolean, a
     const missing: ImagePreview = { ok: false, reason: 'not-found', name: path.split('/').pop() ?? path }
     void withReadSlot(async () => {
       if (cancelled) return
+      // A file read before is read again only when its size or modified time has changed. Claude
+      // Code prints a path again at every repaint, and one file can be 20 MB.
+      const had = entry?.preview
+      if (had?.ok && had.mtimeMs !== undefined && api?.imageInfo) {
+        const info = await api.imageInfo(path).catch(() => null)
+        if (info?.ok && info.bytes === had.bytes && info.mtimeMs === had.mtimeMs) {
+          remember(path, { ...entry!, readFor: seenAt })
+          if (!cancelled) bump((n) => n + 1)
+          return
+        }
+      }
       const preview = await Promise.resolve(api?.imagePreview ? api.imagePreview(path) : missing).catch(() => missing)
       let thumb: string | null = null
       let broken = false

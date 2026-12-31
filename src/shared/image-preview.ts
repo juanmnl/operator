@@ -77,13 +77,13 @@ export interface ImageRefused {
 
 /** A file's name and size, with no bytes. */
 export type ImageInfo =
-  | { ok: true; name: string; bytes: number }
+  | { ok: true; name: string; bytes: number; mtimeMs?: number }
   | ImageRefused
 
 /** The same, with the file as a data URL when it is under the caps. `width` and `height` are the
  *  pixel size from the file's header; an SVG has none. */
 export type ImagePreview =
-  | { ok: true; name: string; bytes: number; dataUrl: string; width?: number; height?: number }
+  | { ok: true; name: string; bytes: number; dataUrl: string; width?: number; height?: number; mtimeMs?: number }
   | ImageRefused
 
 /** Is this a refusal for size: too many bytes or too many pixels? The system viewer is still

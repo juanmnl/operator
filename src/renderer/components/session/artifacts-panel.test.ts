@@ -17,6 +17,7 @@ let send: (id: string, data: string) => void
 let showLane: (key: string | null) => void
 let files: Record<string, ImagePreview>
 let previewReads: string[]
+let infoReads: string[]
 let opened: string[]
 let systemOpened: string[]
 let revealed: string[]
@@ -27,7 +28,7 @@ let inView: (el: Element, on: boolean) => void
 let timers: (() => void)[]
 const saved: Record<string, unknown> = {}
 
-const png = (name: string, width: number, height: number, bytes: number): ImagePreview => ({ ok: true, name, bytes, dataUrl: `data:image/png;base64,${name}`, width, height })
+const png = (name: string, width: number, height: number, bytes: number, mtimeMs = 1000): ImagePreview => ({ ok: true, name, bytes, dataUrl: `data:image/png;base64,${name}`, width, height, mtimeMs })
 const $$ = (sel: string) => [...host.querySelectorAll<HTMLElement>(sel)]
 const rows = () => $$('[data-link-row]')
 const text = (el: Element | null | undefined, sel: string) => el?.querySelector(sel)?.textContent ?? ''
@@ -57,7 +58,7 @@ function Harness() {
     shrink: async (dataUrl: string) => `thumb:${dataUrl}`,
     api: {
       imagePreview: async (path: string) => { previewReads.push(path); return files[path] ?? { ok: false, reason: 'not-found', name: path.split('/').pop()! } },
-      imageInfo: async (path: string): Promise<ImageInfo> => { const f = files[path]; return f ? (f.ok ? { ok: true, name: f.name, bytes: f.bytes } : f) : { ok: false, reason: 'not-found', name: '' } },
+      imageInfo: async (path: string): Promise<ImageInfo> => { const f = files[path]; infoReads.push(path); return f ? (f.ok ? { ok: true, name: f.name, bytes: f.bytes, mtimeMs: f.mtimeMs } : f) : { ok: false, reason: 'not-found', name: '' } },
       imageOpenSystem: async (path: string) => { systemOpened.push(path); return true },
       openExternal: (url: string) => { opened.push(url) },
       revealPath: async (path: string) => { revealed.push(path) },
@@ -69,7 +70,7 @@ beforeEach(async () => {
   const g = globalThis as Record<string, unknown>
   g.IS_REACT_ACT_ENVIRONMENT = true
   resetArtifactsPanelState()
-  files = {}; previewReads = []; opened = []; systemOpened = []; revealed = []; copied = []; requests = []; timers = []; fetches = 0
+  files = {}; previewReads = []; infoReads = []; opened = []; systemOpened = []; revealed = []; copied = []; requests = []; timers = []; fetches = 0
   // Rows are out of view until the test says otherwise.
   const watching = new Map<Element, (entries: unknown[]) => void>()
   saved.IntersectionObserver = g.IntersectionObserver
@@ -222,6 +223,32 @@ describe('image rows', () => {
     await print('t1', '/tmp/shots/late.png\r\n')
     expect(previewReads).toHaveLength(2)
     expect(text(rows()[0], '[data-link-third]')).toMatch(/^10 × 10 · 100 B/)
+  })
+})
+
+describe('an image printed again and again (Review #6449)', () => {
+  it('is read again only when its size or modified time has changed', async () => {
+    let clock = new Date(2026, 11, 30, 14, 32, 5).getTime()
+    c = createLaneLinksCollector({ now: () => clock, defer: (fn) => { timers.push(fn) }, cols: () => 80, elapsed: () => 0 })
+    c.start({ onTerminalData: (cb) => { send = cb; return () => {} } })
+    c.setLanes([{ key: 'a', terminalId: 't1', cwd: '/w' }])
+    await act(async () => { root.render(h(Harness)) })
+    files['/tmp/shots/big.png'] = png('big.png', 4000, 3000, 19_000_000, 5000)
+    await print('t1', '/tmp/shots/big.png\r\n')
+    await act(async () => { inView(rows()[0], true) })
+    await settle()
+    expect(previewReads).toHaveLength(1)
+    // Ten repaints, a minute apart (the list hears of a repeat of its newest item once a
+    // minute): the file is looked at each time and never read.
+    for (let i = 0; i < 10; i++) { clock += 61_000; await print('t1', '/tmp/shots/big.png\r\n') }
+    expect(previewReads).toHaveLength(1)
+    expect(infoReads).toHaveLength(10)
+    // Written again: read again, and the row shows the new size.
+    files['/tmp/shots/big.png'] = png('big.png', 800, 600, 2048, 9000)
+    clock += 61_000
+    await print('t1', '/tmp/shots/big.png\r\n')
+    expect(previewReads).toHaveLength(2)
+    expect(text(rows()[0], '[data-link-third]')).toMatch(/^800 × 600 · 2\.0 KB/)
   })
 })
 

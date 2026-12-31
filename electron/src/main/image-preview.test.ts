@@ -31,7 +31,7 @@ afterAll(async () => { await rm(dir, { recursive: true, force: true }) })
 describe('imagePreview', () => {
   it('returns a regular image file as a data URL with its name and size', async () => {
     const r = await imagePreview(p('shot.png'))
-    expect(r).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length, dataUrl: `data:image/png;base64,${PNG.toString('base64')}`, width: 1, height: 1 })
+    expect(r).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length, dataUrl: `data:image/png;base64,${PNG.toString('base64')}`, width: 1, height: 1, mtimeMs: expect.any(Number) })
   })
 
   it('accepts a name with spaces, parentheses and an upper-case extension', async () => {
@@ -205,7 +205,11 @@ describe('imagePreview', () => {
 
 describe('imageInfo', () => {
   it('gives the name and size without the bytes', async () => {
-    expect(await imageInfo(p('shot.png'))).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length })
+    const info = await imageInfo(p('shot.png'))
+    expect(info).toEqual({ ok: true, name: 'shot.png', bytes: PNG.length, mtimeMs: expect.any(Number) })
+    // The same modified time as the preview reports: the Artifacts list compares the two.
+    const again = await imagePreview(p('shot.png'))
+    expect(again.ok && info.ok && again.mtimeMs === info.mtimeMs).toBe(true)
   })
 
   it('refuses what imagePreview refuses', async () => {

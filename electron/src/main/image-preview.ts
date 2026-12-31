@@ -109,7 +109,8 @@ async function read(path: unknown, withBytes: boolean, maxBytes: number, maxPixe
   if (!opened.ok) return opened
   const { fh, st, real, name } = opened
   try {
-    if (!withBytes) return { ok: true, name, bytes: st.size }
+    // `mtimeMs` with the size lets a reader tell an unchanged file without reading it again.
+    if (!withBytes) return { ok: true, name, bytes: st.size, mtimeMs: st.mtimeMs }
     const ext = imageExtensionOf(real)!
     const limit = Math.min(maxBytes, imageByteCap(ext))
     if (st.size > limit) return { ok: false, reason: 'too-large', name, bytes: st.size, limit }
@@ -132,6 +133,7 @@ async function read(path: unknown, withBytes: boolean, maxBytes: number, maxPixe
     return {
       ok: true, name, bytes: buf.length, dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
       ...(px ? { width: px.width, height: px.height } : {}),
+      mtimeMs: st.mtimeMs,
     }
   } catch {
     return { ok: false, reason: 'unreadable', name }
