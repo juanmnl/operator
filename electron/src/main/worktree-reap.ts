@@ -31,7 +31,7 @@ import type { WorktreeQuickEntry } from '../../../src/shared/types'
 import { checkoutsText } from '../../../src/shared/checkouts'
 import { submoduleCommitCount, submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import {
-  appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, gitEnv, provePairing, regularFile,
+  appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, provePairing, readOnly, regularFile,
   checkoutInside, insideWords, removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unpushedInSubmodules, unsavedStatus, UnsavedWorkError, type Nesting, type FileReader, type Provenance,
 } from './worktree'
 
@@ -489,14 +489,12 @@ const entryNeedsConfirm = (f: WorktreeFacts): boolean => needsUnsavedConfirm(uns
 
 // ── gathering the facts ──────────────────────────────────────────────────────────────────────
 
-/** Every git call in this module only READS. `GIT_OPTIONAL_LOCKS=0` stops `git status` taking
- *  `index.lock` to refresh the index, which could fail a live lane's own `git commit` when a
- *  report-only check runs on a lane exit or a task done (Review L5). */
-const git = async (cwd: string, args: string[]): Promise<string | null> => {
+/** Every git call in this module only READS (`readOnly`), so none takes the `index.lock` that could fail a
+ *  live lane's own `git commit` when a report-only check runs on a lane exit or a task done (Review L5). */
+const git = async (cwd: string, asked: string[]): Promise<string | null> => {
   try {
-    const { stdout } = await execFileAsync('git', args, {
-      cwd, maxBuffer: 8 * 1024 * 1024, env: gitEnv({ GIT_OPTIONAL_LOCKS: '0' }),
-    })
+    const { args, env } = readOnly(asked)
+    const { stdout } = await execFileAsync('git', args, { cwd, maxBuffer: 8 * 1024 * 1024, env })
     return stdout.trim()
   } catch {
     return null
@@ -505,11 +503,10 @@ const git = async (cwd: string, args: string[]): Promise<string | null> => {
 
 /** Same as `git`, but returns stdout UNTRIMMED: `-z` output starts with a status column that may be
  *  a space, and trimming it would corrupt the first entry. */
-const gitRaw = async (cwd: string, args: string[]): Promise<string | null> => {
+const gitRaw = async (cwd: string, asked: string[]): Promise<string | null> => {
   try {
-    const { stdout } = await execFileAsync('git', args, {
-      cwd, maxBuffer: 32 * 1024 * 1024, env: gitEnv({ GIT_OPTIONAL_LOCKS: '0' }),
-    })
+    const { args, env } = readOnly(asked)
+    const { stdout } = await execFileAsync('git', args, { cwd, maxBuffer: 32 * 1024 * 1024, env })
     return stdout
   } catch {
     return null
