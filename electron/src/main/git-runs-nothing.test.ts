@@ -64,6 +64,11 @@ describe('the project page', () => {
     expect(didRun()).toBe(false)
   })
 
+  it('does not call a folder unchanged when its settings file is damaged', async () => {
+    writeFileSync(join(repo, '.git', 'config'), '[core\n')
+    await expect(wt.folderStatus(repo)).rejects.toThrow('could not read the status')
+  })
+
   it('still answers for a folder that is no repository', async () => {
     expect(await wt.folderStatus(mkdtempSync(join(SANDBOX, 'plain-')))).toEqual({ changes: 0 })
   })

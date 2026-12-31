@@ -421,7 +421,7 @@ export async function worktreeStatus(path: string, withInside = false): Promise<
 export async function folderStatus(path: string): Promise<{ branch?: string; changes: number }> {
   const porcelain = await diffGitOk(path, ['status', '--porcelain=v1', '--', '.'])
   if (porcelain == null) {
-    if (await diffGitOk(path, ['rev-parse', '--is-inside-work-tree']) === 'true') throw new Error(`git could not read the status of ${path}`)
+    if (existsSync(join(path, '.git')) || await diffGitOk(path, ['rev-parse', '--is-inside-work-tree']) === 'true') throw new Error(`git could not read the status of ${path}`)
     return { changes: 0 }
   }
   const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
