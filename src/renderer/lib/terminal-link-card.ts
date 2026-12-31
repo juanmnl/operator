@@ -231,8 +231,9 @@ export function attachLinkCard(term: LinkCardTerminal, terminalId: string, metri
 
 // --- what a click does --------------------------------------------------------------------------
 
-/** What the side panel is asked to show. */
-export type PanelRequest = { kind: 'image'; path: string } | { kind: 'preview'; url: string }
+/** What the side panel is asked to show. `from: 'list'`: the click was in the panel's Artifacts
+ *  list, so closing what it opened goes back to that list. */
+export type PanelRequest = ({ kind: 'image'; path: string } | { kind: 'preview'; url: string }) & { from?: 'list' }
 
 let panelHandler: ((r: PanelRequest) => void) | null = null
 
@@ -257,14 +258,16 @@ export async function openLink(
   target: LinkTarget,
   system: boolean,
   api: Partial<LinkApi> | undefined = typeof window !== 'undefined' ? window.operator : undefined,
+  from?: 'list',
 ): Promise<'opened' | 'not-found'> {
+  const origin = from ? { from } : {}
   switch (linkAction(target, system)) {
     case 'external':
       openExternal(api, target.kind === 'other' ? target.uri : target.kind === 'image' ? target.path : target.url)
       return 'opened'
     case 'preview': {
       const url = (target as { url: string }).url
-      if (panelHandler) panelHandler({ kind: 'preview', url })
+      if (panelHandler) panelHandler({ kind: 'preview', url, ...origin })
       else openExternal(api, url)
       return 'opened'
     }
@@ -275,7 +278,7 @@ export async function openLink(
       const info = await api?.imageInfo?.(path).catch(() => null)
       // A file over the preview cap still opens: the panel says so and offers the system viewer.
       if (!info || !info.ok || !panelHandler) return 'not-found'
-      panelHandler({ kind: 'image', path })
+      panelHandler({ kind: 'image', path, ...origin })
       return 'opened'
     }
   }

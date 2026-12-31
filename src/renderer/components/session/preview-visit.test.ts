@@ -33,7 +33,7 @@ const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[
 const storedPath = (sid: string) => localStorage.getItem(`operator.preview.path.main-${sid}`)
 const storedPin = (sid: string) => localStorage.getItem(`operator.preview.port.main-${sid}`)
 
-function Harness({ first, visits: firstVisits }: { first: string; visits: Record<string, PreviewVisit> }) {
+function Harness({ first, visits: firstVisits, inPanel = true }: { first: string; visits: Record<string, PreviewVisit>; inPanel?: boolean }) {
   const [lane, setLane] = useState(first)
   const [visits, setVisits] = useState(firstVisits)
   ui = { lane, visits, setLane, click: (url) => setVisits((v) => startedVisit(v, lane, url)) }
@@ -43,12 +43,14 @@ function Harness({ first, visits: firstVisits }: { first: string; visits: Record
     terminalId: l.terminalId,
     storageKey: `main-${l.sid}`,
     visit: visits[lane] ?? null,
+    // As DashboardView passes it: only in the side panel does leaving return to the list.
+    visitReturnsToList: inPanel && !!visits[lane]?.fromList,
     onVisitEnd: () => { ended.push(lane); setVisits((v) => endedVisit(v, lane)) },
   })
 }
 
-async function mount(first: string, visits: Record<string, PreviewVisit> = {}) {
-  await act(async () => { root.render(h(Harness, { first, visits })) })
+async function mount(first: string, visits: Record<string, PreviewVisit> = {}, inPanel = true) {
+  await act(async () => { root.render(h(Harness, { first, visits, inPanel })) })
 }
 
 beforeEach(() => {
@@ -163,6 +165,35 @@ describe('M1: a visit is compared with the lane\'s own address only once that ad
     expect(ended).toEqual([])
     expect(strip()).not.toBeNull()
     expect(frameSrc()).toBe('http://localhost:4000/x')
+  })
+})
+
+describe('a visit started from the Artifacts list (Review #6449)', () => {
+  const back = () => host.querySelector<HTMLElement>('[data-preview-visit-back]')?.textContent?.trim()
+  const lane = { a: { sid: 'a', terminalId: 'ta', reserved: 1423, servers: [{ port: 1423, attributed: 'reserved' as const }] } }
+
+  it('in the side panel its Back control says where it goes: back to Artifacts', async () => {
+    lanes = lane
+    await mount('a', { a: { url: 'http://localhost:9000/', seq: 1, fromList: true } })
+    await settle()
+    expect(strip()?.textContent).toContain('opened from Artifacts')
+    expect(back()).toBe('Back to Artifacts')
+  })
+
+  it('moved to the main view, leaving it does not return to the list, and the control does not say so', async () => {
+    lanes = lane
+    await mount('a', { a: { url: 'http://localhost:9000/', seq: 1, fromList: true } }, false)
+    await settle()
+    expect(strip()?.textContent).toContain('opened from Artifacts')
+    expect(back()).toBe('Back to the lane’s address')
+  })
+
+  it('a visit from the terminal is worded as before', async () => {
+    lanes = lane
+    await mount('a', { a: { url: 'http://localhost:9000/', seq: 1 } })
+    await settle()
+    expect(strip()?.textContent).toContain('opened from the terminal')
+    expect(back()).toBe('Back to the lane’s address')
   })
 })
 

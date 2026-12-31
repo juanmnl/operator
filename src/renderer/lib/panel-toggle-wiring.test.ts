@@ -20,14 +20,12 @@ function bodyOf(name: string): string {
   return src.slice(at, next === -1 ? undefined : next)
 }
 
-describe('M1: the toggle is disabled when the panel has nothing to open', () => {
-  it('togglePanel does nothing when the toggle is blocked', () => {
-    expect(bodyOf('togglePanel')).toMatch(/if \(panelToggleBlocked\(shown, designViewRef\.current, image\)\) return/)
-  })
-
-  it('the toolbar gets the blocked state', () => {
-    expect(src).toMatch(/panelToggleDisabled=\{panelToggleOff\}/)
-    expect(bodyOf('panelToggleOff')).toContain('panelToggleBlocked(activeLayout, designView, !!panelImage)')
+// M1 (2026-12-07) disabled the toggle when the panel had nothing to open. Since the Artifacts tab
+// (2026-12-30) the panel always has a tab to open on, and the rule was removed (Review #6449).
+describe('the toggle is never disabled', () => {
+  it('togglePanel opens through panelOpenPatch, with no blocked state left', () => {
+    expect(bodyOf('togglePanel')).toMatch(/else setPanelOpen\(true, panelOpenPatch\(shown, designViewRef\.current, image\)\)/)
+    expect(src).not.toMatch(/panelToggleBlocked|panelToggleOff|panelToggleDisabled/)
   })
 })
 

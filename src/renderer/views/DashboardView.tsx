@@ -66,6 +66,8 @@ import { CanvasPanel } from '../components/session/CanvasPanel'
 import { ImagePanel } from '../components/session/ImagePanel'
 import { TerminalLinkCard } from '../components/terminal/TerminalLinkCard'
 import { onPanelRequest } from '../lib/terminal-link-card'
+import { laneLinks } from '../lib/lane-links-collector'
+import { ArtifactsPanel } from '../components/session/ArtifactsPanel'
 import { startedVisit, endedVisit, type PreviewVisit } from '../lib/preview-port'
 import { forgetHeldLane } from '../lib/preview-held'
 import { openPanelImage, closedPanelImage, createPanelImageViews, type PanelImage } from '../lib/panel-image'
@@ -111,7 +113,7 @@ import { planTaskSend, laneSendKind, laneStateOfTab } from '../lib/task-send'
 import { writesForDroppedPaths } from '../lib/paste-image'
 import { paneVisibility } from '../lib/pane-visibility'
 import {
-  applyLayout, coerceLayouts, shownLayout, panelTabsFor, afterImageClosed, panelToggleBlocked, panelOpenPatch, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
+  applyLayout, coerceLayouts, shownLayout, panelTabsFor, afterImageClosed, afterVisitLeft, panelOpenPatch, panelDragBounds, clampPanelW, halfPanelW, PANEL_MIN_W,
   PREVIEW_PANEL_MIN_W, consoleMinWidth, placePanel,
   type MainView, type PanelTab, type SessionLayout, type LayoutPatch, type PreviewView,
 } from '../lib/session-layout'
@@ -408,13 +410,23 @@ export function DashboardView() {
   const panelImageViews = useMemo(() => createPanelImageViews(), [])
   panelImagesRef.current = panelImages
   const panelImage = activeSessionId ? panelImages[activeSessionId] : undefined
-  const panelToggleOff = panelToggleBlocked(activeLayout, designView, !!panelImage)
   // A localhost URL clicked in a session's terminal, by session id: the Preview shows it without
   // changing the session's stored pin (lib/preview-port, "A VISIT"). In memory only.
   const [previewVisits, setPreviewVisits] = useState<Record<string, PreviewVisit>>({})
-  const endPreviewVisit = useCallback(() => {
+  // What was opened from the Artifacts list, by session id: closing that image or leaving that
+  // visit goes back to the list. The same thing opened from the terminal clears the mark.
+  const fromListRef = useRef<Record<string, { image?: boolean; visit?: boolean }>>({})
+  const patchLayoutRef = useRef<(patch: LayoutPatch) => void>(() => {})
+  const endPreviewVisit = useCallback((left?: boolean) => {
     const sid = activeSessionIdRef.current
-    if (sid) setPreviewVisits((prev) => endedVisit(prev, sid))
+    if (!sid) return
+    const fromList = !!fromListRef.current[sid]?.visit
+    fromListRef.current[sid] = { ...fromListRef.current[sid], visit: false }
+    setPreviewVisits((prev) => endedVisit(prev, sid))
+    if (left) {
+      const patch = afterVisitLeft(shownLayout(sessionLayoutsRef.current[sid], designViewRef.current), fromList)
+      if (patch.panelTab) patchLayoutRef.current(patch)
+    }
   }, [])
   const panelTabs = panelTabsFor(designView, !!panelImage)
   const effPanelTab: PanelTab = panelTabs.includes(panelTab) ? panelTab : 'preview'
@@ -545,6 +557,7 @@ export function DashboardView() {
   // event and one recreated on a lane switch held each other's renders in a chain that grew for
   // the life of the window, each link with that moment's sessions and their messages
   // (dev/results/renderer-leak-live-lanes-2026-10-26.md).
+  patchLayoutRef.current = patchLayout
   const setPanelOpen = useCallback((open: boolean, patch: LayoutPatch = {}) => {
     const sid = activeSessionIdRef.current
     const cur = sid ? shownLayout(sessionLayoutsRef.current[sid], designViewRef.current).panelOpen : false
@@ -559,7 +572,6 @@ export function DashboardView() {
     if (!sid) return
     const shown = shownLayout(sessionLayoutsRef.current[sid], designViewRef.current)
     const image = !!panelImagesRef.current[sid]
-    if (panelToggleBlocked(shown, designViewRef.current, image)) return
     if (shown.panelOpen) setPanelOpen(false)
     else setPanelOpen(true, panelOpenPatch(shown, designViewRef.current, image))
   }, [setPanelOpen])
@@ -570,19 +582,30 @@ export function DashboardView() {
   useEffect(() => onPanelRequest((r) => {
     const sid = activeSessionIdRef.current
     if (!sid) return
+    const list = r.from === 'list'
     if (r.kind === 'image') {
+      fromListRef.current[sid] = { ...fromListRef.current[sid], image: list }
       panelImageViews.opened(sid, r.path)
       setPanelImages((prev) => openPanelImage(prev, sid, r.path))
       setPanelOpen(true, { panelTab: 'image' })
       return
     }
-    setPreviewVisits((prev) => startedVisit(prev, sid, r.url))
+    // From the list with the Preview in the main view: the visit shows there, and the panel
+    // stays on the list. Moving the Preview into the panel would reload it.
+    const inMain = list && shownLayout(sessionLayoutsRef.current[sid], designViewRef.current).mainView === 'preview'
+    setPreviewVisits((prev) => startedVisit(prev, sid, r.url, list && !inMain))
+    if (inMain) {
+      fromListRef.current[sid] = { ...fromListRef.current[sid], visit: false }
+      return
+    }
+    fromListRef.current[sid] = { ...fromListRef.current[sid], visit: list }
     setPanelOpen(true, { panelTab: 'preview' })
   }), [setPanelOpen])
   const closePanelImage = useCallback(() => {
     const sid = activeSessionIdRef.current
     if (!sid) return
-    const patch = afterImageClosed(shownLayout(sessionLayoutsRef.current[sid], designViewRef.current), designViewRef.current)
+    const patch = afterImageClosed(shownLayout(sessionLayoutsRef.current[sid], designViewRef.current), designViewRef.current, !!fromListRef.current[sid]?.image)
+    fromListRef.current[sid] = { ...fromListRef.current[sid], image: false }
     panelImageViews.forget(sid)
     setPanelImages((prev) => closedPanelImage(prev, sid))
     if (patch.panelOpen === false) setPanelOpen(false)
@@ -1281,6 +1304,17 @@ export function DashboardView() {
   // Live pty set for the completion matcher below (which must not re-subscribe per render).
   const terminalsRef = useRef(terminals)
   terminalsRef.current = terminals
+  // THE LINKS TAB'S COLLECTOR (lib/lane-links-collector) listens to every lane's output from here
+  // on, and is told which lanes exist: a lane that is closed loses its list, a suspended one
+  // keeps it. Named by the tab's stable key, so a restarted lane keeps its list.
+  useEffect(() => laneLinks.start(window.operator), [])
+  useEffect(() => {
+    laneLinks.setLanes(terminals.map((t) => ({ key: t.key, terminalId: t.id, cwd: t.cwd || null })))
+  }, [terminals])
+  const activeLaneTab = terminals.find((t) => t.id === activeTerminalId)
+  const activeLaneKey = activeLaneTab?.key ?? null
+  // Stable while the lane's folders are: the list's rows are memoized on it.
+  const activeLaneFolders = useMemo(() => [activeLaneTab?.cwd, activeLaneTab?.sourceCwd], [activeLaneTab?.cwd, activeLaneTab?.sourceCwd])
   /** Saved-session keys a restore is under way for, whichever path started it (see
    *  `handleRestoreSession`). */
   const restoringKeysRef = useRef(new Set<string>())
@@ -7152,7 +7186,7 @@ export function DashboardView() {
       if (designView) view('design', 'Show Design', 'screens and flows')
       view('preview', 'Show Preview')
       actions.push(
-        ...(panelToggleOff ? [] : [{ id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel', run: togglePanel }]),
+        { id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel', run: togglePanel },
         // One patch, so the move out of the main view and the open land together.
         { id: 'panel-preview', group: 'View', label: 'Side panel: Preview', run: () => setPanelOpen(true, { panelTab: 'preview' }) },
         { id: 'close-session', group: 'Session', label: 'Close this session', hint: '⌘W', run: () => closeOrArmRef.current(activeSession, false, (name) => `Choose Close this session again, or press ⌘W, to close ${name} — it is mid-turn`) },
@@ -7475,7 +7509,7 @@ export function DashboardView() {
       />
     )
   }
-  const renderPreview = (session: AgentSession) => {
+  const renderPreview = (session: AgentSession, inPanel = false) => {
     // The reserved port is only the starting hint — AppPreviewPanel asks the
     // backend which ports this session is ACTUALLY serving on and picks (or
     // offers) among those.
@@ -7489,6 +7523,7 @@ export function DashboardView() {
         // annotations on every move.
         storageKey={`main-${session.id}`}
         visit={previewVisits[session.id] ?? null}
+        visitReturnsToList={inPanel && !!previewVisits[session.id]?.fromList}
         onVisitEnd={endPreviewVisit}
         projectId={projId}
         projectName={projects.find((p) => p.id === projId)?.name ?? session.projectName}
@@ -7879,7 +7914,6 @@ export function DashboardView() {
               designView={designView}
               panelOpen={panelOpen}
               onTogglePanel={togglePanel}
-              panelToggleDisabled={panelToggleOff}
               sidebarCollapsed={sidebarCollapsed}
               onToggleSidebar={toggleSidebar}
               // A second click on ⋯ closes it: the trigger is not "outside" for the menu's dismiss.
@@ -8217,8 +8251,9 @@ export function DashboardView() {
             onSelectMode={selectPanelTab}
             // Not `previewInPanel`, which turns false the moment the panel is told to close: the
             // Preview has to stay in the panel while it slides out, or the panel leaves blank.
-            preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession) : undefined}
+            preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession, true) : undefined}
             design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
+            artifacts={effPanelTab === 'artifacts' ? <ArtifactsPanel laneKey={activeLaneKey} folders={activeLaneFolders} /> : undefined}
             image={effPanelTab === 'image' && panelImage ? <ImagePanel key={activeSessionId} path={panelImage.path} seq={panelImage.seq} onClose={closePanelImage} initialView={activeSessionId ? panelImageViews.get(activeSessionId, panelImage.path) : undefined} onViewChange={(path, view) => { if (activeSessionId) panelImageViews.set(activeSessionId, path, view) }} /> : undefined}
           />
         </>)}

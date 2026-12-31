@@ -56,7 +56,8 @@ describe('M5: the card and the panel show main\'s refusal for size, and draw not
 describe('L3: a localhost link is a visit, not a new pin', () => {
   it('DashboardView starts a visit and writes nothing to the stored pin or path', () => {
     const src = source('DashboardView.tsx')
-    expect(src).toMatch(/setPreviewVisits\(\(prev\) => startedVisit\(prev, sid, r\.url\)\)/)
+    // The fourth argument marks a visit started from the Artifacts list (its Back returns there).
+    expect(src).toMatch(/setPreviewVisits\(\(prev\) => startedVisit\(prev, sid, r\.url, list && !inMain\)\)/)
     expect(src).not.toMatch(/localStorage\.setItem\(`operator\.preview\.(port|path)\./)
     expect(src).toMatch(/visit=\{previewVisits\[session\.id\] \?\? null\}/)
     expect(src).toMatch(/onVisitEnd=\{endPreviewVisit\}/)

@@ -12,7 +12,9 @@ export type MainView = 'terminal' | 'design' | 'preview'
 /** `image` is a third tab that exists only while the session has an image open from a terminal
  *  link (lib/terminal-links). It is not an app surface: the rules below about one surface per
  *  session do not apply to it, and it is not restored after a restart (`coerceLayouts`). */
-export type PanelTab = 'preview' | 'design' | 'image'
+/** `artifacts` lists the links and images the lane's terminal has printed (lib/lane-links). Every
+ *  session has it, it is not an app surface, and it is restored after a restart. */
+export type PanelTab = 'preview' | 'design' | 'artifacts' | 'image'
 const APP_SURFACES: PanelTab[] = ['preview', 'design']
 const isAppSurface = (t: string): t is PanelTab => (APP_SURFACES as string[]).includes(t)
 
@@ -105,10 +107,10 @@ export function shownLayout(stored: SessionLayout | undefined, design: boolean):
   return design ? l : withoutDesign(l)
 }
 
-/** The side panel's tabs: Preview, Design while that view is on, and Image while the session
- *  has an image open. */
+/** The side panel's tabs: Preview, Design while that view is on, Artifacts, and Image while the
+ *  session has an image open. */
 export function panelTabsFor(design: boolean, image = false): PanelTab[] {
-  const tabs: PanelTab[] = design ? ['design', 'preview'] : ['preview']
+  const tabs: PanelTab[] = design ? ['design', 'preview', 'artifacts'] : ['preview', 'artifacts']
   return image ? [...tabs, 'image'] : tabs
 }
 
@@ -116,26 +118,29 @@ export function panelTabsFor(design: boolean, image = false): PanelTab[] {
  *  On the Image tab the panel moves to a tab that is free to show (Preview first), and when the
  *  main view already holds every other surface the panel closes: selecting that surface's tab
  *  would pull it out of the main view (`applyLayout`). `l` is the layout on screen. */
-export function afterImageClosed(l: SessionLayout, design: boolean): LayoutPatch {
+export function afterImageClosed(l: SessionLayout, design: boolean, fromList = false): LayoutPatch {
   if (l.panelTab !== 'image') return {}
-  const free = panelTabsFor(design).filter((t) => t !== l.mainView)
+  // An image opened from the Artifacts list goes back to the list.
+  if (fromList) return { panelTab: 'artifacts' }
+  // One opened from the terminal does not ask for the list.
+  const free = panelTabsFor(design).filter((t) => t !== l.mainView && t !== 'artifacts')
   if (!free.length) return { panelOpen: false }
   return { panelTab: free.includes('preview') ? 'preview' : free[0] }
 }
 
-/** The panel toggle has nothing to open: every tab the panel offers is the surface the main view
- *  already shows. Opening it would move that surface into the panel, sending the main view to the
- *  Console and reloading the page, so the toggle is disabled instead. With the Design view off that
- *  is any time the main view shows Preview (Review M1, 2026-12-07). An open panel can always be
- *  closed. `l` is the layout on screen (`shownLayout`).
- *
- *  `image`: the session has an image open. The Image tab is never the main view's surface, so
- *  with one the panel always has something to open. Without this the toggle stayed disabled
- *  after the panel was closed on an image with Preview in the main view, and the image came
- *  back only by clicking its link again (Review #4814 L4). */
-export function panelToggleBlocked(l: SessionLayout, design: boolean, image = false): boolean {
-  return !l.panelOpen && panelTabsFor(design, image).every((t) => t === l.mainView)
+/** The user left a Preview visit (its "Back" control). One started from the Artifacts list goes
+ *  back to the list, when the panel is still showing the Preview. A visit that ends because the
+ *  user typed an address, kept the page or moved in history stays on the Preview. */
+export function afterVisitLeft(l: SessionLayout, fromList: boolean): LayoutPatch {
+  return fromList && l.panelOpen && l.panelTab === 'preview' ? { panelTab: 'artifacts' } : {}
 }
+
+// THE PANEL TOGGLE IS NEVER DISABLED. Until 2026-12-30 it was, when every tab the panel offered
+// was the surface the main view already showed (`panelToggleBlocked`, Review M1, 2026-12-07):
+// with the Design view off and Preview in the main view, opening the panel would have moved
+// Preview into it. The Artifacts tab is offered to every session and is never the main view's
+// surface, so the panel always has a tab to open on, and `panelOpenPatch` picks it when it is
+// the only free one.
 
 /** What goes with opening the panel from its toggle: the tab to open on, when the stored one
  *  cannot be it. The stored tab is kept while the panel offers it and the main view does not
@@ -145,7 +150,8 @@ export function panelToggleBlocked(l: SessionLayout, design: boolean, image = fa
 export function panelOpenPatch(l: SessionLayout, design: boolean, image = false): LayoutPatch {
   const free = panelTabsFor(design, image).filter((t) => t !== l.mainView)
   if (!free.length || free.includes(l.panelTab)) return {}
-  return { panelTab: free[0] }
+  // An app surface or the open image first; the Artifacts tab when it is all there is.
+  return { panelTab: free.find((t) => t !== 'artifacts') ?? free[0] }
 }
 
 /** Persisted layouts, COERCED to values this build still has.
@@ -172,7 +178,7 @@ export function coerceLayouts(raw: unknown, opts: { design?: boolean } = {}): Re
     const l = v as Record<string, unknown>
     const tools = l.tools && typeof l.tools === 'object' ? l.tools as Record<string, unknown> : {}
     const preview = l.preview && typeof l.preview === 'object' ? l.preview as Record<string, unknown> : {}
-    const tabKnown = isAppSurface(String(l.panelTab))
+    const tabKnown = isAppSurface(String(l.panelTab)) || l.panelTab === 'artifacts'
     const layout: SessionLayout = {
       mainView: MAIN_VIEWS.includes(l.mainView as MainView) ? l.mainView as MainView : DEFAULT_LAYOUT.mainView,
       panelTab: tabKnown ? l.panelTab as PanelTab : DEFAULT_LAYOUT.panelTab,

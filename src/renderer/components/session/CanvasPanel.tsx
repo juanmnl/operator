@@ -8,7 +8,7 @@ import type { PanelTab } from '../../lib/session-layout'
 // is passed in as `tabs`. Project-level surfaces (Team, Memory) live in the
 // ProjectView, not here. The active tab is owned per session by DashboardView.
 
-const LABELS: Record<PanelTab, string> = { design: 'Design', preview: 'Preview', image: 'Image' }
+const LABELS: Record<PanelTab, string> = { design: 'Design', preview: 'Preview', artifacts: 'Artifacts', image: 'Image' }
 
 // The Plan tab (the lane's task list, the coordinator's dispatches and "Your tasks") was removed
 // on 2026-12-07: Claude Code's own task list in the lane's terminal shows the plan. Stored
@@ -16,7 +16,7 @@ const LABELS: Record<PanelTab, string> = { design: 'Design', preview: 'Preview',
 // The Diff tab went the same day: the footer's Review shows the lane's diff against its base
 // branch, with commit, merge and discard.
 
-export function CanvasPanel({ tabs, mode, onSelectMode, preview, design, image }: {
+export function CanvasPanel({ tabs, mode, onSelectMode, preview, design, artifacts, image }: {
   tabs: PanelTab[]
   mode: PanelTab
   onSelectMode: (m: PanelTab) => void
@@ -25,6 +25,8 @@ export function CanvasPanel({ tabs, mode, onSelectMode, preview, design, image }
   preview?: ReactNode
   /** The project's Design board, built by DashboardView for the same reason. */
   design?: ReactNode
+  /** The links and images the lane's terminal printed (ArtifactsPanel), on the Artifacts tab. */
+  artifacts?: ReactNode
   /** The image opened from a terminal link (ImagePanel), on the Image tab. */
   image?: ReactNode
 }) {
@@ -55,6 +57,7 @@ export function CanvasPanel({ tabs, mode, onSelectMode, preview, design, image }
       <div style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         {mode === 'preview' && preview}
         {mode === 'design' && design}
+        {mode === 'artifacts' && artifacts}
         {mode === 'image' && image}
       </div>
 
