@@ -1498,11 +1498,22 @@ export interface MemorySnapshot {
 export interface LaneCaptureBuffer { length: number; ybase: number; ydisp: number; text: string }
 /** What a lane's pane holds at the moment of a capture. */
 export interface LaneCapturePane {
+  /** ISO time the buffers were read. Main may have output newer than this. */
+  readAt: string
+  /** Output xterm had received and not parsed when the buffers were read (UTF-16 units), so its rows are in
+   *  neither buffer. Null when xterm does not say. */
+  unparsedChars: number | null
   cols: number
   rows: number
   /** The `scrollback` setting, in lines. */
   scrollback: number | null
   bufferType: 'normal' | 'alternate'
+  /** The view was at the bottom, so new output moved it. */
+  atBottom: boolean
+  /** What the app asked for: with any mode but `none`, clicks go to the app. */
+  mouseTracking: 'none' | 'x10' | 'vt200' | 'drag' | 'any'
+  /** The pane's box in CSS px, or null when it is not in the page. */
+  sizePx: { width: number; height: number } | null
   /** The pane was on screen. A hidden pane keeps less scrollback and holds its new output back. */
   active: boolean
   /** Output that arrived while the pane was hidden and is not in the buffer yet. */
@@ -1511,3 +1522,5 @@ export interface LaneCapturePane {
 }
 /** `pane` is null for a lane whose pane is not mounted. */
 export interface LaneCaptureRequest { terminalId: string; lane: string; pane: LaneCapturePane | null }
+/** `rawOutputGone`: main no longer had the lane's bytes, so only what the pane holds was written. */
+export interface LaneCaptureResult { dir: string; rawOutputGone: boolean }

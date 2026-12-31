@@ -2,10 +2,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { installMockBridge } from '../../dev/mock-bridge'
-import type { LaneCaptureRequest } from '../shared/types'
+import type { LaneCaptureRequest, LaneCaptureResult } from '../shared/types'
 import App from './App'
+import { PARSE_WAIT_MS } from './lib/lane-capture'
+import { getTerminal } from './lib/terminal-registry'
 
-// "Capture lane output…" in the whole app, over the mock bridge: the command must read the focused
+// "Capture lane output" in the whole app, over the mock bridge: the command must read the focused
 // lane and change nothing about it. Every bridge call made meanwhile is recorded.
 
 let host: HTMLDivElement
@@ -13,7 +15,7 @@ let root: Root
 let menu: (command: 'capture-lane-output') => void
 let data: (id: string, d: string) => void
 let calls: Array<[string, unknown[]]>
-let result: () => Promise<string | null>
+let result: () => Promise<LaneCaptureResult | null>
 const saved: Record<string, unknown> = {}
 const settle = (ms = 100) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 const named = (...fns: string[]) => calls.filter(([fn]) => fns.includes(fn))
@@ -29,7 +31,7 @@ beforeEach(async () => {
   localStorage.clear()
   installMockBridge()
   calls = []
-  result = async () => '/tmp/captures/Code-x'
+  result = async () => ({ dir: '/tmp/captures/Code-x', rawOutputGone: false })
   const real = window.operator as unknown as Record<string, unknown>
   const own: Record<string, unknown> = {
     onMenuCommand: (cb: typeof menu) => { menu = cb; return () => {} },
@@ -61,22 +63,24 @@ const run = async () => { calls.length = 0; await act(async () => { menu('captur
 /** Bridge calls that would change the lane: input, size, a restart, or another lane. */
 const TOUCHES = ['terminalWrite', 'terminalSubmitWrite', 'terminalResize', 'terminalKill', 'terminalSpawn', 'terminalStart', 'setActiveSession', 'terminalHistory']
 
+const toasts = () => [...host.querySelectorAll('[data-toast]')].map((t) => t.textContent!.replace(/\u00a0/g, ' '))
+
 describe('Capture lane output', () => {
   it('reads the focused lane, touches nothing, and reveals the folder after it is written', async () => {
     const focused = document.activeElement
     expect(focused?.className).toContain('xterm-helper-textarea')
     let written = false
-    result = async () => { await new Promise((r) => setTimeout(r, 20)); written = true; calls.push(['written', []]); return '/tmp/captures/Code-x' }
+    result = async () => { await new Promise((r) => setTimeout(r, 20)); written = true; calls.push(['written', []]); return { dir: '/tmp/captures/Code-x', rawOutputGone: false } }
     await run()
     expect(written).toBe(true)
     expect(captures()).toHaveLength(1)
     expect(captures()[0].lane).toMatch(/\S/)
-    expect(captures()[0].pane).toMatchObject({ active: true, bufferType: 'normal' })
+    expect(captures()[0].pane).toMatchObject({ active: true, bufferType: 'normal', atBottom: true, sizePx: { width: expect.any(Number), height: expect.any(Number) } })
     expect(named(...TOUCHES)).toEqual([])
     expect(document.activeElement).toBe(focused)
     expect(calls.map(([fn]) => fn).filter((fn) => ['written', 'revealPath'].includes(fn))).toEqual(['written', 'revealPath'])
     expect(named('revealPath')[0][1]).toEqual(['/tmp/captures/Code-x'])
-    const toast = [...host.querySelectorAll('[data-toast]')].map((t) => t.textContent!.replace(/\u00a0/g, ' ')).find((t) => t.includes('Lane output captured'))
+    const toast = toasts().find((t) => t.includes('Lane output captured'))
     expect(toast).toContain('treat it as private')
     expect(toast).toContain('not sent anywhere')
   }, 30_000)
@@ -95,6 +99,32 @@ describe('Capture lane output', () => {
       expect(c.pane).toMatchObject({ active: false, heldOutput: '\x1b[38;5;239mprinted while hidden' })
       expect(c.pane!.buffers.normal.text).not.toContain('printed while hidden')
     }
+    expect(named(...TOUCHES)).toEqual([])
+  }, 30_000)
+
+  it('a lane suspended in this run: says that the raw output is gone and only the buffers were written', async () => {
+    result = async () => ({ dir: '/tmp/captures/Code-x', rawOutputGone: true })
+    await run()
+    expect(captures()[0].pane).not.toBeNull()
+    const [toast] = toasts().filter((t) => t.includes('captured'))
+    expect(toast).toContain('Only the terminal buffers were captured')
+    expect(toast).toContain('The raw output is gone')
+    expect(toast).not.toContain('Lane output captured')
+    expect(named('revealPath')[0][1]).toEqual(['/tmp/captures/Code-x'])
+  }, 30_000)
+
+  it('a lane that is printing: the message says which file has the newest rows', async () => {
+    await run()
+    const tid = captures()[0].terminalId
+    let on = true
+    const t = getTerminal(tid)!
+    const more = () => { if (on) t.write('x', more); t.write('y') }
+    more()
+    await run()
+    await settle(PARSE_WAIT_MS)
+    on = false
+    expect(captures()[0].pane!.unparsedChars).toBeGreaterThan(0)
+    expect(toasts().some((t) => t.includes('still printing, so its newest rows are only in history.bin'))).toBe(true)
     expect(named(...TOUCHES)).toEqual([])
   }, 30_000)
 

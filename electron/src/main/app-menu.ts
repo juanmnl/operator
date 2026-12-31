@@ -26,7 +26,7 @@ export function appMenuTemplate(send: (command: MenuCommand) => void, isMac = pr
         { type: 'separator' },
         // In the menu as well as in ⌘K because the menu leaves focus in the lane. Opening the palette
         // takes it, and a CLI that asked for focus events is told so and may repaint.
-        { label: 'Capture Lane Output…', click: () => send('capture-lane-output') },
+        { label: 'Capture Lane Output', click: () => send('capture-lane-output') },
         { type: 'separator' },
         // The rest of Electron's default View menu, unchanged.
         { role: 'reload' },

@@ -112,7 +112,7 @@ declare global {
       terminalHistory: (id: string) => Promise<string>
       /** Write what a lane's terminal holds to a private folder and return its path (main's
        *  lane-capture.ts). Reads the lane only. Null when there is nothing to capture. Electron only. */
-      captureLaneOutput?: (req: import('../shared/types').LaneCaptureRequest) => Promise<string | null>
+      captureLaneOutput?: (req: import('../shared/types').LaneCaptureRequest) => Promise<import('../shared/types').LaneCaptureResult | null>
       /** Dev-port registry: terminal id → reserved port (OPERATOR_DEV_PORT). */
       getDevPorts: () => Promise<Record<string, number>>
       /** TCP ports this session is serving on: its reserved + sniffed ports, filtered to
