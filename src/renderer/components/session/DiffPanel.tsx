@@ -121,8 +121,9 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
     setError(null)
     const r = await discardLane(laneCalls, { worktreePath, sourceRoot, branch, terminalId, laneRunning })
     setBusy(null)
-    if (!r.ok) {
-      setError(r.error)
+    // Discarded, with something left that has to be read before the panel closes, as after a merge.
+    if (!r.ok || r.message) {
+      setError(r.ok ? r.message! : r.error)
       return
     }
     onSessionEnded?.()

@@ -41,6 +41,8 @@ describe('discardLane', () => {
     const { c, log } = calls()
     await discardLane(c, lane)
     expect(log).toEqual(['discard:t2'])
+    // What a discard left behind reaches the panel.
+    expect(await discardLane({ ...c, discard: async () => ({ ok: true, message: 'left' }) }, lane)).toEqual({ ok: true, message: 'left' })
   })
   it('the confirmation names the branch and says the lane is still running', () => {
     expect(discardConfirmText('operator/abc', true, clean)).toMatch(/operator\/abc.*still running/)

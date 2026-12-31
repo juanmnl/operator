@@ -335,7 +335,7 @@ async function reattachWorktree(root: string, branch: string): Promise<WorktreeC
     // The record holds the branch, so the lane goes on from the same commit under another name.
     const next = `operator/${short}`
     await git(root, ['worktree', 'add', '-b', next, path, branch])
-    return { path, branch: next, baseBranch, note: `This lane continues on the new branch ${next}, made from ${branch}. ${kept}` }
+    return { path, branch: next, baseBranch, note: `This lane continues on the new branch ${next}, made from ${branch}. ${kept.says}` }
   }
   if (await gitOk(root, ['worktree', 'add', path, branch]) == null) return null
   return { path, branch, baseBranch }
@@ -1338,9 +1338,9 @@ async function dropStaleAdminEntry(admin: string, worktreesDir: string, expected
 /** Reattach and Discard: drop the stale record that still holds `branch`, so that git lets go of it. Only
  *  a record whose directory is gone; a present directory means the branch is really checked out.
  *
- *  A record that is the last place with commits of a submodule, or may be, is KEPT, and the answer says
- *  so in sentences for a person. Deleting it lost them without a word (Review #6533, point 6). */
-async function dropStaleRecordForBranch(root: string, branch: string): Promise<string | undefined> {
+ *  A record that is the last place with commits of a submodule, or may be, is KEPT, and `says` tells a
+ *  person so. Deleting it lost them without a word (Review #6533, point 6). */
+async function dropStaleRecordForBranch(root: string, branch: string): Promise<{ admin: string; says: string } | undefined> {
   const out = await gitOk(root, ['worktree', 'list', '--porcelain'])
   const common = await gitOk(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   if (out == null || !common) return
@@ -1357,7 +1357,7 @@ async function dropStaleRecordForBranch(root: string, branch: string): Promise<s
       if (back && resolvePath(admin, back) === join(wtPath, '.git')) {
         const subs = await unpushedInSubmodules(admin).catch(() => null)
         if (!subs || subs.length) {
-          return `The folder ${wtPath} is gone, and git's record of it ${subs ? `still has ${submoduleCommitsText(subs)}` : 'could not be read for commits in its submodules'}. That record was kept: ${admin}`
+          return { admin, says: `The folder ${wtPath} is gone, and git's record of it ${subs ? `still has ${submoduleCommitsText(subs)}` : 'could not be read for commits in its submodules'}. That record was kept: ${admin}` }
         }
         await dropStaleAdminEntry(admin, worktreesDir, join(wtPath, '.git')).catch(() => {})
       }
@@ -1546,24 +1546,28 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
 }
 
 /** Throws when the worktree or the branch is still there afterwards, and says which: both used to be
- *  reported as discarded (Review #6533 V2). A folder that is already gone is not a refusal, unless git's
- *  record of it is the last place with commits of a submodule: the record then stays, and the branch. */
-export async function discardBranch(worktreePath: string, sourceRoot: string, branch: string, guard: LiveGuard, lane: LaneStop = {}): Promise<void> {
+ *  reported as discarded (Review #6533 V2). A folder that is already gone is not a refusal. When git's
+ *  record of it is the last place with commits of a submodule, the record stays, and the answer says what
+ *  is left and where (Review #6562 X5). */
+export async function discardBranch(worktreePath: string, sourceRoot: string, branch: string, guard: LiveGuard, lane: LaneStop = {}): Promise<string | undefined> {
   // Refusal first; the lane being discarded is stopped only once nothing can refuse (Review N1).
   const blocking = await liveLaneBlocking(worktreePath, sourceRoot, branch, guard)
   if (blocking) throw new Error(liveLaneRefusal('discard', blocking, branch))
   if (existsSync(worktreePath)) await removable(worktreePath, sourceRoot, true)
-  else {
-    // Git does not delete a branch that a record still holds.
-    const kept = await dropStaleRecordForBranch(sourceRoot, branch)
-    if (kept) throw new Error(`The branch ${branch} was not deleted. ${kept}`)
-  }
+  const kept = existsSync(worktreePath) ? undefined : await dropStaleRecordForBranch(sourceRoot, branch)
   if (lane.stopLane) await lane.stopLane()
+  if (kept) {
+    // Git does not delete a branch that a record holds, so the record holds the commit instead: that one
+    // names the submodule's commits.
+    const at = await gitOk(sourceRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])
+    if (at) await git(kept.admin, ['--git-dir=.', 'update-ref', '--no-deref', 'HEAD', at])
+  }
   if (existsSync(worktreePath)) await removeWorktree(worktreePath, sourceRoot, { lossConfirmed: true })
   const why = await git(sourceRoot, ['branch', '-D', branch]).then(() => null, (e: Error) => e.message)
   if (why && await gitOk(sourceRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) != null) {
     throw new Error(`The worktree was removed, but the branch ${branch} was kept: ${why}`)
   }
+  return kept && `The branch ${branch} was deleted. ${kept.says}. Delete that folder when you no longer need the commits; git deletes it by itself after about three months.`
 }
 
 /** Which of these commits the project's main branch contains: what `git merge-base --is-ancestor` says of

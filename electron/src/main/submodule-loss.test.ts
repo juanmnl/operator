@@ -194,17 +194,23 @@ describe('a worktree folder that was deleted outside Operator', () => {
       expect((await reap.gatherFacts({ only: [made.path] }))[0].provenance).toMatchObject({ branch: made.branch })
     })
 
-    it('is not discarded: the record and the branch stay, and the answer says why', async () => {
+    // Review #6562 X5: Discard failed every time, although a person had confirmed.
+    it('is discarded: the branch goes, the record stays with its commit, and the answer says what is left', async () => {
+      const tip = git(repo, 'rev-parse', branch)
       let stopped = 0
-      await expect(wt.discardBranch(lane, repo, branch, NO_LANES, { stopLane: async () => { stopped++ } }))
-        .rejects.toThrow(`The branch ${branch} was not deleted. The folder ${lane} is gone, and git's record of it ${text}. That record was kept: ${admin}`)
-      expect([stopped, hasBranch()]).toEqual([0, true])
+      expect(await wt.discardBranch(lane, repo, branch, NO_LANES, { stopLane: async () => { stopped++ } }))
+        .toBe(`The branch ${branch} was deleted. The folder ${lane} is gone, and git's record of it ${text}. That record was kept: ${admin}. Delete that folder when you no longer need the commits; git deletes it by itself after about three months.`)
+      expect([stopped, hasBranch()]).toEqual([1, false])
+      kept()
+      expect(git(admin, '--git-dir=.', 'rev-parse', 'HEAD')).toBe(tip)
+      // Pressed again, there is nothing more to do.
+      expect(await wt.discardBranch(lane, repo, branch, NO_LANES)).toBeUndefined()
       kept()
     })
 
     it('keeps the record also when git cannot read the submodule', async () => {
       writeFileSync(join(admin, 'modules', 'vendor', 'lib', 'HEAD'), 'nothing\n')
-      await expect(wt.discardBranch(lane, repo, branch, NO_LANES)).rejects.toThrow('could not be read for commits in its submodules')
+      expect(await wt.discardBranch(lane, repo, branch, NO_LANES)).toContain('could not be read for commits in its submodules')
       expect(existsSync(admin)).toBe(true)
     })
   })
@@ -219,7 +225,7 @@ describe('a worktree folder that was deleted outside Operator', () => {
   it('is discarded with its branch when nothing in the record would be lost', async () => {
     rmSync(lane, { recursive: true })
     expect(records()).toContain(branch)
-    await wt.discardBranch(lane, repo, branch, NO_LANES)
+    expect(await wt.discardBranch(lane, repo, branch, NO_LANES)).toBeUndefined()
     expect(hasBranch()).toBe(false)
     expect(records()).not.toContain(branch)
   })

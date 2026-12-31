@@ -14,7 +14,7 @@ import { submoduleCommitsText } from '../../shared/submodule-commits'
 
 export interface LaneMergeCalls {
   merge: (path: string, sourceRoot: string, branch: string, baseBranch: string, ownTerminalId?: string, commitMessage?: string) => Promise<{ ok: boolean; message?: string }>
-  discard: (path: string, sourceRoot: string, branch: string, ownTerminalId?: string) => Promise<{ ok: boolean; error?: string }>
+  discard: (path: string, sourceRoot: string, branch: string, ownTerminalId?: string) => Promise<{ ok: boolean; message?: string; error?: string }>
 }
 
 export interface LaneRef {
@@ -38,7 +38,7 @@ export async function mergeLane(calls: LaneMergeCalls, lane: LaneRef, baseBranch
 
 export async function discardLane(calls: LaneMergeCalls, lane: LaneRef): Promise<StepResult> {
   const r = await calls.discard(lane.worktreePath, lane.sourceRoot, lane.branch, ownId(lane))
-  return r.ok ? { ok: true } : { ok: false, error: r.error || 'Discard failed' }
+  return r.ok ? { ok: true, message: r.message } : { ok: false, error: r.error || 'Discard failed' }
 }
 
 /** What the worktree holds besides the branch, as the confirmation says it. `status` is null until git

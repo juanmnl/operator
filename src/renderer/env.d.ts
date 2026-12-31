@@ -271,7 +271,7 @@ declare global {
        *  refusal has passed, then commits the worktree (`commitMessage`) and merges. A refusal leaves
        *  it running. */
       worktreeMerge: (worktreePath: string, sourceRoot: string, branch: string, baseBranch: string, ownTerminalId?: string, commitMessage?: string) => Promise<{ ok: boolean; message?: string }>
-      worktreeDiscard: (worktreePath: string, sourceRoot: string, branch: string, ownTerminalId?: string) => Promise<{ ok: boolean; error?: string }>
+      worktreeDiscard: (worktreePath: string, sourceRoot: string, branch: string, ownTerminalId?: string) => Promise<{ ok: boolean; message?: string; error?: string }>
       agentsList: (projectPath?: string) => Promise<AgentDefinition[]>
       agentSave: (def: AgentDefinition, originalPath?: string) => Promise<{ ok: boolean; path?: string; error?: string }>
       agentDelete: (path: string) => Promise<{ ok: boolean; error?: string }>

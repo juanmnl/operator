@@ -459,10 +459,10 @@ export function registerIpc(d: Deps): void {
       }),
     worktreeDiscard: async (worktreePath, sourceRoot, branch, ownTerminalId) => {
       try {
-        await wt.discardBranch(worktreePath, sourceRoot, branch, { ptys: d.terminals.liveTerminals(), exceptTerminalId: ownTerminalId ?? undefined }, {
+        const message = await wt.discardBranch(worktreePath, sourceRoot, branch, { ptys: d.terminals.liveTerminals(), exceptTerminalId: ownTerminalId ?? undefined }, {
           stopLane: ownTerminalId ? () => d.terminals.kill(String(ownTerminalId)) : undefined,
         })
-        return { ok: true }
+        return { ok: true, message }
       } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) } }
     },
     projectIdentity: async (path) => {
