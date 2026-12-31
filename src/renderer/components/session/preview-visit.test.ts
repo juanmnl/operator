@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { AppPreviewPanel } from './AppPreviewPanel'
 import { endedVisit, startedVisit, type PreviewVisit } from '../../lib/preview-port'
 import type { SessionPort } from '../../../shared/types'
+import { settleFor } from '../../../test-settle'
 
 // A VISIT IN THE REAL PANEL (Review #4826). A localhost link clicked in the terminal is shown in
 // the Preview without changing what the lane has stored. These render AppPreviewPanel itself, held
@@ -25,8 +26,7 @@ let ui: { lane: string; visits: Record<string, PreviewVisit>; setLane: (sid: str
 let ended: string[]
 let electronApp: boolean
 
-const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
-const settle = () => wait(60)
+const settle = () => settleFor(60)
 const strip = () => host.querySelector<HTMLElement>('[data-preview-visit]')
 const frameSrc = () => host.querySelector('iframe')?.getAttribute('src') ?? null
 const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!

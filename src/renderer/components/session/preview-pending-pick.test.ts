@@ -3,6 +3,7 @@ import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { forgetHeld } from '../../lib/preview-held'
 import { AppPreviewPanel } from './AppPreviewPanel'
+import { settleFor } from '../../../test-settle'
 
 // THE PENDING INSPECT NOTE SHOWS EVERYTHING IT WILL SEND. Security review 2026-10-02, R1: the card
 // used to hold the note in a 120px box with its own scroll, so a page that padded the note with
@@ -15,7 +16,7 @@ let root: Root
 let deliver: (data: string) => void
 const saved: Record<string, unknown> = {}
 
-const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+const settle = () => settleFor(20)
 const card = () => host.querySelector<HTMLElement>('[data-pending-pick]')
 const cardText = () => host.querySelector<HTMLElement>('[data-pending-pick-text]')
 
