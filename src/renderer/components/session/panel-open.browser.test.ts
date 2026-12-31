@@ -56,7 +56,10 @@ describe.skipIf(!findChromium())('opening the side panel, in Chromium', { concur
       ['the last of six tabs at 360 px', SIX, 'image', 360],
     ] as const) {
       it(`${place}, ${name}: the document and every ancestor of the tab row stay at 0 through the slide`, async ({ page }) => {
-        const r = await page.evaluate(([overlay, tabs, mode, width]) => lab.openAndWatch({ overlay, tabs: [...tabs], mode, width }), [overlay, tabs, mode, width] as const)
+        // The placement first, the opening after: only then does the panel slide (see the harness).
+        await page.evaluate(([overlay, tabs, mode, width]) => lab.set({ overlay, tabs: [...tabs], mode, width }), [overlay, tabs, mode, width] as const)
+        const r = await page.evaluate(() => lab.openAndWatch())
+        expect(r.animations).toBe(1)
         expect(r.frames).toBeGreaterThan(5)
         expect(r.most).toBe(0)
         const row = await page.evaluate(() => lab.row())
@@ -68,7 +71,8 @@ describe.skipIf(!findChromium())('opening the side panel, in Chromium', { concur
   }
 
   it('six tabs at 360 px: the keyboard focus on each tab brings it whole into the row, and nothing else scrolls', async ({ page }) => {
-    await page.evaluate((tabs) => lab.openAndWatch({ overlay: false, tabs: [...tabs], mode: 'work', width: 360 }), SIX)
+    await page.evaluate((tabs) => lab.set({ overlay: false, tabs: [...tabs], mode: 'work', width: 360 }), SIX)
+    await page.evaluate(() => lab.openAndWatch())
     const first = await page.evaluate(() => lab.row())
     expect(first.scroll).toBeGreaterThan(first.client)
     await page.evaluate(() => document.querySelector<HTMLElement>('[data-panel-tab="work"]')!.focus({ preventScroll: true }))
