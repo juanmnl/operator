@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildWorkGraph, cameFrom, cameOf, chainOf, citedIn, dayKey, dayLabel, firstLine, isLive, needsYou, nodeName, laneOfTask, shownDays, shownWork, stateWord, WORK_NODES_MAX, WORK_OLD_OPEN_MAX, WORK_TAB_LABEL, type WorkDispatch, type WorkInput, type WorkLane, type WorkReport, type WorkState, type WorkTask } from './work-graph'
+import { buildWorkGraph, cameFrom, cameOf, chainOf, citedIn, dayKey, dayLabel, firstLine, isLive, needsYou, nodeName, laneNotOpen, laneOfTask, shownDays, shownWork, stateWord, WORK_NODES_MAX, WORK_OLD_OPEN_MAX, WORK_TAB_LABEL, type WorkDispatch, type WorkInput, type WorkLane, type WorkReport, type WorkState, type WorkTask } from './work-graph'
 
 const LANES: WorkLane[] = [
   { roleId: 'operator', name: 'Operator' }, { roleId: 'research', name: 'Research' }, { roleId: 'code', name: 'Code', lanes: [{ terminalId: 'tc', phase: 'running' }] }, { roleId: 'review', name: 'Review' },
@@ -227,6 +227,11 @@ describe('which open lane holds a task', () => {
     expect(laneOfTask({ claudeSessionId: 's-b', terminalId: 't1' }, [A, B])).toBe(B)
     expect(laneOfTask({ terminalId: 't2' }, [A, B])).toBe(B)
     expect(laneOfTask({}, [A])).toBe(A)
+    expect(laneOfTask({ claudeSessionId: 's-x' }, [{ terminalId: 't9' }])).toEqual({ terminalId: 't9' })
+    // The only open lane is not taken when both session ids are known and differ: the task's lane
+    // is not open (suspended, for one), and this is another lane of the role.
+    expect(laneOfTask({ claudeSessionId: 's-x' }, [A])).toBeNull()
+    expect([laneNotOpen({ claudeSessionId: 's-x' }, [A]), laneNotOpen({ claudeSessionId: 's-x' }, []), laneNotOpen({}, []), laneNotOpen({}, [A, B]), laneNotOpen({ claudeSessionId: 's-x' }, [A, { terminalId: 't9' }])]).toEqual([true, true, true, false, false])
     expect(laneOfTask({}, [A, B])).toBeNull()
     expect(laneOfTask({}, [])).toBeNull()
   })
@@ -254,6 +259,14 @@ describe('which open lane holds a task', () => {
     const g = graph({ lanes: two, tasks: [task('a', { status: 'running', claudeSessionId: 's-b', startedAt: iso(30, 9) }), task('b', { status: 'running', claudeSessionId: 's-b', startedAt: iso(30, 10) }), task('c', { status: 'running', claudeSessionId: 's-a' })] })
     expect(g.nodes.map((n) => [n.key, n.state, n.guess])).toEqual(expect.arrayContaining([['t:a', 'waiting', true], ['t:b', 'running', true], ['t:c', 'needs-you', undefined]]))
   })
+  it('a suspended lane\'s task is not shown on the role\'s other lane: it waits, its lane is not open, and the open lane keeps its own task', () => {
+    // Lane A (s-a) is suspended and holds the newer task. Lane B (s-b) is open and asks about its own.
+    const one = LANES.map((l) => (l.roleId === 'code' ? { ...l, lanes: [{ terminalId: 't2', claudeSessionId: 's-b', phase: 'asking', asks: 'asking' as const }] } : l))
+    const g = graph({ lanes: one, tasks: [task('b', { status: 'running', claudeSessionId: 's-b', createdAt: iso(30, 9) }), task('a', { status: 'running', claudeSessionId: 's-a', createdAt: iso(30, 10) })] })
+    expect(g.nodes.map((n) => [n.key, n.state, n.terminalId, n.laneClosed, n.laneUnknown, n.guess])).toEqual([['t:b', 'needs-you', 't2', undefined, undefined, undefined], ['t:a', 'waiting', undefined, true, undefined, undefined]])
+    expect(g.asking).toEqual([])
+  })
+
   it('a lane that waits on the user and holds no open task is listed, a lane with one is not', () => {
     const lanes = LANES.map((l) => (l.roleId === 'review' ? { ...l, lanes: [{ terminalId: 'tv', phase: 'approval', asks: 'approval' as const }] } : l.roleId === 'research' ? { ...l, lanes: [{ terminalId: 'tr', asks: 'stranded' as const }] } : l))
     const g = graph({ lanes, tasks: [task('a', { status: 'running', roleId: 'research' }), task('done', { roleId: 'review' })] })
@@ -292,6 +305,14 @@ describe('shownWork', () => {
     const all = shownWork(nodes, { extra: 0, allOpen: true })
     expect([all.olderOpen, all.nodes.length]).toEqual([0, WORK_OLD_OPEN_MAX + 7])
   })
+  it('Show <day> names the nearest earlier day that has rows left, and passes a day whose rows are all drawn', () => {
+    const nodes = mk([task('e28', { createdAt: iso(28, 9) }), task('e28b', { createdAt: iso(28, 10) }), task('open29', { status: 'running', createdAt: iso(29, 9) }), task('new', { createdAt: iso(30, 9) })])
+    const s = shownWork(nodes, { extra: 0 })
+    expect([s.nodes.map((n) => n.key), s.earlier]).toEqual([['t:open29', 't:new'], { day: '2026-12-28', count: 2 }])
+    expect(shownWork(nodes, { extra: 2 }).earlier).toBeNull()
+    expect(shownWork(mk([task('open29', { status: 'running', createdAt: iso(29, 9) }), task('new', { createdAt: iso(30, 9) })]), { extra: 0 }).earlier).toBeNull()
+  })
+
   it('nothing at all gives nothing', () => {
     expect(shownWork([], { extra: 0 })).toEqual({ nodes: [], days: [], earlier: null, olderOpen: 0 })
   })

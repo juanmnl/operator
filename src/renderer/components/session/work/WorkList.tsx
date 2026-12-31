@@ -26,7 +26,7 @@ export function WorkList({ nodes, lanes, selected, tabKey, earlier, onShowEarlie
     <div data-work-list style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
       {(earlier || olderOpen > 0) && (
         <div style={{ display: 'flex', justifyContent: 'center', gap: 'var(--sp-3)', padding: 'var(--sp-3) 0' }}>
-          {earlier && <button className="work-btn" data-work-earlier onClick={onShowEarlier} style={btnStyle(false)}>Show {dayLabel(earlier.day, true)}{' '}{earlier.count > 0 && <span style={{ ...MONO, marginLeft: 'var(--sp-2)', color: 'var(--fg-muted)' }}>{earlier.count}</span>}</button>}
+          {earlier && <button className="work-btn" data-work-earlier onClick={onShowEarlier} style={btnStyle(false)}>Show {dayLabel(earlier.day, true)} <span style={{ ...MONO, marginLeft: 'var(--sp-2)', color: 'var(--fg-muted)' }}>{earlier.count}</span></button>}
             {olderOpen > 0 && <button className="work-btn" data-work-older-open title="Open tasks of earlier days that are not drawn" onClick={onShowOlderOpen} style={btnStyle(false)}><span style={{ ...MONO, marginRight: 'var(--sp-2)' }}>{olderOpen}</span>older open {olderOpen === 1 ? 'task' : 'tasks'}</button>}
         </div>
       )}

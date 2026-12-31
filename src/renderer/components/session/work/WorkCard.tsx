@@ -28,11 +28,13 @@ export const WorkCard = forwardRef<HTMLDivElement, {
   const citedBy = node.kind === 'report' ? cameOf(graph, node) : []
   const reportId = node.reportId
   // The lane the node names, when it names one; else an open lane of the role.
-  const terminalId = node.terminalId ?? lane?.terminalId ?? null
+  const terminalId = node.terminalId ?? (node.laneClosed ? null : lane?.terminalId) ?? null
   const noLane = !terminalId
   const sameLane = node.guess ? graph.nodes.filter((n) => n.kind === 'task' && n.open && n.lane === node.lane && n.terminalId === node.terminalId).length : 0
   // What the card cannot know from today's records, said on the card.
   const note = node.abandoned ? <>Its lane was closed before the task was&nbsp;finished.</>
+    : node.laneClosed && (lane?.open ?? 0) > 0 ? <>Its lane is not open. The {laneName(node.lane)} lane that is open holds other&nbsp;work.</>
+    : node.laneClosed ? <>Its lane is not&nbsp;open.</>
     : node.laneUnknown ? <><span style={MONO}>{lane?.open}</span> {laneName(node.lane)} lanes are open and the task names none of them, so its state is not&nbsp;known.</>
     : node.guess ? <>Its lane holds <span style={MONO}>{sameLane}</span> open tasks. Which one it is on is not recorded: the newest is drawn as the one in&nbsp;progress.</>
     : null
@@ -96,7 +98,7 @@ export const WorkCard = forwardRef<HTMLDivElement, {
       )}
       {note && <div data-work-card-note style={{ fontSize: 'var(--text-sm)', lineHeight: 1.4, color: 'var(--fg-muted)' }}>{note}</div>}
       <div style={{ ...row, gap: 'var(--sp-4)', marginTop: 'var(--sp-1)' }}>
-        <button className="work-btn" data-work-open-lane aria-disabled={noLane || undefined} title={noLane ? `No ${laneName(node.lane)} lane is open` : node.laneUnknown ? `Show a ${laneName(node.lane)} lane. Which one has this task is not known` : `Show the ${laneName(node.lane)} lane`} onClick={() => { if (terminalId) onOpenLane(terminalId) }} style={btnStyle(noLane)}>Open lane</button>
+        <button className="work-btn" data-work-open-lane aria-disabled={noLane || undefined} title={node.laneClosed ? `This task's ${laneName(node.lane)} lane is not open` : noLane ? `No ${laneName(node.lane)} lane is open` : node.laneUnknown ? `Show a ${laneName(node.lane)} lane. Which one has this task is not known` : `Show the ${laneName(node.lane)} lane`} onClick={() => { if (terminalId) onOpenLane(terminalId) }} style={btnStyle(noLane)}>Open lane</button>
         <button className="work-btn" data-work-open-report aria-disabled={noReport || undefined} title={noReport ? (node.kind === 'task' ? 'The report this task led to is not recorded' : 'A dispatch that did not arrive has no report') : `Read report #${reportId}`} onClick={() => { if (reportId !== undefined) onOpenReport(reportId) }} style={btnStyle(noReport)}>Open report</button>
       </div>
     </div>

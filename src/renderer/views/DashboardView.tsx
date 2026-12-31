@@ -97,7 +97,7 @@ import { resolveToastSource, type ToastAbout } from '../lib/toast-source'
 import { themes, defaultTheme, applyTheme, resolveThemeKey, themeKey, identities } from '../themes'
 import type { OperatorTheme } from '../themes'
 import { playYourTurnChime } from '../lib/sounds'
-import { needsYouLanes, needsYouQueue, nextNeedsYou, notificationsEnabled, onNotificationsChange, isCoordinatorRole } from '../lib/needs-you'
+import { needsYouLanes, needsYouQueue, nextNeedsYou, notificationsEnabled, onNotificationsChange, isCoordinatorRole, turnEndQuestion } from '../lib/needs-you'
 import { workLanesOf, type WorkLaneRow } from '../lib/work-lanes'
 import { WorkPanel } from '../components/session/work/WorkPanel'
 import { alertLine, alertStillTrue, askingDue, stallKindOf, coordinatorTabFor, dropAlert, enqueueAlert, owedTask, reportQueryFor, stillOwed, taskStateWords, type AlertLane, type AskingBook, type LaneAlert, type ReportQuery } from '../lib/lane-alerts'
@@ -408,6 +408,21 @@ export function DashboardView() {
   const workTabRef = useRef(workTab)
   workTabRef.current = workTab
   const workLanesMemo = useRef<{ sig: string; rows: WorkLaneRow[] } | null>(null)
+  // WHEN EACH COORDINATOR LANE WAS LAST SEEN BETWEEN TURNS (main's `needsYouTurnFloors`), for the
+  // Work tab's "ended its turn on a question". Main keeps them, so the tab reads a stale question
+  // the way the notifier and the Dock badge do. Read when the tab is offered and a coordinator
+  // lane of the project changes phase; null until the first answer, and until then no lane is
+  // said to have ended on a question.
+  const [workFloors, setWorkFloors] = useState<Record<string, number> | null>(null)
+  const workFloorsSig = workTab && workLaneTab
+    ? terminals.filter((t) => t.projectId === workLaneTab.projectId && !t.ended && isCoordinatorRole(t.roleId)).map((t) => `${t.id}:${sessions.find((s) => s.terminalId === t.id)?.phase ?? ''}`).join(' ')
+    : ''
+  useEffect(() => {
+    if (!workFloorsSig) return
+    let alive = true
+    Promise.resolve(window.operator.needsYouTurnFloors?.()).then((f) => { if (alive) setWorkFloors(f ?? {}) }, () => { if (alive) setWorkFloors({}) })
+    return () => { alive = false }
+  }, [workFloorsSig])
   const activeLayout = shownLayout(activeSessionId ? sessionLayouts[activeSessionId] : undefined, designView, workTab)
   const mainView: MainView = activeLayout.mainView
   const panelOpen = activeLayout.panelOpen
@@ -7552,7 +7567,8 @@ export function DashboardView() {
     const lane = workLaneTab
     const project = lane?.projectId ? projects.find((p) => p.id === lane.projectId) : undefined
     if (!lane || !project || !lane.roleId) return undefined
-    const rows = workLanesOf(project.roster ?? [], lane.roleId, project.id, terminals, sessions, claudeIdOf, (id) => !!strandedSubmission(id))
+    const rows = workLanesOf(project.roster ?? [], lane.roleId, project.id, terminals, sessions, claudeIdOf, (id) => !!strandedSubmission(id),
+      (id) => (workFloors ? turnEndQuestion(sessions.find((s) => s.terminalId === id)?.messages, workFloors[id]) : undefined))
     const sig = JSON.stringify(rows)
     if (workLanesMemo.current?.sig !== sig) workLanesMemo.current = { sig, rows }
     const reportsRev = reports.reduce((n, r) => (r.projectId === project.id && r.id > n ? r.id : n), 0)

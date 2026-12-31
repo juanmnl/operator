@@ -107,13 +107,17 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
   useEffect(() => {
     const seenMap = seen.current, tallMap = tall.current
     const write = () => { try { localStorage.setItem(SEEN_KEY(projectId), String(now())) } catch { /* quota */ } }
+    // The moment the window is hidden is the last look. Nothing is written after that while it
+    // stays hidden: a quit, a reload or a change of lane then would mark as seen what arrived
+    // with nobody looking.
     const onHidden = () => { if (document.hidden) write() }
-    window.addEventListener('pagehide', write)
+    const unlessHidden = () => { if (!document.hidden) write() }
+    window.addEventListener('pagehide', unlessHidden)
     document.addEventListener('visibilitychange', onHidden)
     return () => {
-      window.removeEventListener('pagehide', write)
+      window.removeEventListener('pagehide', unlessHidden)
       document.removeEventListener('visibilitychange', onHidden)
-      write()
+      unlessHidden()
       seenMap.delete(scope)
       tallMap.delete(scope)
     }
@@ -185,11 +189,13 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
     const node = graph.byKey.get(key)
     if (!node) return
     const all = daysOf(graph.nodes)
-    // A node of a day that is not shown: show days back to it.
-    const back = all.length - 1 - all.indexOf(node.day)
+    // A node that is not drawn (a chip names a report of a day that is not shown): show days back
+    // to it. A node that is drawn already adds nothing: an old open task is drawn without its
+    // day, and selecting it must not show every day since.
+    const back = nodes.some((n) => n.key === key) ? 0 : all.length - 1 - all.indexOf(node.day)
     if (o.focus) focusNode.current = true
     patch({ selected: key, extra: Math.max(ui.extra, back), ...(o.card === undefined ? {} : { card: o.card }) })
-  }, [graph, patch, ui.extra])
+  }, [graph, nodes, patch, ui.extra])
 
   /** The element of a node or a list row. By comparison, not by a selector built from the key: a
    *  dispatch record's id is not ours to escape. */
@@ -274,7 +280,13 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
     if (atBottom.current && newBelow) setNewBelow(false)
   }
   const toLatest = () => { const el = scroller.current; if (el) { el.scrollTop = el.scrollHeight; atBottom.current = true } setNewBelow(false) }
-  const showEarlier = () => { prepend.current = scroller.current?.scrollHeight ?? null; patch({ extra: ui.extra + 1 }) }
+  const showEarlier = () => {
+    if (!days.earlier) return
+    prepend.current = scroller.current?.scrollHeight ?? null
+    // Days back to the one the button names: a day between that has nothing left to draw is passed.
+    const all = daysOf(graph.nodes)
+    patch({ extra: Math.max(ui.extra + 1, all.length - 1 - all.indexOf(days.earlier.day)) })
+  }
   const showOlderOpen = () => { prepend.current = scroller.current?.scrollHeight ?? null; patch({ allOpen: true }) }
 
   // THE FOCUS IS NEVER LEFT ON NOTHING. Several controls remove themselves when pressed (a chip

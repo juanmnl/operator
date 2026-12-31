@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { NOTIFYING_KINDS } from './needs-you'
 import { laneAsks, workLanesOf } from './work-lanes'
 
 const ROSTER = [{ id: 'research', name: 'Research', accent: '#5ac8fa' }, { id: 'operator', name: 'Operator' }, { id: 'code', name: 'Code' }, { id: 'review', name: 'Review' }]
@@ -29,9 +30,15 @@ describe('workLanesOf', () => {
     expect([rows[2].lanes[0].asks, rows[3].lanes[0].asks]).toEqual(['stranded', null])
   })
 
-  it('an Operator lane between two turns is not counted: the tab is read inside it', () => {
-    const rows = workLanesOf(ROSTER, 'operator', 'p1', [{ id: 't0', projectId: 'p1', roleId: 'operator' }], [{ terminalId: 't0', phase: 'waiting' }])
-    expect(rows[0].lanes[0].asks).toBeNull()
-    expect([laneAsks('coordinator'), laneAsks('decision'), laneAsks('asking'), laneAsks('approval'), laneAsks('startup'), laneAsks('stranded'), laneAsks(null)]).toEqual([null, null, 'asking', 'approval', 'startup', 'stranded', null])
+  it('an Operator lane between two turns is not counted; one whose turn ended on a question is, as on the Dock badge', () => {
+    const tabs = [{ id: 't0', projectId: 'p1', roleId: 'operator' }, { id: 't1', projectId: 'p1', roleId: 'code' }]
+    const sessions = [{ terminalId: 't0', phase: 'waiting' }, { terminalId: 't1', phase: 'waiting' }]
+    expect(workLanesOf(ROSTER, 'operator', 'p1', tabs, sessions)[0].lanes[0].asks).toBeNull()
+    const asked = workLanesOf(ROSTER, 'operator', 'p1', tabs, sessions, undefined, undefined, () => 'Which of the two should ship?')
+    // Only a coordinator's turn end is a question to the user; a worker's goes to its coordinator.
+    expect([asked[0].lanes[0].asks, asked[2].lanes[0].asks]).toEqual(['decision', null])
+    expect([laneAsks('coordinator'), laneAsks('decision'), laneAsks('asking'), laneAsks('approval'), laneAsks('startup'), laneAsks('stranded'), laneAsks(null)]).toEqual([null, 'decision', 'asking', 'approval', 'startup', 'stranded', null])
+    // The kinds counted are the ones the app notifies for.
+    expect((['asking', 'approval', 'startup', 'stranded', 'decision', 'coordinator'] as const).filter((k) => laneAsks(k))).toEqual([...NOTIFYING_KINDS])
   })
 })

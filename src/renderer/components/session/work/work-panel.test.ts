@@ -366,6 +366,33 @@ describe('a new day', () => {
     expect([nodeKeys(), card()!.dataset.workCard]).toEqual([['t:e1', 't:r1', 't:b1', 't:n1'], 't:e1'])
   })
 
+  it('selecting an old open task, by a click or by a key, shows no other day; a chip for a report that is not drawn still adds its day', async () => {
+    heads.p1 = [head(300, { at: at(10, 0, 27), roleId: 'research', headline: 'An old report' })]
+    const filler = (day: number) => Array.from({ length: 5 }, (_, k) => task(`f${day}-${k}`, { roleId: SIX[1 + (k % 5)], createdAt: at(9, k, day) }))
+    const mine = [
+      task('old', { status: 'running', createdAt: at(9, 0, 20), text: 'Open since the 20th' }),
+      ...filler(26), ...filler(27),
+      task('stuck', { roleId: 'review', status: 'running', blockedAt: at(8, 5, 28), createdAt: at(8, 0, 28), text: 'Blocked on the 28th' }),
+      ...filler(28), ...filler(29),
+      task('new', { roleId: 'review', createdAt: at(9, 0, 31), text: 'New today, after #300' }),
+    ]
+    await mount({ tasks: { p1: mine, p2: [] } })
+    expect(nodeKeys()).toEqual(['t:old', 't:stuck', 't:new'])
+    await click(node('t:old'))
+    expect([nodeKeys(), card()!.dataset.workCard]).toEqual([['t:old', 't:stuck', 't:new'], 't:old'])
+    // Arrow up from the newest task goes to the blocked one, in the same column.
+    node('t:new').focus()
+    await key(node('t:new'), 'ArrowUp')
+    expect([nodeKeys(), node('t:stuck').getAttribute('aria-pressed')]).toEqual([['t:old', 't:stuck', 't:new'], 'true'])
+    expect($('[data-work-earlier]')!.textContent).toBe('Show 29 Dec 5')
+    // The report of the 27th is not drawn: its chip shows the days back to it.
+    await click(node('t:new'))
+    await click($('[data-work-card-from] [data-work-chip]'))
+    expect(card()!.dataset.workCard).toBe('r:300')
+    expect(nodeKeys()).toHaveLength(3 + 5 + 5 + 5 + 1)
+    expect($$('[data-work-day]').map((d) => d.dataset.workDay)).toEqual(['2026-12-20', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-31'])
+  })
+
   it('many old open tasks: the newest eight are drawn and one button draws the rest; the focus stays in the tab', async () => {
     heads.p1 = []
     const old = Array.from({ length: 11 }, (_, k) => task(`o${k}`, { status: 'running', roleId: SIX[1 + (k % 5)], createdAt: at(9, 0, 10 + k), text: `Open since ${10 + k} Dec` }))
@@ -391,6 +418,15 @@ describe('a lane that waits on the user', () => {
     await click(viewTab('list'))
     await click(filterTab('needs'))
     expect([$$('[data-work-row]').length, $('[data-work-none]'), $('[data-work-asking]') !== null]).toEqual([0, null, true])
+  })
+})
+
+describe('the Operator lane\'s own question', () => {
+  it('a turn that ended on a question to the user is counted and listed; a lane only between turns is not', async () => {
+    await mount({ lanes: { p1: lanesOf(SIX, { operator: { asks: 'decision' } }), p2: P2_LANES } })
+    expect([$('[data-work-asking]')!.textContent, count('needs')]).toEqual(['Operator lane ended its turn on a\u00a0question', '1'])
+    await change((st) => ({ ...st, lanes: { ...st.lanes, p1: lanesOf(SIX) } }))
+    expect([$('[data-work-asking]'), count('needs')]).toEqual([null, '0'])
   })
 })
 
@@ -616,6 +652,20 @@ describe('edge cases', () => {
     expect(opened).toEqual(['t-code'])
   })
 
+  it('a suspended lane\'s task is not shown on the other lane of its role: the card says its lane is not open, and Open lane opens nothing', async () => {
+    // Code lane A (s-a) is suspended, so only B (s-b) is open. A holds the newer task; B asks.
+    const lanes = { p1: lanesOf(SIX, { code: { phase: 'asking', asks: 'asking', sessions: ['s-b'] } }), p2: P2_LANES }
+    const mine = [task('b', { status: 'running', claudeSessionId: 's-b', createdAt: at(11, 0), text: 'For lane B' }), task('a', { status: 'running', claudeSessionId: 's-a', createdAt: at(11, 30), text: 'For lane A' })]
+    await mount({ lanes, tasks: { p1: mine, p2: [] } })
+    expect([node('t:a').dataset.workState, node('t:b').dataset.workState, count('needs')]).toEqual(['waiting', 'needs-you', '1'])
+    await click(node('t:a'))
+    expect($('[data-work-card-note]')!.textContent).toBe('Its lane is not open. The Code lane that is open holds other\u00a0work.')
+    expect($('[data-work-open-lane]')!.getAttribute('aria-disabled')).toBe('true')
+    await click($('[data-work-open-lane]'))
+    await click(node('t:b')); await click($('[data-work-open-lane]'))
+    expect(opened).toEqual(['t-code'])
+  })
+
   it('a lane with two open tasks: the card says that the state is a guess', async () => {
     await mount({ tasks: { p1: [...TASKS, task('t9', { status: 'running', createdAt: at(11, 50), text: 'A second open task for Code' })], p2: [] } })
     await click(node('t:t4'))
@@ -677,6 +727,29 @@ describe('the time of the last look', () => {
     clock = Date.parse(at(13, 0))
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
     expect([seenAt(), states()['r:415']]).toEqual([Date.parse(at(12, 45)), 'report-unseen'])
+  })
+
+  it('is not written while the window is hidden: a quit or a change of lane then keeps the moment of hiding', async () => {
+    let hidden = false
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    saved.push(() => { delete (document as unknown as Record<string, unknown>).hidden })
+    await mount()
+    clock = Date.parse(at(20, 0))
+    hidden = true
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(seenAt()).toBe(Date.parse(at(20, 0)))
+    // The app is quit the next morning without the window being shown.
+    clock = Date.parse(at(8, 0, 31))
+    await act(async () => { window.dispatchEvent(new Event('pagehide')) })
+    expect(seenAt()).toBe(Date.parse(at(20, 0)))
+    // The tab is left while the window is hidden (the app shows another lane).
+    await change((st) => ({ ...st, lane: 'code1' }))
+    expect(seenAt()).toBe(Date.parse(at(20, 0)))
+    // Shown again and then left: that is a look.
+    hidden = false
+    await change((st) => ({ ...st, lane: 'op1' }))
+    await change((st) => ({ ...st, lane: 'code1' }))
+    expect(seenAt()).toBe(Date.parse(at(8, 0, 31)))
   })
 })
 

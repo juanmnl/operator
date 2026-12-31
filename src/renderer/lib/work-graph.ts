@@ -63,7 +63,7 @@ export interface WorkReport {
 }
 
 /** Why an open lane waits on the user, as the Work tab counts it (lib/work-lanes `laneAsks`). */
-export type WorkAsk = 'asking' | 'approval' | 'startup' | 'stranded'
+export type WorkAsk = 'asking' | 'approval' | 'startup' | 'stranded' | 'decision'
 
 /** One open lane of a role. */
 export interface WorkLaneOpen {
@@ -90,8 +90,11 @@ export interface WorkLane {
  *       lane's session id is not known. A terminal id alone is not trusted against a lane whose
  *       session id is known and differs: terminal ids are numbered again after a restart, so the
  *       same number can be another lane;
- *    3. else the role's only open lane;
- *    4. else null: several lanes of the role are open and nothing says which has the task. */
+ *    3. else the role's only open lane, only when the task or that lane has no session id. When
+ *       both are known and differ, the task belongs to a lane that is not open (one that Operator
+ *       suspended while idle is not counted as open), and it is not shown on another lane;
+ *    4. else null: its lane is not open, or several are and nothing says which has the task
+ *       (`laneNotOpen` tells the two apart). */
 export function laneOfTask(task: Pick<WorkTask, 'terminalId' | 'claudeSessionId'>, open: readonly WorkLaneOpen[]): WorkLaneOpen | null {
   if (task.claudeSessionId) {
     const bySession = open.find((l) => l.claudeSessionId === task.claudeSessionId)
@@ -101,7 +104,13 @@ export function laneOfTask(task: Pick<WorkTask, 'terminalId' | 'claudeSessionId'
     const byTerminal = open.find((l) => l.terminalId === task.terminalId && (!task.claudeSessionId || !l.claudeSessionId))
     if (byTerminal) return byTerminal
   }
-  return open.length === 1 ? open[0] : null
+  return open.length === 1 && (!task.claudeSessionId || !open[0].claudeSessionId) ? open[0] : null
+}
+
+/** A task that `laneOfTask` ties to no lane: is its lane known to be not open? Yes when no lane of
+ *  the role is open, and when the task and every open lane have a session id (none matched). */
+export function laneNotOpen(task: Pick<WorkTask, 'claudeSessionId'>, open: readonly WorkLaneOpen[]): boolean {
+  return open.length === 0 || (!!task.claudeSessionId && open.every((l) => !!l.claudeSessionId))
 }
 
 export type WorkKind = 'task' | 'report' | 'held' | 'stopped'
@@ -137,9 +146,11 @@ export interface WorkNode {
   branch?: string
   head?: string
   merged?: boolean
-  /** An open task: the open lane that holds it, for its state and for Open lane. Absent when no
-   *  lane of the role is open, or when several are and nothing says which (`laneUnknown`). */
+  /** An open task: the open lane that holds it, for its state and for Open lane. Absent when its
+   *  lane is not open (`laneClosed`: suspended, or closed), or when several lanes of the role are
+   *  open and nothing says which has it (`laneUnknown`). */
   terminalId?: string
+  laneClosed?: boolean
   laneUnknown?: boolean
   /** An open task whose lane holds more than one open task. Which of them the lane is on is not
    *  recorded: the newest is drawn with the lane's state and the others waiting. A guess. */
@@ -284,7 +295,8 @@ export function buildWorkGraph(i: WorkInput): WorkGraph {
       reportId: own !== undefined && reports.has(own) ? own : undefined,
       cites: citedIn(t.text).filter((n) => { const r = reports.get(n); return !!r && (at(r.at) ?? Infinity) <= ms && n !== own }).sort((a, b) => a - b),
       terminalId: h?.lane?.terminalId,
-      laneUnknown: (t.status === 'running' && !h?.lane && open.length > 1) || undefined,
+      laneClosed: (t.status === 'running' && !h?.lane && laneNotOpen(t, open)) || undefined,
+      laneUnknown: (t.status === 'running' && !h?.lane && !laneNotOpen(t, open)) || undefined,
       guess: (h && (groups.get(h.group)?.length ?? 0) > 1) || undefined,
       abandoned: t.status === 'abandoned' || undefined,
     })
@@ -407,13 +419,14 @@ export interface WorkShown {
  *    2. From every day before those, the work that is still open, under its own day's separator:
  *       a task not finished and a dispatch held for approval. A new day therefore hides nothing
  *       that is open, and Needs you counts every node that needs the user, whatever its day.
- *    3. The selected node, whatever its day, so that a new day does not close its card.
+ *    3. The selected node, whatever its day, so that a new day does not close its card. Only the
+ *       node: selecting an old open task does not show the days between it and now.
  *    4. THE BOUND. Work that needs the user (`needsYou`) and the selected node are always drawn.
  *       Of the other open tasks of earlier days, the WORK_OLD_OPEN_MAX newest are drawn and the
  *       rest are folded into `olderOpen` until `allOpen`. An open task can be weeks old (its lane
  *       is still open and was never told to stop), and a project can hold many of them. */
 export function shownWork(nodes: readonly WorkNode[], o: { extra: number; selected?: string | null; allOpen?: boolean }): WorkShown {
-  const { shown, earlier } = shownDays(nodes, o.extra)
+  const { shown } = shownDays(nodes, o.extra)
   if (!shown.length) return { nodes: [], days: [], earlier: null, olderOpen: 0 }
   const first = shown[0]
   const keep = new Set<string>()
@@ -426,8 +439,12 @@ export function shownWork(nodes: readonly WorkNode[], o: { extra: number; select
   const drawn = o.allOpen ? foldable : foldable.slice(Math.max(0, foldable.length - WORK_OLD_OPEN_MAX))
   for (const n of drawn) keep.add(n.key)
   const out = nodes.filter((n) => n.day >= first || keep.has(n.key))
-  const left = earlier ? nodes.reduce((k, n) => k + (n.day === earlier.day && !keep.has(n.key) ? 1 : 0), 0) : 0
-  return { nodes: out, days: shown, earlier: earlier ? { day: earlier.day, count: left } : null, olderOpen: foldable.length - drawn.length }
+  // `Show <day>` names the nearest earlier day that has rows not drawn yet. A day whose rows are
+  // all drawn already (all of them open work) is passed over: showing it would change nothing.
+  const left = new Map<string, number>()
+  for (const n of nodes) if (n.day < first && !keep.has(n.key)) left.set(n.day, (left.get(n.day) ?? 0) + 1)
+  const day = [...left.keys()].sort().pop()
+  return { nodes: out, days: shown, earlier: day ? { day, count: left.get(day)! } : null, olderOpen: foldable.length - drawn.length }
 }
 
 /** The state in words, for the card, the list and a node's name. */

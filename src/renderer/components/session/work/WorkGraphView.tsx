@@ -88,7 +88,7 @@ export function WorkGraphView({ layout, graph, lanes, selected, chain, filter, f
 
         {(earlier || olderOpen > 0) && (
           <div style={{ position: 'absolute', left: 0, top: 0, zIndex: 3, width: '100%', height: WORK_EARLIER_H, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 'var(--sp-3)' }}>
-            {earlier && <button className="work-btn" data-work-earlier onClick={onShowEarlier} style={btnStyle(false)}>Show {dayLabel(earlier.day, true)}{' '}{earlier.count > 0 && <span style={{ ...MONO, marginLeft: 'var(--sp-2)', color: 'var(--fg-muted)' }}>{earlier.count}</span>}</button>}
+            {earlier && <button className="work-btn" data-work-earlier onClick={onShowEarlier} style={btnStyle(false)}>Show {dayLabel(earlier.day, true)} <span style={{ ...MONO, marginLeft: 'var(--sp-2)', color: 'var(--fg-muted)' }}>{earlier.count}</span></button>}
             {olderOpen > 0 && <button className="work-btn" data-work-older-open title="Open tasks of earlier days that are not drawn" onClick={onShowOlderOpen} style={btnStyle(false)}><span style={{ ...MONO, marginRight: 'var(--sp-2)' }}>{olderOpen}</span>older open {olderOpen === 1 ? 'task' : 'tasks'}</button>}
           </div>
         )}
