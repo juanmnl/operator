@@ -609,6 +609,8 @@ export interface PreviewOverlayConfig {
   inspect: boolean
   /** Draw redlines. False when they are off, or paused by Annotate. */
   redlines: boolean
+  /** The unit of the redlines' numbers. Absent = px. */
+  redlineUnit?: 'px' | 'rem'
   /** The grid to draw in the page, or null when it is hidden. */
   grid: GridSpec | null
   tokens: PreviewOverlayTokens
@@ -668,6 +670,9 @@ export interface Project {
    *  project's layout system and every lane should see the same one; whether it is SHOWN is per
    *  session (`SessionLayout.tools.grid`). Absent = Auto. Read through `coerceGridSpec`. */
   previewGrid?: GridSpec
+  /** The unit of the Preview's redline numbers in this project, beside the grid: its layout system
+   *  is in px or in rem. Absent = px. Whether redlines are SHOWN is per session. */
+  previewRedlineUnit?: 'px' | 'rem'
   /** The Design view's board: this project's screens, grouped into flows. Per PROJECT, so every
    *  lane sees the same board. Read through `coerceDesignBoard` (lib/design-board). */
   design?: DesignBoard

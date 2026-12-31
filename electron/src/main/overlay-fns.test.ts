@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import { OVERLAY_FNS_JS } from './overlay-fns'
 import { layoutGrid, gridInk, DEFAULT_GRID_SPEC } from '../../../src/shared/layout-grid'
-import { measureBetween, formatPx, placeChip, describeRelation } from '../../../src/shared/redlines'
+import { measureBetween, formatPx, formatMeasure, placeChip, describeRelation } from '../../../src/shared/redlines'
 
 type Fns = {
-  layoutGrid: typeof layoutGrid; gridInk: typeof gridInk; measureBetween: typeof measureBetween; formatPx: typeof formatPx; placeChip: typeof placeChip
+  layoutGrid: typeof layoutGrid; gridInk: typeof gridInk; measureBetween: typeof measureBetween; formatPx: typeof formatPx; formatMeasure: typeof formatMeasure; placeChip: typeof placeChip
   describeRelation: typeof describeRelation
 }
 
@@ -24,6 +24,7 @@ describe('OVERLAY_FNS_JS', () => {
     const b = { left: 130, top: 80, right: 200, bottom: 120 }
     expect(fns.measureBetween(a, b)).toEqual(measureBetween(a, b))
     expect(fns.formatPx(12.5)).toBe(formatPx(12.5))
+    expect([fns.formatMeasure(24, 'rem', 16), fns.formatMeasure(12.5, 'px', 16)]).toEqual(['1.50 rem', '12.5'])
     const seg = { x1: 0, y1: 2, x2: 40, y2: 2, value: 40 }
     expect(fns.placeChip(seg, 30, 14, 800, 600)).toEqual(placeChip(seg, 30, 14, 800, 600))
     expect(fns.describeRelation(b, a, 'Header')).toBe(describeRelation(b, a, 'Header'))

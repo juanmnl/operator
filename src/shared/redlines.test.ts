@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { measureBetween, formatPx, placeChip, describeRelation, type Box } from './redlines'
+import { measureBetween, formatPx, formatMeasure, placeChip, describeRelation, type Box } from './redlines'
 
 const box = (left: number, top: number, right: number, bottom: number): Box => ({ left, top, right, bottom })
 
@@ -147,5 +147,25 @@ describe('self-contained, for the script injected into the page', () => {
     expect(rebuild(formatPx)(72.6667)).toBe('72.7')
     const seg = { x1: 780, y1: 200, x2: 790, y2: 200, value: 10 }
     expect(rebuild(placeChip)(seg, 30, 14, 800, 600)).toEqual(placeChip(seg, 30, 14, 800, 600))
+  })
+})
+
+describe('formatMeasure: a redline number in the project\'s unit', () => {
+  it('px follows formatPx', () => {
+    for (const v of [0, 12, 12.004, 12.5, 12.26, 1023.96]) expect(formatMeasure(v, 'px', 16)).toBe(formatPx(v))
+  })
+  it('rem divides by the root font size and shows two decimals with the unit', () => {
+    expect(formatMeasure(24, 'rem', 16)).toBe('1.50 rem')
+    expect(formatMeasure(16, 'rem', 16)).toBe('1.00 rem')
+    expect(formatMeasure(1, 'rem', 16)).toBe('0.06 rem')
+    expect(formatMeasure(25, 'rem', 10)).toBe('2.50 rem')
+    expect(formatMeasure(0, 'rem', 16)).toBe('0.00 rem')
+  })
+  it('a root size that is not a positive number counts as 16', () => {
+    for (const root of [0, -4, NaN]) expect(formatMeasure(24, 'rem', root)).toBe('1.50 rem')
+  })
+  it('is self-contained, so its source runs in the page', () => {
+    const copy = new Function(`return (${String(formatMeasure)})`)() as typeof formatMeasure
+    expect([copy(24, 'rem', 16), copy(12.5, 'px', 16)]).toEqual(['1.50 rem', '12.5'])
   })
 })

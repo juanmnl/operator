@@ -1,3 +1,4 @@
+import { coerceRedlineUnit, type RedlineUnit } from '../lib/preview-view'
 import { useEffect, useState, useCallback, useMemo, useRef, useReducer, useSyncExternalStore } from 'react'
 import { AgentSession, SavedSession, Project, ProjectPatch, Role, ProjectTask, SessionConfig, DispatchRecord, ArtifactReport, EffortLevel, GoneCheckout, OwedSubmission, McpPrint } from '../../shared/types'
 import { resolveProject } from '../lib/resolve-project'
@@ -7073,6 +7074,14 @@ export function DashboardView() {
   // hosts the page in the native inspect view while they are on (and pauses them in Annotate).
   const redlinesOn = activeLayout?.tools.redlines ?? false
   const toggleRedlines = useCallback(() => patchLayout({ tools: { redlines: !redlinesOn } }), [patchLayout, redlinesOn])
+  // Their unit is the project's, beside its grid; a lane with no project keeps it in memory.
+  const [looseRedlineUnit, setLooseRedlineUnit] = useState<RedlineUnit>('px')
+  useEffect(() => { setLooseRedlineUnit('px') }, [activeSessionId])
+  const redlineUnit = gridProjectId ? coerceRedlineUnit(gridProject?.previewRedlineUnit) : looseRedlineUnit
+  const changeRedlineUnit = useCallback((unit: RedlineUnit) => {
+    if (gridProjectId) updateProject(gridProjectId, { previewRedlineUnit: unit })
+    else setLooseRedlineUnit(unit)
+  }, [gridProjectId, updateProject])
   // Whether a measurement anchor is set in the page, for ⌘K's "Clear measurement anchor". The page
   // reports it through the preview panel; the main process reports false when overlays close or the
   // page navigates.
@@ -7570,7 +7579,8 @@ export function DashboardView() {
         onGridToggle={toggleGrid}
         onGridSpecChange={changeGridSpec}
         viewBandAsk={viewBandAsk}
-        redlines={{ on: redlinesOn }}
+        redlines={{ on: redlinesOn, unit: redlineUnit, savedTo: gridProject?.name ?? null }}
+        onRedlineUnitChange={changeRedlineUnit}
         onRedlinesToggle={toggleRedlines}
         onAnchorChange={setPreviewAnchored}
       />

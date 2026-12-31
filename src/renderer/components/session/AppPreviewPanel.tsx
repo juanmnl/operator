@@ -947,13 +947,14 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
   // the page cannot read Operator's CSS variables; `overlayTokens` changes with the theme.
   const overlayTokens = useOverlayTokens()
   const overlayGrid = grid?.on ? grid.spec : null
+  const redlineUnit = redlines?.unit ?? 'px'
   // After every open, because a close drops the configuration (electron/src/main/preview-inspect.ts).
   useEffect(() => {
     if (!hostUp) return
     window.operator.previewInspectConfigure?.({
-      scale: electronLive ? electronFit.scale : scale, inspect: inspecting, redlines: redlinesOn && !annotating, grid: overlayGrid, tokens: overlayTokens,
+      scale: electronLive ? electronFit.scale : scale, inspect: inspecting, redlines: redlinesOn && !annotating, redlineUnit, grid: overlayGrid, tokens: overlayTokens,
     })
-  }, [hostUp, pageKey, scale, electronLive, electronFit.scale, inspecting, redlinesOn, annotating, overlayGrid, overlayTokens])
+  }, [hostUp, pageKey, scale, electronLive, electronFit.scale, inspecting, redlinesOn, annotating, redlineUnit, overlayGrid, overlayTokens])
 
   const buildAnnotation = (d: NonNullable<typeof draft>): Annotation => ({
     id: d.id, xPct: d.xPct, yPct: d.yPct, wPct: d.wPct, hPct: d.hPct, note: d.note,
