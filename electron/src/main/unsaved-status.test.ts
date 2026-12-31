@@ -50,6 +50,37 @@ async function worktreeDone() {
   return res.result
 }
 
+// Review #6517 U3. The git in front of the real one keeps what git says on stderr: it names every
+// folder it could not open.
+it('the project page reads only the project\'s folder when the repository is the home folder', async () => {
+  const home = mkdtempSync(join(SANDBOX, 'home-'))
+  git(home, 'init', '-q', '-b', 'main')
+  const project = join(home, 'code', 'app')
+  const documents = join(home, 'Documents')
+  for (const dir of [project, documents]) mkdirSync(dir, { recursive: true })
+  writeFileSync(join(home, 'loose.txt'), 'x\n')
+  writeFileSync(join(project, 'new.txt'), 'x\n')
+  const bin = mkdtempSync(join(SANDBOX, 'bin-'))
+  const said = join(bin, 'said')
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\nexec '${realGit}' "$@" 2>>'${said}'\n`, { mode: 0o755 })
+  const path = process.env.PATH
+  chmodSync(documents, 0)
+  process.env.PATH = `${bin}:${path}`
+  try {
+    await wt.worktreeStatus(project)
+    expect(readFileSync(said, 'utf8')).toContain('Documents')
+    writeFileSync(said, '')
+    expect(await wt.folderStatus(project)).toMatchObject({ changes: 1 })
+    git(home, 'config', 'status.showUntrackedFiles', 'no')
+    expect(await wt.folderStatus(project)).toMatchObject({ changes: 0 })
+    expect(readFileSync(said, 'utf8')).not.toContain('Documents')
+  } finally {
+    process.env.PATH = path
+    chmodSync(documents, 0o755)
+  }
+})
+
 describe('new files that git is set to hide', () => {
   beforeEach(() => { hideNewFiles(); newFile(); expect(git(lane, 'status', '--porcelain')).toBe('') })
 

@@ -371,6 +371,17 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
   return { valid: true, branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length }
 }
 
+/** What the project page and the "Ready for review" notice show about a folder. It only informs, so it
+ *  follows the user's settings for `git status`, and it reads nothing outside the folder: a project
+ *  below a home folder that is kept in git would otherwise have all of it read, and macOS asks for
+ *  access to Documents (Review #6517 U3). Rejects when git does not answer in time. */
+export async function folderStatus(path: string): Promise<{ branch?: string; changes: number }> {
+  const porcelain = await diffGitOk(path, ['status', '--porcelain=v1', '--', '.'])
+  if (porcelain == null) return { changes: 0 }
+  const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  return { branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length }
+}
+
 /** `committed` and `uncommitted` say where a file's change is, and a file can have both. */
 interface FileChange { path: string; status: string; added: number; removed: number; committed?: boolean; uncommitted?: boolean; folderFiles?: number }
 export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string; baseMissing?: boolean; noRepo?: boolean; error?: string; moreFiles?: number; changedBack?: number; root?: string; newHidden?: 'setting' | 'home' }

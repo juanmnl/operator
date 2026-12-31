@@ -464,7 +464,7 @@ export function registerIpc(d: Deps): void {
     projectIdentity: async (path) => {
       const missing = !(await wt.pathExists(path))
       if (missing) return { dirty: 0, missing: true }
-      const info = await wt.worktreeStatus(path)
+      const info = await wt.folderStatus(path)
       return { branch: info.branch, dirty: info.changes, missing: false }
     },
 

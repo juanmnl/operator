@@ -15,7 +15,7 @@ import type { SavedSession } from '../../../src/shared/types'
 
 const SANDBOX = realpathSync(mkdtempSync(join(tmpdir(), 'operator-close-lane-')))
 process.env.OPERATOR_DIR = join(SANDBOX, 'home')
-const { UnsavedWorkError, commitAll, createWorktree, pathExists, worktreeStatus } = await import('./worktree')
+const { UnsavedWorkError, commitAll, createWorktree, folderStatus, pathExists, worktreeStatus } = await import('./worktree')
 const { removeWorktreeDurably } = await import('./worktree-reap')
 const { default: App } = await import('../../../src/renderer/App')
 afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
@@ -58,6 +58,7 @@ beforeEach(async () => {
     sessionPorts: async () => [],
     pendingReleases: async () => [],
     pathExists, worktreeStatus,
+    projectIdentity: (path: string) => folderStatus(path).then((s) => ({ branch: s.branch, dirty: s.changes, missing: false })),
     worktreeCommit: (path: string, message: string) => commitAll(path, message).then((sha) => ({ ok: true, sha }), (e) => ({ ok: false, error: String(e) })),
     worktreeRemove: (path: string, source: string) => removeWorktreeDurably(path, source).then(() => ({ ok: true }), (e) => ({ ok: false, error: String(e), left: e instanceof UnsavedWorkError ? e.left : undefined })),
   })
@@ -87,6 +88,20 @@ async function closeLane(done: () => boolean) {
   for (const end = Date.now() + 20_000; !done() && Date.now() < end;) await settle(50)
 }
 const toasts = () => (host.querySelector('[data-toast-stack]')?.textContent ?? '').replace(/\u00a0/g, ' ')
+
+it('"Ready for review" counts what the user\'s git setting shows', async () => {
+  const turnEnds = async () => {
+    for (const phase of ['running', 'waiting']) {
+      await act(async () => { (window as unknown as { __mockPhase: (id: string, p: object) => void }).__mockPhase('s-code', { phase, lastActivityAt: new Date().toISOString() }) })
+      await settle(700)
+    }
+  }
+  await turnEnds()
+  expect(toasts()).not.toContain('Ready for review')
+  writeFileSync(join(lane, 'a.txt'), 'edited\n')
+  await turnEnds()
+  expect(toasts()).toContain(`1 change on ${branch}`)
+}, 60_000)
 
 describe('closing a lane whose only change is a new file that git is set to hide', () => {
   it('commits the file on the branch, then removes the folder', async () => {
