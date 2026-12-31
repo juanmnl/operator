@@ -11,7 +11,10 @@
 // matched server would take a slot for hours. A known run put in the background with `&` ends by itself,
 // so it may match; it keeps the slot until it ends, which is right.
 //
-// Pure apart from `readScripts`, which the caller supplies to look up package.json scripts.
+// A shell script file (`bash suite.sh`) is read and judged like the line itself, one level deep: a script that
+// such a file starts is not read. A shell function is judged where it is called, with the call's arguments.
+//
+// Pure apart from `HeavyDeps`, which the caller supplies to look up package.json and script files.
 
 // ---- The patterns. This is the only place they are listed. ------------------------------------
 
@@ -67,36 +70,55 @@ export const HEAVY_TOOLS: Readonly<Record<string, Tool>> = {
   'electron-builder': { sub: ['', 'build'], not: /^(--help|-h|--version)$/, filesNarrow: false },
 }
 
+/** The tools above started as a file with `node`: `node node_modules/vitest/vitest.mjs run`. Only from
+ *  node_modules, because a project's own `vite.js` can be anything. */
+const TOOL_FILE = /(?:^|\/)node_modules\/(?:.*\/)?(?:(vitest|jest|tsc|vue-tsc|vite|next|astro|electron-vite|playwright|eslint|prettier)(?:\.[cm]?js)?|(playwright|electron-builder)\/cli\.js)$/
+
+/** A run over named test files takes no slot, up to this many. Vitest and Jest start a process for each file,
+ *  up to their limit, so a longer list costs as much as a full run while it lasts. */
+export const FILES_WITHOUT_SLOT = 5
+const PER_FILE_PROCESS = new Set(['vitest', 'jest'])
+
+/** Shell script files by name. `bash x` is read whatever its name is. */
+const SHELL_FILE = /\.(sh|bash|zsh)$/
+
 /** Flags of the tools above that take the next word as their value, so that word is not a file. */
-const VALUE_FLAG = /^(-c|--config|--project|-p|-r|--root|--dir|--reporter|--pool|--environment|--outputFile|--maxWorkers|--minWorkers|--testTimeout|--hookTimeout|--retry|--bail|--shard|--mode|-t|--testNamePattern|--outDir|--target|--module|--moduleResolution|--lib|--jsx|--types|--rootDir|--coverage\.[\w.]+|--poolOptions\.[\w.]+)$/
+const VALUE_FLAG = /^(-c|--config|--project|-p|-r|--root|--dir|--reporter|--pool|--environment|--outputFile|--maxWorkers|--minWorkers|--testTimeout|--hookTimeout|--retry|--bail|--shard|--mode|--exclude|-t|--testNamePattern|--outDir|--target|--module|--moduleResolution|--lib|--jsx|--types|--rootDir|--coverage\.[\w.]+|--poolOptions\.[\w.]+)$/
 
 /** Commands that end by themselves in seconds and start nothing that stays. */
 const QUICK = new Set((
-  ': [ [[ awk basename break cat cd chmod cmp continue cp createdb cut date df diff dirname dropdb du echo egrep env exit export false fgrep ' +
-  'file find grep head jq kill ln local ls md5 md5sum mkdir mktemp mv nl paste pgrep printf ps psql pwd read readlink realpath rev rg ' +
-  'rm rmdir sed seq set shasum shopt setopt sort stat sysctl tail tee test tar touch tr true type uname uniq unlink unset unsetopt uptime wait wc which'
+  ': [ [[ awk basename break cat cd chmod cmp continue cp createdb cut date declare df diff dirname dropdb du echo egrep env exit export false fgrep ' +
+  'file find grep head jq kill ln local ls lsof md5 md5sum mkdir mktemp mv nl paste pgrep pkill printf ps psql pwd read readlink readonly realpath return rev rg ' +
+  'rm rmdir sed seq set shasum shift shopt setopt sort stat sysctl tail tee test tar touch tr trap true type typeset uname uniq unlink unset unsetopt uptime wait wc which'
 ).split(' '))
 
+/** Programs that only run the one after them, and their flags that take a value where they differ. */
+const WRAPPERS = new Set(['env', 'cross-env', 'nice', 'caffeinate', 'command', 'timeout', 'gtimeout', 'nohup', 'time', 'taskpolicy', 'xargs'])
+const WRAPPER_VALUE: Readonly<Record<string, RegExp>> = { xargs: /^-[nPILEJRSs]$/, taskpolicy: /^-[cdgt]$/, time: /^-o$/, nohup: /^$/ }
+const SYSTEM_BIN = /^\/(?:usr\/|usr\/local\/|opt\/homebrew\/)?s?bin\/(?=[^/]+$)/
+
 /** Words the hook's shell looks for before it starts Node at all (heavy-slots.ts). Every pattern above has
- *  to contain one of them, which heavy-run.test.ts checks. */
-export const PREFILTER = ['vitest', 'jest', 'tsc', 'playwright', 'vite', 'next', 'astro', 'electron-builder', 'test', 'build', 'typecheck', 'type-check', 'check-types', 'check:types', 'e2e'] as const
+ *  to contain one of them, which heavy-run.test.ts checks. The last three are for script files: `bash x` with
+ *  another name is seen only when the line has one of the other words. */
+export const PREFILTER = ['vitest', 'jest', 'tsc', 'playwright', 'vite', 'next', 'astro', 'electron-builder', 'test', 'build', 'typecheck', 'type-check', 'check-types', 'check:types', 'e2e', '.sh', '.bash', '.zsh'] as const
 
 // ---- Reading a command line ---------------------------------------------------------------------
 
-/** Text, or null for a part whose value is not known here (an unset variable, a command's output). */
-type Part = { lit: string } | { name: string } | null
+/** Text, a variable, a command substitution, or null for a part whose value is not known here. */
+type Part = { lit: string } | { name: string } | { sub: string } | null
 interface Word { parts: Part[] }
-type Token = { word: Word } | { op: string }
+/** `heredoc` gets its text when the line that names it has ended. `writes`: a redirection of stdout to a file. */
+type Token = { word: Word } | { op: string; writes?: 'over' | 'more' } | { heredoc: { text: string } }
 
 class Unreadable extends Error {}
 
 const OPS = ['&&', '||', ';;', '|&', ';', '|', '&', '(', ')', '\n']
 
 /** Split shell text into words and operators. Throws `Unreadable` for syntax it does not handle, which the
- *  caller turns into "no match". Command substitutions are pushed to `nested` as text. */
-function tokenize(src: string, nested: string[]): Token[] {
+ *  caller turns into "no match". */
+function tokenize(src: string): Token[] {
   const out: Token[] = []
-  const heredocs: Array<{ tag: string; strip: boolean }> = []
+  const heredocs: Array<{ tag: string; strip: boolean; into: { text: string } }> = []
   let parts: Part[] | null = null
   let i = 0
   const lit = (s: string) => {
@@ -119,15 +141,19 @@ function tokenize(src: string, nested: string[]): Token[] {
     }
     if (rest.startsWith('$(')) {
       const close = matchClose(src, i + 1, '(', ')')
-      nested.push(src.slice(i + 2, close))
-      i = close + 1; (parts ??= []).push(null); return
+      ;(parts ??= []).push({ sub: src.slice(i + 2, close) })
+      i = close + 1; return
     }
     if (rest.startsWith('${')) {
       const close = matchClose(src, i + 1, '{', '}')
       if (/[`$]/.test(src.slice(i + 2, close))) throw new Unreadable()
       i = close + 1; (parts ??= []).push(null); return
     }
-    if (/^\$[?!#@*$\-0-9]/.test(rest)) { (parts ??= []).push(null); i += 2; return }
+    if (/^\$[@*0-9]/.test(rest)) { (parts ??= []).push({ name: rest[1] === '*' ? '@' : rest[1] }); i += 2; return }
+    if (/^\$[?!#$-]/.test(rest)) { (parts ??= []).push(null); i += 2; return }
+    // `$'…'` with its escapes. What it spells is not worked out.
+    const ansi = /^\$'(?:[^'\\]|\\[\s\S])*'/.exec(rest)
+    if (ansi) { (parts ??= []).push(null); i += ansi[0].length; return }
     if (rest.startsWith("$'") || rest.startsWith('$"')) throw new Unreadable()
     lit('$'); i++
   }
@@ -147,7 +173,7 @@ function tokenize(src: string, nested: string[]): Token[] {
       lit(''); i++
       while (src[i] !== '"') {
         if (i >= src.length || src[i] === '`') throw new Unreadable()
-        if (src[i] === '\\') { lit(src[i + 1] ?? ''); i += 2 } else if (src[i] === '$') dollar()
+        if (src[i] === '\\') { lit(src[i + 1] ?? ''); i += 2 } else if (src[i] === '$' && !/['"]/.test(src[i + 1] ?? '')) dollar()
         else { lit(src[i]); i++ }
       }
       i++; continue
@@ -170,11 +196,13 @@ function tokenize(src: string, nested: string[]): Token[] {
       if (redirect[0].startsWith('<<') && redirect[0] !== '<<<') {
         const tag = /^[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/.exec(src.slice(i))
         if (!tag) throw new Unreadable()
-        heredocs.push({ tag: tag[1] ?? tag[2] ?? tag[3], strip: redirect[0] === '<<-' })
+        const into = { text: '' }
+        heredocs.push({ tag: tag[1] ?? tag[2] ?? tag[3], strip: redirect[0] === '<<-', into })
+        out.push({ heredoc: into })
         i += tag[0].length
         continue
       }
-      out.push({ op: 'redirect' })
+      out.push({ op: 'redirect', writes: fd !== null && fd !== '1' ? undefined : /^(&?>|>\|)$/.test(redirect[0]) ? 'over' : /^&?>>$/.test(redirect[0]) ? 'more' : undefined })
       continue
     }
 
@@ -192,6 +220,7 @@ function tokenize(src: string, nested: string[]): Token[] {
             const line = src.slice(i, nl < 0 ? src.length : nl)
             i = nl < 0 ? src.length : nl + 1
             if ((h.strip ? line.replace(/^\t+/, '') : line) === h.tag) break
+            h.into.text += `${line}\n`
           }
         }
       }
@@ -235,6 +264,8 @@ export interface HeavyDeps {
   readPackage(dir: string): PackageInfo | null
   /** Directories directly under `dir`, for a workspace pattern such as `apps/*`. */
   listDirs(dir: string): readonly string[]
+  /** The text of a script file. Null when it cannot be read or is too large to be one. */
+  readScript?(path: string): string | null
 }
 
 /** `heavy`: a full run. `quick`: ends soon. `other`: a program not known here. `stays`: keeps running, or
@@ -251,36 +282,71 @@ interface Context {
    *  the lane closes. Only programs known to end are accepted then: nothing on the strength of a script's or
    *  a file's name, and `vitest` only as `vitest run`. */
   background: boolean
+  /** Inside a shell script file: a script that it starts is not read. */
+  inFile: boolean
+  /** Commands that may still be judged, so that functions calling functions cannot take long. */
+  budget: { left: number }
+}
+
+/** The shell a piece of text runs in, as far as it is known. Changes while the text is read. */
+interface Shell {
+  dir: string | null
+  vars: Map<string, string>
+  /** `$1`, `$2`, … Null when they are not known. */
+  args: ReadonlyArray<string | null> | null
+  functions: Map<string, Token[]>
+  /** Files this line has written, by path: their text, or null when it is not known. */
+  written: Map<string, string | null>
 }
 
 /** Does this Bash command contain a full test, typecheck, build or Playwright run, and nothing that may
  *  keep running? Never throws. */
 export function isHeavyCommand(command: string, cwd: string, deps: HeavyDeps, background = false): boolean {
-  try { return classify(command, cwd, new Map(), { deps, depth: 0, named: false, background }) === 'heavy' } catch { return false }
+  try { return classify(command, cwd, new Map(), { deps, depth: 0, named: false, background, inFile: false, budget: { left: 2000 } }) === 'heavy' } catch { return false }
 }
 
-function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, ctx: Context): Verdict {
+function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, ctx: Context, args: Shell['args'] = null): Verdict {
+  return judge(tokenize(src), { dir: cwd, vars: new Map(outer), args, functions: new Map(), written: new Map() }, ctx)
+}
+
+const isWord = (t: Token | undefined, is: string): boolean => !!t && 'word' in t && t.word.parts.length === 1 && (t.word.parts[0] as { lit?: string } | null)?.lit === is
+const isOp = (t: Token | undefined, is: string): boolean => !!t && 'op' in t && t.op === is
+
+function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
   const { deps, depth } = ctx
   if (depth > MAX_DEPTH) return 'stays'
-  const nested: string[] = []
-  const tokens = tokenize(src, nested)
-  const vars = new Map(outer)
-  let dir = cwd
   let heavy = false
   let unknown = false
   const dirs: Array<string | null> = []
   let words: Word[] = []
+  /** The word after a redirection, and what that redirection does. */
   let skipNext = false
+  let writes: 'over' | 'more' | undefined
+  let target: { path: string; more: boolean } | null = null
+  let heredoc: { text: string } | null = null
 
   const text = (w: Word): string | null => {
     let s = ''
     for (const p of w.parts) {
-      const v = p === null ? null : 'lit' in p ? p.lit : vars.get(p.name) ?? null
+      let v: string | null
+      if (p === null || 'sub' in p) v = null
+      else if ('lit' in p) v = p.lit
+      else if (/^[1-9]$/.test(p.name)) v = sh.args ? sh.args[Number(p.name) - 1] ?? (sh.args.length < Number(p.name) ? '' : null) : null
+      else v = sh.vars.get(p.name) ?? null
       if (v === null) return null
       s += v
     }
     return s
   }
+  /** `"$@"` is as many words as there are arguments. */
+  const expand = (w: Word): Array<string | null> => {
+    const parts = w.parts.filter((p) => p === null || !('lit' in p) || p.lit !== '')
+    const only = parts.length === 1 ? parts[0] : null
+    return only && 'name' in only && only.name === '@' && sh.args ? [...sh.args] : [text(w)]
+  }
+  /** The commands in a word's `$(…)`. */
+  const substitutions = (w: Word): boolean => w.parts.every((p) =>
+    p === null || !('sub' in p) || note(judge(tokenize(p.sub), { ...sh, vars: new Map(sh.vars) }, { ...ctx, depth: depth + 1 })))
   /** False when the line cannot match any more, whatever follows. */
   const note = (v: Verdict): boolean => {
     if (v === 'heavy') heavy = true
@@ -290,10 +356,14 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
   const flush = (): boolean => {
     const cmd = words
     words = []
-    return !cmd.length || note(simple(cmd))
+    if (target) sh.written.set(target.path, heredoc && !target.more && cmd.length === 1 && text(cmd[0]) === 'cat' ? heredoc.text : null)
+    target = heredoc = null
+    return !cmd.length || (cmd.every(substitutions) && note(simple(cmd)))
   }
-  const simple = (cmd: Word[]): Verdict => {
-    let argv: Array<string | null> = cmd.map(text)
+  const simple = (all: Word[]): Verdict => {
+    if (--ctx.budget.left < 0) throw new Unreadable()
+    let cmd = all.flatMap((w) => expand(w).map(() => w))
+    let argv = all.flatMap(expand)
     // Words that come before a command without being one.
     while (argv.length && ['do', 'then', 'else', 'elif', 'if', '!', '{', 'time'].includes(argv[0] ?? '')) { argv = argv.slice(1); cmd = cmd.slice(1) }
     // Leading assignments. A value that is known is kept, so `D=/x; cd $D` can be followed.
@@ -302,37 +372,48 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
       const m = first && 'lit' in first ? /^([A-Za-z_]\w*)\+?=/.exec(first.lit) : null
       if (!m) break
       const value = argv[0]
-      if (cmd.length === 1 && value !== null && !m[0].endsWith('+=')) vars.set(m[1], value.slice(m[0].length))
-      else if (cmd.length === 1) vars.delete(m[1])
+      if (cmd.length === 1 && value !== null && !m[0].endsWith('+=')) sh.vars.set(m[1], value.slice(m[0].length))
+      else if (cmd.length === 1) sh.vars.delete(m[1])
       argv = argv.slice(1); cmd = cmd.slice(1)
     }
     if (!argv.length) return 'quick'
     return run(argv)
   }
   const run = (argv: Array<string | null>): Verdict => {
-    const name = argv[0]
+    // `/usr/bin/grep` is grep.
+    const name = argv[0]?.replace(SYSTEM_BIN, '') ?? null
     if (name === null) return 'other'
     const args = argv.slice(1)
+    const body = sh.functions.get(name)
+    if (body) {
+      const outer = sh.args
+      sh.args = args
+      try { return judge(body, sh, { ...ctx, depth: depth + 1 }) } finally { sh.args = outer }
+    }
     if (['done', 'fi', '}', 'for'].includes(name)) return 'quick'
     if (name === 'cd') {
       const to = args.find((a) => a !== '--')
-      dir = typeof to === 'string' && to !== '-' ? resolveDir(dir, to) : null
+      sh.dir = typeof to === 'string' && to !== '-' ? resolveDir(sh.dir, to) : null
       return 'quick'
     }
-    if (name === 'export') {
+    if (['export', 'local', 'declare', 'typeset', 'readonly'].includes(name)) {
       for (const a of args) {
         const m = a === null ? null : /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(a)
-        if (m) vars.set(m[1], m[2])
+        if (m) sh.vars.set(m[1], m[2])
       }
       return 'quick'
     }
+    if (name === 'shift') { sh.args = sh.args && sh.args.slice(Number(args[0] ?? 1) || 0); return 'quick' }
+    if (name === 'set' && args.includes('--')) { sh.args = null; return 'quick' }
     // Programs that only run another one.
-    if (name === 'env' || name === 'cross-env' || name === 'nice' || name === 'caffeinate' || name === 'command' || name === 'timeout' || name === 'gtimeout') {
+    if (name === 'command' && /^-[vV]$/.test(args[0] ?? '')) return 'quick'
+    if (WRAPPERS.has(name)) {
+      const takesValue = WRAPPER_VALUE[name] ?? /^(-n|-k|-s|--signal|--kill-after|-u)$/
       let k = 0
       while (k < args.length) {
         const a = args[k]
         if (a === null) return 'other'
-        if (/^(-n|-k|-s|--signal|--kill-after|-u)$/.test(a)) k += 2
+        if (takesValue.test(a)) k += 2
         else if (a.startsWith('-') || /^[A-Za-z_]\w*=/.test(a)) k++
         else break
       }
@@ -342,7 +423,8 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
     if (name === 'git') return args[0] === 'daemon' || args[0] === 'gui' || args[0] === 'instaweb' ? 'other' : 'quick'
     if (name === 'tail') return args.some((a) => a === null || /^(-\w*[fF]\w*|--follow.*|--retry)$/.test(a)) ? 'other' : 'quick'
     if (name === 'node' || name === 'tsx') return nodeRun(args)
-    if (name === 'bash' || name === 'sh' || name === 'zsh') return scriptFile(args)
+    if (name === 'bash' || name === 'sh' || name === 'zsh') return shellRun(args)
+    if (name === '.' || name === 'source') return shellScript(args) ?? 'other'
     // Inline code and code on stdin. A script file could be a server (`-m http.server` is one).
     if (name === 'python3' || name === 'python') return ['-c', '-'].includes(args.find((a) => a !== '-I' && a !== '-u') ?? '') ? 'quick' : scriptFile(args)
     if (name === 'perl') return args.some((a) => a !== null && /^-\w*e$/.test(a)) ? 'quick' : 'other'
@@ -368,7 +450,31 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
       if (args[k] === '--test') return 'quick'
       k += /^(-r|--require|--import|--loader|--env-file)$/.test(args[k] ?? '') ? 2 : 1
     }
+    const found = TOOL_FILE.exec(args[k] ?? '')
+    if (found) return tool([found[1] ?? found[2], ...args.slice(k + 1)])
     return scriptFile(args.slice(k))
+  }
+  /** bash, sh or zsh: `-c` with its text, or a script file. */
+  const shellRun = (args: Array<string | null>): Verdict => {
+    let k = 0
+    while (k < args.length && /^[-+][A-Za-z-]/.test(args[k] ?? '')) {
+      if (/^-[a-z]*c$/.test(args[k] ?? '')) {
+        const src = args[k + 1]
+        return typeof src === 'string' ? classify(src, sh.dir, sh.vars, { ...ctx, depth: depth + 1 }, args.slice(k + 3)) : 'other'
+      }
+      k += /^[-+][a-z]*o$/.test(args[k] ?? '') ? 2 : 1
+    }
+    const read = shellScript(args.slice(k))
+    // The name still counts where it did before the file was read: in a script named for a build or a test.
+    return read === null || read === 'other' ? scriptFile(args.slice(k)) : read
+  }
+  /** A shell script file, judged by its text. Null when that is not known. */
+  const shellScript = ([file, ...args]: Array<string | null>): Verdict | null => {
+    const path = ctx.inFile || typeof file !== 'string' ? null : resolveDir(sh.dir, file)
+    if (path === null) return null
+    const body = sh.written.has(path) ? sh.written.get(path) ?? null : deps.readScript?.(path) ?? null
+    if (body === null) return null
+    try { return classify(body, sh.dir, sh.vars, { ...ctx, depth: depth + 1, named: false, inFile: true }, args) } catch { return 'other' }
   }
   /** A script file with its arguments. Its text is not read, so it counts only inside a script whose name says
    *  what it is for, and only when the file is a helper in `scripts/` or is named for a build, test or check.
@@ -381,9 +487,10 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
     return /(^|\/)scripts?\//.test(file) || words.some((w) => ONE_SHOT_FILE.test(w)) ? 'quick' : 'other'
   }
   const tool = (argv: Array<string | null>): Verdict => {
-    if (argv[0] === 'tsx') return nodeRun(argv.slice(1))
     // The program may be given by path (`node_modules/.bin/vitest`, `$R/node_modules/.bin/vite`).
     const base = argv[0]?.split('/').pop() ?? ''
+    if (base === 'tsx') return nodeRun(argv.slice(1))
+    if (SHELL_FILE.test(base)) return shellRun(argv)
     if (LINTERS.has(base)) return argv.some((a) => a !== null && a.startsWith('-') && stays(a)) ? 'stays' : 'quick'
     if (FILE_HELPERS.has(base)) return 'quick'
     if (ONE_SHOT.has(base)) {
@@ -398,26 +505,26 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
     if (!hasSub && !t.sub.includes('')) return 'other'
     // Without `run`, a project's own configuration can make Vitest watch.
     if (ctx.background && base === 'vitest' && !hasSub) return 'other'
-    return narrowed(hasSub ? args.slice(1) : args, t)
+    return narrowed(hasSub ? args.slice(1) : args, t, PER_FILE_PROCESS.has(base))
   }
   /** The run's own arguments: is it still the full run? A run over some files ends soon, so it neither
    *  matches nor stops the rest of the line from matching. */
-  const narrowed = (args: Array<string | null>, t: Pick<Tool, 'not' | 'filesNarrow'>): Verdict => {
-    let files = false
+  const narrowed = (args: Array<string | null>, t: Pick<Tool, 'not' | 'filesNarrow'>, perFile: boolean): Verdict => {
+    let files = 0
     for (let k = 0; k < args.length; k++) {
       const a = args[k]
-      if (a === null) { files = true; continue }
+      if (a === null) { files++; continue }
       if (t.not.test(a.split('=')[0]) && !/=false$/.test(a)) return /^(--changed|-o|--onlyChanged|--findRelatedTests|--list|--listTests|--listFilesOnly|--showConfig|--help|-h|--version|-v)$/.test(a.split('=')[0]) ? 'quick' : 'stays'
       if (VALUE_FLAG.test(a)) { k++; continue }
       // `.` is everything, and `--pretty false` is a flag's value.
-      if (!a.startsWith('-') && !['.', './', 'true', 'false'].includes(a)) files = true
+      if (!a.startsWith('-') && !['.', './', 'true', 'false', ''].includes(a)) files++
     }
     if (!files || !t.filesNarrow) return 'heavy'
     // `vitest watch`, `vitest dev` and the like read as a file name here.
-    return args.some((a) => a !== null && /^(watch|dev|bench|init|ui)$/.test(a)) ? 'stays' : 'quick'
+    return args.some((a) => a !== null && /^(watch|dev|bench|init|ui)$/.test(a)) ? 'stays' : perFile && files > FILES_WITHOUT_SLOT ? 'heavy' : 'quick'
   }
   const packageManager = (pm: string, args: Array<string | null>): Verdict => {
-    let at = dir
+    let at = sh.dir
     let workspace: string | null = null
     const rest: Array<string | null> = []
     let script: string | null = null
@@ -456,7 +563,7 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
     if (body === null) return pkg && pm !== 'npm' ? tool([script, ...rest]) : 'stays'
     if (STAYING_NAME.test(script)) return 'stays'
     const named = ctx.named || HEAVY_SCRIPT.test(script)
-    const judge = (src: string): Verdict => { try { return classify(src, at, vars, { ...ctx, depth: depth + 1, named }) } catch { return 'stays' } }
+    const judge = (src: string): Verdict => { try { return classify(src, at, sh.vars, { ...ctx, depth: depth + 1, named }) } catch { return 'stays' } }
     // `pre<name>` and `post<name>` run with it, so they have to end too. They get none of its arguments.
     let around: Verdict = 'quick'
     for (const other of [`pre${script}`, `post${script}`]) {
@@ -471,37 +578,72 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
     if (inner !== 'heavy') return inner === 'quick' ? around : 'stays'
     if (rest.some((a) => a !== null && stays(a))) return 'stays'
     // Arguments passed on to it can narrow it, or turn it into a watcher.
-    const own = narrowed(rest, { not: /^(--debug|--help|-h|--list|--changed)$/, filesNarrow: true })
+    const own = narrowed(rest, { not: /^(--debug|--help|-h|--list|--changed)$/, filesNarrow: true }, true)
     return own === 'quick' ? around : own
   }
 
-  for (const t of tokens) {
+  /** `tokens[k]` is where the body of a function should start. Returns where it ends, or -1. */
+  const define = (name: string | null, k: number): number => {
+    while (isOp(tokens[k], '\n')) k++
+    if (name === null || !isWord(tokens[k], '{')) return -1
+    let open = 1
+    let end = k + 1
+    for (; end < tokens.length; end++) {
+      if (isWord(tokens[end], '{')) open++
+      if (isWord(tokens[end], '}') && --open === 0) break
+    }
+    if (open) return -1
+    sh.functions.set(name, tokens.slice(k + 1, end))
+    words = []
+    return end
+  }
+
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k]
+    if ('heredoc' in t) { heredoc = t.heredoc; continue }
     if ('word' in t) {
-      if (skipNext) { skipNext = false; continue }
+      if (skipNext) {
+        skipNext = false
+        if (!substitutions(t.word)) return 'stays'
+        const path = writes ? text(t.word) : null
+        const full = path === null ? null : resolveDir(sh.dir, path)
+        if (full !== null) target = { path: full, more: writes === 'more' }
+        continue
+      }
+      // `function name {`
+      if (words.length === 2 && text(words[0]) === 'function' && isWord(t, '{')) {
+        k = define(text(words[1]), k)
+        if (k < 0) return 'other'
+        continue
+      }
       words.push(t.word)
       continue
     }
-    if (t.op === 'redirect') { skipNext = true; continue }
+    if (t.op === 'redirect') { skipNext = true; writes = t.writes; continue }
     skipNext = false
     if (t.op === ';;') return 'other'
     if (t.op === '(') {
-      // `name()` defines a function; `(` after a word is not a subshell either.
+      // `name() {`: judged where it is called.
+      const named = words.length === 1 || (words.length === 2 && text(words[0]) === 'function')
+      if (named && isOp(tokens[k + 1], ')')) {
+        k = define(text(words[words.length - 1]), k + 2)
+        if (k < 0) return 'other'
+        continue
+      }
+      // `(` after a word is not a subshell either.
       if (words.some((w) => !['do', 'then', 'else', 'if', '!', 'time'].includes(text(w) ?? ''))) return 'other'
       words = []
-      dirs.push(dir)
+      dirs.push(sh.dir)
       continue
     }
     if (!flush()) return 'stays'
     if (t.op === ')') {
       if (!dirs.length) return 'other'
-      dir = dirs.pop() ?? null
+      sh.dir = dirs.pop() ?? null
     }
   }
   if (!flush()) return 'stays'
   if (dirs.length) return 'other'
-  for (const n of nested) {
-    if (!note(classify(n, dir, vars, { ...ctx, depth: depth + 1 }))) return 'stays'
-  }
   if (unknown) return 'other'
   return heavy ? 'heavy' : 'quick'
 }
