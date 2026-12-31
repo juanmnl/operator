@@ -1,7 +1,7 @@
 // The renderer's half of "Capture lane output", against a real xterm.
 import { describe, it, expect, afterEach } from 'vitest'
 import { Terminal } from '@xterm/xterm'
-import type { LaneCaptureRequest } from '../../shared/types'
+import type { LaneCaptureRequest, LaneCaptureResult } from '../../shared/types'
 import { captureLane, readPane, unparsedChars } from './lane-capture'
 import { registerTerminal, unregisterTerminal } from './terminal-registry'
 import { createHiddenOutputBuffer } from './hidden-output'
@@ -97,6 +97,23 @@ describe('a lane that is printing', () => {
     const r = await captureLane('t1', 'Code', 60)
     on = false
     expect(sent[0].pane!.unparsedChars).toBeGreaterThan(0)
-    expect(r!.unparsed).toBe(sent[0].pane!.unparsedChars)
+    expect(r).toMatchObject({ unparsed: sent[0].pane!.unparsedChars })
+  })
+
+  it('and is closed during the wait: says so, unless main still had something', async () => {
+    const run = async (result: LaneCaptureResult | null) => {
+      const t = make()
+      register(t)
+      ;(window.operator as { captureLaneOutput: unknown }).captureLaneOutput = async () => result
+      t.write('x')
+      const r = captureLane('t1', 'Code', 50)
+      unregisterTerminal('t1'); t.dispose()
+      return r
+    }
+    expect(await run(null)).toBe('closed')
+    expect(await run({ dir: '/d', rawOutputGone: false })).toEqual({ dir: '/d', rawOutputGone: false, unparsed: 0 })
+    // A lane that had no pane to begin with is another case.
+    ;(window.operator as { captureLaneOutput: unknown }).captureLaneOutput = async () => null
+    expect(await captureLane('suspended:1', 'Code')).toBeNull()
   })
 })

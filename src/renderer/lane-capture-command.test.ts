@@ -5,7 +5,7 @@ import { installMockBridge } from '../../dev/mock-bridge'
 import type { LaneCaptureRequest, LaneCaptureResult } from '../shared/types'
 import App from './App'
 import { PARSE_WAIT_MS } from './lib/lane-capture'
-import { getTerminal } from './lib/terminal-registry'
+import { getPane, getTerminal, registerTerminal, unregisterTerminal } from './lib/terminal-registry'
 
 // "Capture lane output" in the whole app, over the mock bridge: the command must read the focused
 // lane and change nothing about it. Every bridge call made meanwhile is recorded.
@@ -126,6 +126,22 @@ describe('Capture lane output', () => {
     expect(captures()[0].pane!.unparsedChars).toBeGreaterThan(0)
     expect(toasts().some((t) => t.includes('still printing, so its newest rows are only in history.bin'))).toBe(true)
     expect(named(...TOUCHES)).toEqual([])
+  }, 30_000)
+
+  it('a lane closed while the capture waits: says that, and not that it never had a terminal', async () => {
+    await run()
+    const tid = captures()[0].terminalId
+    result = async () => null
+    const pane = getPane(tid)!
+    pane.term.write('x')
+    calls.length = 0
+    await act(async () => { menu('capture-lane-output'); unregisterTerminal(tid) })
+    await settle()
+    registerTerminal(tid, pane.term, pane)
+    const all = toasts().join('\n')
+    expect(all).toContain('The lane was closed during the capture')
+    expect(all).not.toContain('Nothing to capture')
+    expect(named('revealPath')).toEqual([])
   }, 30_000)
 
   it('says so when there is nothing to capture, or it failed, and reveals nothing', async () => {

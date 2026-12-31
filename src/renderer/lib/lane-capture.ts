@@ -64,12 +64,14 @@ export function readPane(term: Terminal, state: { active: boolean; heldOutput: s
 
 /** Capture a lane. A lane suspended while the app runs still has its pane, but main has dropped its bytes
  *  (`rawOutputGone`). Null when there is neither: a lane restored as suspended after a restart.
+ *  'closed' when the lane was closed during the wait and main has nothing left either.
  *  `unparsed` is above 0 when the lane was still printing and its newest rows are only in history.bin. */
-export async function captureLane(terminalId: string, lane: string, waitMs = PARSE_WAIT_MS): Promise<LaneCaptureResult & { unparsed: number } | null> {
+export async function captureLane(terminalId: string, lane: string, waitMs = PARSE_WAIT_MS): Promise<LaneCaptureResult & { unparsed: number } | 'closed' | null> {
   const before = getPane(terminalId)
   if (before) await parsed(before.term, waitMs)
   const pane = getPane(terminalId) // closed meanwhile, or not
   const read = pane ? readPane(pane.term, { active: pane.isActive(), heldOutput: pane.heldOutput() }) : null
   const result = await window.operator.captureLaneOutput?.({ terminalId, lane, pane: read })
-  return result ? { ...result, unparsed: read?.unparsedChars ?? 0 } : null
+  if (!result) return before && !pane ? 'closed' : null
+  return { ...result, unparsed: read?.unparsedChars ?? 0 }
 }
