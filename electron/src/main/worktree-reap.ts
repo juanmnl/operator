@@ -31,7 +31,7 @@ import type { WorktreeQuickEntry } from '../../../src/shared/types'
 import { checkoutsText } from '../../../src/shared/checkouts'
 import { submoduleCommitCount, submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import {
-  appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, provePairing, readOnly, regularFile,
+  appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, plainInside, provePairing, readOnly, regularFile,
   checkoutInside, insideWords, removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unpushedInSubmodules, unsavedStatus, UnsavedWorkError, type Nesting, type FileReader, type Provenance,
 } from './worktree'
 
@@ -513,6 +513,10 @@ const gitRaw = async (cwd: string, asked: string[]): Promise<string | null> => {
   }
 }
 
+/** For the commands that look at the files of a worktree: null as well when a repository inside it must not
+ *  be read (`plainInside`). */
+const gitFiles = (path: string, args: string[]): Promise<string | null> => plainInside(path).then(() => gitRaw(path, args), () => null)
+
 // ── provably non-work dirt (G2 in dev/results/worktree-cleanup-audit-2026-09-25.md) ─────────────
 //
 // The audit found 22 merged directories (10.5 GB) that the unsaved-work step blocked although none
@@ -574,7 +578,7 @@ async function sameBytes(a: string, b: string): Promise<boolean> {
 /** Is every uncommitted entry in `path` provably not work? `false` on any doubt. Never throws. */
 export async function dirtIsNonWork(path: string, sourceRepo: string | undefined): Promise<boolean> {
   if (!sourceRepo || !existsSync(sourceRepo)) return false
-  const out = await gitRaw(path, [...unsavedStatus('all'), '-z'])
+  const out = await gitFiles(path, [...unsavedStatus('all'), '-z'])
   if (out == null) return false
   const entries = parseStatusZ(out)
   if (!entries.length || entries.length > NON_WORK_MAX_FILES) return false
@@ -897,7 +901,7 @@ export async function gatherFacts(opts: { withSizes?: boolean; refreshSizes?: bo
     const head = await git(path, ['rev-parse', 'HEAD'])
     const gitValid = head != null
     const branch = gitValid ? (await git(path, ['rev-parse', '--abbrev-ref', 'HEAD'])) ?? undefined : undefined
-    const status = gitValid ? await git(path, unsavedStatus()) : null
+    const status = gitValid ? await gitFiles(path, unsavedStatus()) : null
     const submoduleCommits = gitValid ? await unpushedInSubmodules(adminEntry ?? join(path, '.git')).catch(() => null) : null
     let unsavedCommits: number | undefined
     let headAt: number | undefined
@@ -1209,8 +1213,8 @@ const WORK_DIFF = [...SEE_EVERY_CHANGE, 'diff', '--no-ext-diff', '--no-textconv'
  *  answer any part, which never matches a record. */
 export async function workFingerprint(path: string, branch: string | undefined): Promise<string | null> {
   const head = await git(path, ['rev-parse', 'HEAD'])
-  const status = await gitRaw(path, [...unsavedStatus('all'), '-z'])
-  const diff = await gitRaw(path, WORK_DIFF)
+  const status = await gitFiles(path, [...unsavedStatus('all'), '-z'])
+  const diff = await gitFiles(path, WORK_DIFF)
   const exclude = branch && branch !== 'HEAD' ? [`--exclude=${branch}`] : []
   const commits = await git(path, ['rev-list', 'HEAD', '--not', ...exclude, '--branches', '--remotes'])
   if (head == null || status == null || diff == null || commits == null) return null
@@ -1291,8 +1295,8 @@ export async function rescueWorktree(path: string, now = new Date()): Promise<Re
   if (!f.gitValid) throw new Error('git cannot read it, so there is no status or diff to rescue from.')
   if (!f.submoduleCommits) throw new Error('git could not report what is unsaved in its submodules.')
   const before = await workFingerprint(path, f.branch)
-  const status = await gitRaw(path, [...unsavedStatus('all'), '-z'])
-  const diff = await gitRaw(path, WORK_DIFF)
+  const status = await gitFiles(path, [...unsavedStatus('all'), '-z'])
+  const diff = await gitFiles(path, WORK_DIFF)
   const exclude = f.branch && f.branch !== 'HEAD' ? [`--exclude=${f.branch}`] : []
   const unsaved = f.branch === undefined ? null : await git(path, ['rev-list', 'HEAD', '--not', ...exclude, '--branches', '--remotes'])
   if (before == null || status == null || diff == null || unsaved == null) throw new Error('git could not report what is unsaved in it.')
@@ -1502,7 +1506,7 @@ export async function reap(opts: { dryRun?: boolean; withSizes?: boolean; confir
       }
       // Everything else in the auto tier is attributable by construction.
       if (!entry.sourceRepo) throw new Error('no source repo recorded')
-      const status = await git(entry.path, unsavedStatus())
+      const status = await gitFiles(entry.path, unsavedStatus())
       if (status == null) throw new Error('git could not read it any more')
       if (status) throw new Error('it has uncommitted changes since the plan was made')
       await removeWorktree(entry.path, entry.sourceRepo)
@@ -1726,7 +1730,7 @@ export function releaseBlocker(f: WorktreeFacts): string | null {
 }
 
 async function unsavedDetails(path: string): Promise<UnsavedDetails> {
-  const status = await git(path, unsavedStatus())
+  const status = await gitFiles(path, unsavedStatus())
   return { files: (status ?? '').split('\n').filter(Boolean) }
 }
 

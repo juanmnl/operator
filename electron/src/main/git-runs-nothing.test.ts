@@ -145,3 +145,88 @@ describe('the Diff tab of a real partial clone', () => {
     expect((await wt.worktreeDiff(at)).files).toMatchObject([{ path: 's.txt' }])
   })
 })
+
+describe('a repository inside a lane\'s worktree', () => {
+  const NAMED = 'its git settings have "filter.x.clean"'
+  const filter = (config: string) => appendFileSync(config, `[filter "x"]\n\tclean = "touch ${ran}; cat"\n`)
+  const change = (at: string) => {
+    writeFileSync(join(at, '.gitattributes'), '* filter=x\n')
+    writeFileSync(join(at, 's.txt'), 'two\n')
+  }
+  const submodule = async (): Promise<{ lane: string; config: string }> => {
+    git(repo, 'submodule', 'add', '-q', newRepo(), 'lib')
+    git(repo, 'commit', '-qm', 'sub')
+    const lane = (await wt.createWorktree(repo)).path
+    git(lane, 'submodule', 'update', '-q', '--init')
+    return { lane, config: join(git(lane, 'rev-parse', '--absolute-git-dir'), 'modules', 'lib', 'config') }
+  }
+  /** Everything that looks at the files of the lane answers "not known" and changes nothing. */
+  const refused = async (lane: string, what = NAMED) => {
+    const head = git(lane, 'rev-parse', 'HEAD')
+    expect((await wt.worktreeStatus(lane)).valid).toBe(false)
+    expect((await wt.worktreeDiff(lane, 'main')).error).toContain(what)
+    expect((await reap.reapPlan({ withSizes: false })).entries).toMatchObject([{ path: lane, auto: false, unsavedKnown: false }])
+    expect(await reap.workFingerprint(lane, undefined)).toBeNull()
+    await expect(reap.rescueWorktree(lane)).rejects.toThrow('git could not report')
+    await expect(wt.commitAll(lane, 'wip')).rejects.toThrow(what)
+    await expect(reap.removeWorktreeDurably(lane, repo)).rejects.toThrow('Refusing to remove worktree')
+    expect([git(lane, 'rev-parse', 'HEAD'), git(lane, 'diff', '--cached', '--name-only'), existsSync(lane)]).toEqual([head, '', true])
+    expect(didRun()).toBe(false)
+  }
+
+  it('is not read when a submodule has a filter', async () => {
+    const { lane, config } = await submodule()
+    writeFileSync(join(lane, 's.txt'), 'mine\n')
+    expect(await wt.worktreeStatus(lane)).toMatchObject({ valid: true, changes: 1 })
+    filter(config)
+    change(join(lane, 'lib'))
+    git(lane, 'status')
+    expect(didRun()).toBe(true)
+    await refused(lane)
+    // A person can still remove it, after the question that says it is not known.
+    expect((await reap.removeSelected([lane], [lane])).removed).toEqual([lane])
+    expect(didRun()).toBe(false)
+  })
+
+  it('is not read when a submodule downloads by a command', async () => {
+    const { lane, config } = await submodule()
+    const objects = join(config, '..', 'objects')
+    const tree = git(join(lane, 'lib'), 'rev-parse', 'HEAD^{tree}')
+    rmSync(join(objects, tree.slice(0, 2), tree.slice(2)))
+    for (const [k, v] of [['core.repositoryformatversion', '1'], ['extensions.partialClone', 'origin'], ['remote.origin.promisor', 'true'], ['remote.origin.url', `ext::touch ${ran}`], ['protocol.ext.allow', 'always']]) git(SANDBOX, 'config', '--file', config, k, v)
+    plainGit(lane, 'status')
+    expect(didRun()).toBe(true)
+    await refused(lane, 'the submodule lib was not read: its git settings have')
+  })
+
+  it('is not read when it is tracked as a link, and is not added when it is new', async () => {
+    const lane = (await wt.createWorktree(repo)).path
+    const inner = join(lane, 'inner')
+    git(SANDBOX, 'clone', '-q', newRepo(), inner)
+    filter(join(inner, '.git', 'config'))
+    change(inner)
+    // New: the status only names it.
+    expect(await wt.worktreeStatus(lane)).toMatchObject({ valid: true, changes: 1 })
+    await expect(wt.commitAll(lane, 'wip')).rejects.toThrow(NAMED)
+    expect(git(lane, 'diff', '--cached', '--name-only')).toBe('')
+    expect(didRun()).toBe(false)
+    git(lane, 'add', 'inner')
+    git(lane, 'commit', '-qm', 'link')
+    git(lane, 'status')
+    expect(didRun()).toBe(true)
+    await refused(lane)
+  })
+
+  it('keeps the lane\'s worktree after a merge, and the merge itself is done', async () => {
+    const { lane, config } = await submodule()
+    const branch = git(lane, 'branch', '--show-current')
+    writeFileSync(join(lane, 's.txt'), 'mine\n')
+    expect(await wt.commitAll(lane, 'mine')).toBe(git(lane, 'rev-parse', 'HEAD'))
+    filter(config)
+    change(join(lane, 'lib'))
+    didRun()
+    expect(await wt.mergeBranch(lane, repo, branch, 'main', { ptys: [] })).toMatchObject({ ok: true, message: expect.stringContaining('git could not read its status') })
+    expect(git(repo, 'show', 'HEAD:s.txt')).toBe('mine')
+    expect([existsSync(lane), didRun()]).toEqual([true, false])
+  })
+})

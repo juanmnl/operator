@@ -398,7 +398,7 @@ export interface WorktreeStatus { branch?: string; changes: number; valid: boole
  *  worktree only when this counts any. `withInside` also looks for other checkouts in it, which reads
  *  every folder: for the confirmation of Discard. */
 export async function worktreeStatus(path: string, withInside = false): Promise<WorktreeStatus> {
-  const porcelain = await diffGitOk(path, unsavedStatus())
+  const porcelain = await answerOrNull(plainInside(path).then(() => diffGit(path, unsavedStatus())))
   if (porcelain == null) return { valid: false, changes: 0 }
   const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
   const admin = await diffGitOk(path, ['rev-parse', '--absolute-git-dir'])
@@ -669,6 +669,7 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
 const topOf = async (folder: string): Promise<string> => (await diffGit(folder, ['rev-parse', '--show-toplevel'])).replace(/\n$/, '')
 
 async function diffAt(path: string, folder: string, fetch: boolean, base?: string): Promise<WorktreeDiff> {
+  await plainInside(path)
   const ask = (args: string[]) => diffGit(path, args, fetch)
   // From the top of the checkout: git names files from there, and some commands list only what is
   // under the folder they run in. A lane can work in a subfolder of its project.
@@ -1005,8 +1006,30 @@ async function plainSettings(cwd: string, where: string[]): Promise<Array<[strin
 async function onlyPlainSettings(dir: string, depth = 0): Promise<void> {
   if (depth > 10) throw new Error('it has more than 10 levels of submodules')
   await plainSettings(dir, IN_CHECKOUT)
-  for (const sub of await gitlinks(dir, IN_CHECKOUT)) await onlyPlainSettings(join(dir, sub), depth + 1)
+  await plainLinks(dir, IN_CHECKOUT, depth)
   if (depth === 0) await plainModules(join(dir, '.git'))
+}
+async function plainLinks(top: string, where: string[], depth: number): Promise<void> {
+  for (const sub of await gitlinks(top, where)) {
+    await onlyPlainSettings(join(top, sub), depth + 1).catch((e) => {
+      throw e instanceof DiffTimedOut ? e : new Error(`the submodule ${sub} was not read: ${e instanceof Error ? e.message : e}`)
+    })
+  }
+}
+
+/** Throws when git, asked about the lane's worktree at `path`, would go into a submodule, or another
+ *  repository tracked as a link, whose settings are not all harmless. Ask it before every command that looks at
+ *  the files there; its answer is then "not known". `adding` is for `git add`, which makes a link of a
+ *  repository it finds. Nothing is asked for the project's own folder: its settings are the user's. */
+export async function plainInside(path: string, adding = false): Promise<void> {
+  if (!containsPath(worktreeRoot(), path)) return
+  const top = await topOf(path)
+  await plainLinks(top, [], 0)
+  if (!adding) return
+  // A repository in it is listed with a slash at the end.
+  for (const found of (await diffGit(top, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')) {
+    if (found.endsWith('/') && existsSync(join(top, found, '.git'))) await onlyPlainSettings(join(top, found), 1)
+  }
 }
 async function plainModules(holder: string): Promise<void> {
   for (const repo of await submoduleRepos(join(holder, 'modules'))) {
@@ -1142,7 +1165,7 @@ export class UnsavedWorkError extends Error {
 /** What removing the worktree would lose, or null. `admin` is git's record of it. */
 async function unsavedLeft(path: string, admin: string, savedElsewhere?: () => Promise<boolean>): Promise<{ what: string; unread?: true } | null> {
   const subs = await unpushedInSubmodules(admin).catch(() => null)
-  const changed = await diffGit(path, [...unsavedStatus(), '-z']).then(statusEntries, () => null)
+  const changed = await plainInside(path).then(() => diffGit(path, [...unsavedStatus(), '-z'])).then(statusEntries, () => null)
   if (!changed) return { what: 'git could not say whether it has unsaved work', unread: true }
   if (changed.length && !await savedElsewhere?.()) {
     const names = changed.slice(0, 3).map((e) => listed(e.path)).join(', ')
@@ -1221,8 +1244,9 @@ async function noCommitYet(repo: string): Promise<boolean> {
  *  would then name a submodule commit that no longer exists (Review #6517 U2). Decided without the
  *  network, from the remote-tracking refs and from what the clone brought (`cameFromRemote`), so a
  *  commit fetched later that is on no branch of the remote counts too. Rejects when git cannot say for
- *  one of them. */
+ *  one of them, and when one has a setting that is not harmless. */
 export async function unpushedInSubmodules(admin: string): Promise<SubmoduleCommits[]> {
+  await plainModules(admin)
   // The first line of a worktree's log is the commit it was made at.
   const made = /^0+ ([0-9a-f]+) /.exec((await firstMoves(admin))[0])?.[1]
   const found: SubmoduleCommits[] = []
@@ -1444,8 +1468,10 @@ export async function removePlainDirectory(path: string, opts: { lossConfirmed?:
 }
 
 /** Commit everything. A clean tree is NOT an error — it returns the existing HEAD, so a caller
- *  that commits before merging works whether or not there was anything to commit. */
+ *  that commits before merging works whether or not there was anything to commit. Throws before it adds
+ *  anything when a repository inside a lane's worktree is not to be read (`plainInside`). */
 export async function commitAll(path: string, message: string): Promise<string> {
+  await plainInside(path, true)
   await git(path, [...SEE_EVERY_CHANGE, 'add', '-A'])
   // Throws when git cannot say: a caller that removes the folder next must not take that for clean.
   const status = await git(path, unsavedStatus())
@@ -1517,7 +1543,7 @@ async function pathsTheMergeWrites(worktreePath: string, sourceRoot: string, bra
   if (committed == null) return null
   const paths = new Set(committed.split('\n').filter(Boolean))
   if (withPending && worktreePath && existsSync(worktreePath)) {
-    const pending = await gitRawOk(worktreePath, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'])
+    const pending = await plainInside(worktreePath).then(() => gitRawOk(worktreePath, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames']), () => null)
     if (pending == null) return null
     for (const e of statusEntries(pending)) paths.add(e.path)
   }
@@ -1590,7 +1616,7 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
   // was committed; removing the directory now would send anything written since into the trash. A
   // status git cannot read counts as uncommitted.
   if (worktreePath && existsSync(worktreePath)) {
-    const left = await gitOk(worktreePath, unsavedStatus())
+    const left = await plainInside(worktreePath).then(() => gitOk(worktreePath, unsavedStatus()), () => null)
     if (left == null || left) {
       const n = left ? left.split('\n').filter(Boolean).length : undefined
       return {
