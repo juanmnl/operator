@@ -228,15 +228,48 @@ describe('a folder with another repository that holds something of its own', () 
       await kept()
     })
 
-    it('is refused as SwiftPM makes them: a mirror, and a checkout that has only the mirror as its remote', async () => {
-      cloneInside(join('out', 'unused'))
-      rmSync(inside('unused'), { recursive: true })
-      mkdirSync(inside('repositories')); mkdirSync(inside('checkouts'))
-      git(inside(), 'clone', '-q', '--mirror', lib!, inside('repositories', 'lib-1'))
-      git(inside(), 'clone', '-q', '--shared', '--no-checkout', inside('repositories', 'lib-1'), inside('checkouts', 'lib'))
-      git(inside('checkouts', 'lib'), 'checkout', '-q', 'v1')
-      for (const [k, v] of [['core.fsmonitor', 'false'], ['core.longpaths', 'true']]) git(inside('checkouts', 'lib'), 'config', k, v)
-      await kept()
+    // The steps of SwiftPM's own source: `clone --mirror`, then `clone --shared --no-checkout` and a checkout.
+    describe('that is a mirror, as SwiftPM makes them', () => {
+      const mirror = () => inside('repositories', 'lib-1')
+      const checkout = () => inside('checkouts', 'lib')
+      beforeEach(() => {
+        mkdirSync(inside('repositories')); mkdirSync(inside('checkouts'))
+        git(inside(), 'clone', '-q', '--mirror', lib!, mirror())
+        git(inside(), 'clone', '-q', '--shared', '--no-checkout', mirror(), checkout())
+        git(checkout(), 'checkout', '-q', 'v1')
+        for (const [k, v] of [['core.fsmonitor', 'false'], ['core.longpaths', 'true']]) git(checkout(), 'config', k, v)
+      })
+
+      it('goes with the confirmation, which names it, also after an update', async () => {
+        const named = { needsUnsavedConfirm: true, checkouts: ['out/checkouts/lib'] }
+        expect(await entry()).toMatchObject(named)
+        git(checkout(), 'fetch', '-q')
+        git(checkout(), 'checkout', '-q', 'origin/main')
+        expect(await entry()).toMatchObject(named)
+        expect((await reap.removeSelected([lane], [])).removed).toEqual([])
+        expect((await reap.removeSelected([lane], [lane])).removed).toEqual([lane])
+      })
+
+      it.each<[string, string | undefined, () => void]>([
+        ['a commit', 'that is on no remote', () => commitIn(checkout())],
+        ['a commit that is in the mirror and no longer in the checkout', undefined, () => {
+          commitIn(checkout())
+          git(checkout(), 'push', '-q', 'origin', 'HEAD:refs/heads/mine')
+          git(checkout(), 'fetch', '-q')
+          git(checkout(), 'gc', '-q', '--prune=now')
+          rmSync(join(checkout(), '.git', 'objects', 'pack'), { recursive: true, force: true })
+        }],
+        ['a commit in the mirror, and a log without it', undefined, () => { pushed(checkout()); rmSync(join(checkout(), '.git', 'logs'), { recursive: true }) }],
+        ['a stash', 'that are on no remote', () => { writeFileSync(join(checkout(), 's.txt'), 'mine\n'); git(checkout(), 'stash', '-q') }],
+        ['a change', 'with 1 uncommitted change', () => writeFileSync(join(checkout(), 's.txt'), 'mine\n')],
+        ['a mirror without a remote', undefined, () => git(mirror(), 'remote', 'remove', 'origin')],
+        ['a mirror of a repository in the same folder', undefined, () => { git(inside(), 'clone', '-q', '--bare', lib!, 'more'); git(mirror(), 'config', 'remote.origin.url', inside('more')) }],
+        ['objects from another place than the mirror', undefined, () => { git(inside(), 'clone', '-q', '--bare', lib!, 'more'); writeFileSync(join(checkout(), '.git', 'objects', 'info', 'alternates'), `${inside('more', 'objects')}\n`) }],
+        ['a remote that is no mirror', undefined, () => git(mirror(), 'config', '--unset', 'remote.origin.mirror')],
+      ])('is refused with %s', async (_, why, change) => {
+        change()
+        await kept(why)
+      })
     })
 
     it('goes with the confirmation when the remote inside has every commit from one outside', async () => {

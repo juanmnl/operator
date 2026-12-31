@@ -1117,6 +1117,31 @@ async function submodulesOnDeletedRemotes(holder: string, gone: readonly string[
   return 0
 }
 
+/** The checkout in `dir` never had a commit of its own, although its only remote is a mirror that is deleted
+ *  with it. SwiftPM makes a checkout of every dependency like that, in `.build/checkouts`: it borrows all its
+ *  objects from the mirror in `.build/repositories`, so a commit or a stash made there is an object of its own.
+ *  Pushed to the mirror, that object can go away again, but HEAD's log still names the commit. Not seen: a
+ *  commit that another clone, deleted since, pushed to the mirror. */
+async function borrowedFromMirror(dir: string, gone: readonly string[]): Promise<boolean> {
+  const repo = join(dir, '.git')
+  const objects = join(repo, 'objects')
+  for (const name of await readdir(objects)) {
+    if (name !== 'info' && (await readdir(join(objects, name), { withFileTypes: true, recursive: true })).some((e) => !e.isDirectory())) return false
+  }
+  const moves = (await readFile(join(repo, 'logs', 'HEAD'), 'utf8').catch(() => '')).split('\n').filter(Boolean)
+  if (!/\tclone: /.test(moves[0] ?? '') || !moves.every((line) => /^[^\t]*\t(clone|checkout): /.test(line))) return false
+  const urls = async (at: string, where: string[]) => (await plainSettings(at, where)).filter(([name]) => /^remote\..*\.(push)?url$/s.test(name))
+  const own = await urls(dir, IN_CHECKOUT)
+  const mirror = own.length === 1 ? deletedRemote(own[0][1], dir, gone) : null
+  if (!mirror) return false
+  const borrowed = (await readFile(join(objects, 'info', 'alternates'), 'utf8').catch(() => '')).split('\n').filter(Boolean)
+  if (borrowed.length !== 1 || !samePath(resolvePath(objects, borrowed[0]), join(mirror, 'objects'))) return false
+  const itself = await plainSettings(mirror, IN_REPO)
+  const outside = await urls(mirror, IN_REPO)
+  return itself.some(([name, value]) => /^remote\..*\.mirror$/s.test(name) && value === 'true')
+    && outside.length > 0 && outside.every(([, url]) => deletedRemote(url, mirror, gone) === null)
+}
+
 /** Why the checkout in `dir` must not go with the worktree around it, or null when it holds nothing that
  *  its remotes do not have: the rule for submodules, and no uncommitted change. In doubt it is kept. With
  *  `onChanges`, a change is told to it and is no reason. */
@@ -1129,7 +1154,7 @@ async function keepsCheckout(dir: string, gone: readonly string[], onChanges?: (
     if (changes && !onChanges) return `with ${changes} uncommitted change${changes === 1 ? '' : 's'}`
     const commits = await ownCommits(repo, (await cameFromRemote(repo, new Set())).tags)
     if (commits) return `with ${commits} commit${commits === 1 ? '' : 's'} that ${commits === 1 ? 'is' : 'are'} on no remote`
-    const deleted = await onlyOnDeletedRemotes(repo, dir, gone) || await submodulesOnDeletedRemotes(repo, gone)
+    const deleted = (changes || !await borrowedFromMirror(dir, gone) ? await onlyOnDeletedRemotes(repo, dir, gone) : 0) || await submodulesOnDeletedRemotes(repo, gone)
     if (deleted) return `with ${deleted} commit${deleted === 1 ? '' : 's'} that ${deleted === 1 ? 'is' : 'are'} on no remote outside the folder`
     const subs = await unpushedInSubmodules(repo)
     if (subs.length) return `with ${submoduleCommitsText(subs)}`
