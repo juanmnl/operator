@@ -1498,6 +1498,11 @@ export interface MemorySnapshot {
 export interface LaneCaptureBuffer { length: number; ybase: number; ydisp: number; text: string }
 /** What a lane's pane holds at the moment of a capture. */
 export interface LaneCapturePane {
+  /** ISO time the buffers were read. Main may have output newer than this. */
+  readAt: string
+  /** Output xterm had received and not parsed when the buffers were read (UTF-16 units), so its rows are in
+   *  neither buffer. Null when xterm does not say. */
+  unparsedChars: number | null
   cols: number
   rows: number
   /** The `scrollback` setting, in lines. */

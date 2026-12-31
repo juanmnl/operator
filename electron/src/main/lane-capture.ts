@@ -29,6 +29,9 @@ export interface KeptOutput {
   bytes: Buffer | null
   /** Older output was already dropped, so the bytes can start inside an escape sequence. */
   trimmed: boolean
+  /** ISO time of the lane's newest output. Later than the pane's `readAt`: history.bin has rows the buffers
+   *  do not. */
+  lastOutputAt: string | null
   claudeVersion: string | null
 }
 
@@ -60,7 +63,7 @@ export async function writeLaneCapture(req: LaneCaptureRequest, kept: KeptOutput
       heldOutputChars: heldOutput.length,
     } : null,
     history: kept.bytes
-      ? { bytes: kept.bytes.length, olderOutputDropped: kept.trimmed }
+      ? { bytes: kept.bytes.length, olderOutputDropped: kept.trimmed, lastOutputAt: kept.lastOutputAt }
       : { gone: 'Operator had already dropped this lane\'s raw output, as it does when a lane is suspended or closed. Only what its pane held was written.' },
     files: {
       ...(kept.bytes ? { 'history.bin': 'The bytes main keeps for this lane, oldest first, undecoded.' } : {}),

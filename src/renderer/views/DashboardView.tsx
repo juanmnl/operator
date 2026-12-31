@@ -6434,9 +6434,9 @@ export function DashboardView() {
         pushToast({ about, text: 'Nothing to capture', kind: 'error', detail: 'This lane has had no terminal since Operator started, so there is no output to read.' })
         return
       }
-      const { dir, rawOutputGone } = captured
+      const { dir, rawOutputGone, unparsed } = captured
       pushToast({ about, text: rawOutputGone ? 'Only the terminal buffers were captured' : 'Lane output captured', kind: 'success',
-        detail: `${rawOutputGone ? 'The raw output is gone, because the lane was suspended or closed. ' : ''}It holds what this lane printed, so treat it as private. Only your user account can read it, and it was not sent anywhere. ${dir}` })
+        detail: `${rawOutputGone ? 'The raw output is gone, because the lane was suspended or closed. ' : unparsed ? 'The lane was still printing, so its newest rows are only in history.bin. ' : ''}It holds what this lane printed, so treat it as private. Only your user account can read it, and it was not sent anywhere. ${dir}` })
       await window.operator.revealPath(dir)
     } catch (e) {
       pushToast({ about, text: 'The lane output was not captured', kind: 'error', detail: String(e) })

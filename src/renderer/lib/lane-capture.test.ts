@@ -1,7 +1,9 @@
 // The renderer's half of "Capture lane output…", against a real xterm.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
 import { Terminal } from '@xterm/xterm'
-import { readPane } from './lane-capture'
+import type { LaneCaptureRequest } from '../../shared/types'
+import { captureLane, readPane, unparsedChars } from './lane-capture'
+import { registerTerminal, unregisterTerminal } from './terminal-registry'
 import { createHiddenOutputBuffer } from './hidden-output'
 
 const make = (cols = 20, rows = 5, scrollback = 100) => new Terminal({ cols, rows, scrollback, allowProposedApi: true })
@@ -46,5 +48,46 @@ describe('reading a pane', () => {
     expect([t.cols, t.rows, t.buffer.active.viewportY]).toEqual([20, 5, 25])
     expect([events, written]).toEqual([[], []])
     expect(hidden.take()).toBe('\x1b[38;5;239mheld') // all still there, once, in order
+  })
+})
+
+describe('a lane that is printing', () => {
+  const sent: LaneCaptureRequest[] = []
+  const register = (t: Terminal) => {
+    registerTerminal('t1', t, { isActive: () => true, heldOutput: () => '' })
+    ;(window as { operator?: unknown }).operator = { captureLaneOutput: async (r: LaneCaptureRequest) => { sent.push(r); return { dir: '/d', rawOutputGone: false } } }
+  }
+  afterEach(() => { unregisterTerminal('t1'); sent.length = 0; delete (window as { operator?: unknown }).operator })
+
+  it('CANARY: xterm says how much it has not parsed', async () => {
+    const t = make()
+    expect(unparsedChars(t), 'Terminal._core._writeBuffer._pendingData is gone: a capture no longer waits, or knows').toBe(0)
+    t.write('12345')
+    expect(unparsedChars(t)).toBe(5)
+    await write(t, '')
+    expect(unparsedChars(t)).toBe(0)
+  })
+
+  it('is read once xterm has parsed what it already had', async () => {
+    const t = make(20, 5, 10_000)
+    register(t)
+    for (let i = 0; i < 5000; i++) t.write(`row ${i}\r\n`)
+    expect(readPane(t, state).buffers.normal.text).not.toContain('row 0') // what a capture gave before
+    const r = await captureLane('t1', 'Code')
+    expect(sent[0].pane!.buffers.normal.text).toContain('  row 4999\n')
+    expect(sent[0].pane!.unparsedChars).toBe(0)
+    expect(r).toEqual({ dir: '/d', rawOutputGone: false, unparsed: 0 })
+  })
+
+  it('that never lets xterm catch up is read after the limit, and says how much is not in the buffers', async () => {
+    const t = make(20, 5, 100)
+    register(t)
+    let on = true
+    const more = () => { if (on) t.write('x'.repeat(50) + '\r\n', more); t.write('y') }
+    more()
+    const r = await captureLane('t1', 'Code', 60)
+    on = false
+    expect(sent[0].pane!.unparsedChars).toBeGreaterThan(0)
+    expect(r!.unparsed).toBe(sent[0].pane!.unparsedChars)
   })
 })

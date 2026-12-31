@@ -36,10 +36,10 @@ afterEach(() => {
 const buffer = (text: string) => ({ length: 1, ybase: 0, ydisp: 0, text })
 const request = (over: Partial<LaneCaptureRequest> = {}): LaneCaptureRequest => ({
   terminalId: 't1', lane: 'Code',
-  pane: { cols: 80, rows: 24, scrollback: 10000, bufferType: 'normal', active: true, heldOutput: '', buffers: { normal: buffer('  hello\n'), alternate: buffer('') } },
+  pane: { readAt: '2026-12-30T18:00:01.000Z', unparsedChars: 0, cols: 80, rows: 24, scrollback: 10000, bufferType: 'normal', active: true, heldOutput: '', buffers: { normal: buffer('  hello\n'), alternate: buffer('') } },
   ...over,
 })
-const kept = (bytes: Buffer | null, trimmed = false) => ({ bytes, trimmed, claudeVersion: '2.1.358' })
+const kept = (bytes: Buffer | null, trimmed = false) => ({ bytes, trimmed, lastOutputAt: '2026-12-30T18:00:00.500Z', claudeVersion: '2.1.358' })
 const mode = (p: string) => (statSync(p).mode & 0o777).toString(8)
 
 describe('the capture folder', () => {
@@ -55,8 +55,8 @@ describe('the capture folder', () => {
     const info = JSON.parse(readFileSync(join(dir, 'capture.json'), 'utf8'))
     expect(info).toMatchObject({
       lane: 'Code', terminalId: 't1', capturedAt: at.toISOString(), operatorVersion: '0.33.0', claudeCodeVersion: '2.1.358',
-      pane: { cols: 80, rows: 24, scrollback: 10000, bufferType: 'normal', active: true, heldOutputChars: 0, normal: { length: 1, ybase: 0, ydisp: 0 } },
-      history: { bytes: 3, olderOutputDropped: true },
+      pane: { cols: 80, rows: 24, scrollback: 10000, bufferType: 'normal', active: true, heldOutputChars: 0, readAt: '2026-12-30T18:00:01.000Z', unparsedChars: 0, normal: { length: 1, ybase: 0, ydisp: 0 } },
+      history: { bytes: 3, olderOutputDropped: true, lastOutputAt: '2026-12-30T18:00:00.500Z' },
     })
     // The rows are in the text files, not repeated here.
     expect(JSON.stringify(info)).not.toContain('hello')
@@ -195,8 +195,10 @@ describe('what main keeps for a lane', () => {
 
   it('is still there after the process exits, and is nothing for a terminal it does not know', async () => {
     const { tm, id, pty } = await manager()
+    expect(tm.keptOutput(id).lastOutputAt).toBeNull()
     pty.data('last words'); pty.exit(0)
+    expect(Math.abs(Date.now() - Date.parse(tm.keptOutput(id).lastOutputAt!))).toBeLessThan(5000)
     expect(tm.keptOutput(id).bytes!.toString()).toBe('last words')
-    expect(tm.keptOutput('suspended:lane-1')).toEqual({ bytes: null, trimmed: false, claudeVersion: null })
+    expect(tm.keptOutput('suspended:lane-1')).toEqual({ bytes: null, trimmed: false, lastOutputAt: null, claudeVersion: null })
   })
 })

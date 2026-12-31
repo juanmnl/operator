@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { installMockBridge } from '../../dev/mock-bridge'
 import type { LaneCaptureRequest, LaneCaptureResult } from '../shared/types'
 import App from './App'
+import { PARSE_WAIT_MS } from './lib/lane-capture'
+import { getTerminal } from './lib/terminal-registry'
 
 // "Capture lane output…" in the whole app, over the mock bridge: the command must read the focused
 // lane and change nothing about it. Every bridge call made meanwhile is recorded.
@@ -109,6 +111,21 @@ describe('Capture lane output', () => {
     expect(toast).toContain('The raw output is gone')
     expect(toast).not.toContain('Lane output captured')
     expect(named('revealPath')[0][1]).toEqual(['/tmp/captures/Code-x'])
+  }, 30_000)
+
+  it('a lane that is printing: the message says which file has the newest rows', async () => {
+    await run()
+    const tid = captures()[0].terminalId
+    let on = true
+    const t = getTerminal(tid)!
+    const more = () => { if (on) t.write('x', more); t.write('y') }
+    more()
+    await run()
+    await settle(PARSE_WAIT_MS)
+    on = false
+    expect(captures()[0].pane!.unparsedChars).toBeGreaterThan(0)
+    expect(toasts().some((t) => t.includes('still printing, so its newest rows are only in history.bin'))).toBe(true)
+    expect(named(...TOUCHES)).toEqual([])
   }, 30_000)
 
   it('says so when there is nothing to capture, or it failed, and reveals nothing', async () => {

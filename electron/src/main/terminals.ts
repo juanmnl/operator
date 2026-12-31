@@ -758,8 +758,8 @@ export class TerminalManager {
   keptOutput(id: string): KeptOutput {
     const t = this.terminals.get(id)
     return t
-      ? { bytes: Buffer.concat([...t.older, ...t.history]), trimmed: t.olderDropped, claudeVersion: t.claudeVersion }
-      : { bytes: null, trimmed: false, claudeVersion: null }
+      ? { bytes: Buffer.concat([...t.older, ...t.history]), trimmed: t.olderDropped, lastOutputAt: t.lastActivityAt ? new Date(t.lastActivityAt).toISOString() : null, claudeVersion: t.claudeVersion }
+      : { bytes: null, trimmed: false, lastOutputAt: null, claudeVersion: null }
   }
 
   /** Record a dev-server port sniffed from this session's own terminal output.
