@@ -186,6 +186,20 @@ describe.skipIf(!findChromium())('a scrolled-up terminal, in Chromium', { concur
       expect((await view(page)).up).toBe(0)
     })
 
+    it('scrolled up, then so tall that all text fits: new output is followed', async ({ page }) => {
+      const r = await page.evaluate(async () => {
+        await lab.feed('short\r\n'.repeat(45)); lab.term().scrollLines(-10); await lab.frames()
+        const before = lab.view().up
+        await lab.resize(800, 1000)
+        const fits = lab.term().buffer.active.baseY
+        await lab.feed('more\r\n'.repeat(60)); await lab.frames()
+        return { before, fits, after: lab.view().up }
+      })
+      expect(r).toEqual({ before: 10, fits: 0, after: 0 })
+      await inSync(page)
+      expect(await stepUp(page)).toBe(STEP)
+    })
+
     it('during heavy output', async ({ page }) => {
       const r = await page.evaluate(async () => {
         await lab.fill(600); lab.term().scrollLines(-300); await lab.frames()

@@ -130,7 +130,7 @@ export function scrollbackFor(active: boolean): number {
  *  (`browser/Viewport.ts`) and both shipped bundles (`lib/xterm.js`, `lib/xterm.mjs`), where these
  *  names survive unmangled. Optional throughout: an unopened terminal has no viewport. */
 type ViewportInternals = {
-  _core?: { _viewport?: { scrollToLine(line: number, disableSmoothScroll?: boolean): void; queueSync(ydisp?: number): void; _sync(ydisp?: number): void } }
+  _core?: { _viewport?: { scrollToLine(line: number, disableSmoothScroll?: boolean): void; queueSync(ydisp?: number): void; _sync(ydisp?: number): void }; _bufferService?: { scrollLines(disp: number): void } }
 }
 
 /** Re-sync xterm's scroll viewport with the buffer after a `scrollback` change.
@@ -188,7 +188,8 @@ export function fitKeepingView(term: Terminal, fit: () => void): void {
   try {
     fit()
     if ((term.cols === cols && term.rows === rows) || b.type !== 'normal') return
-    const viewport = (term as ViewportInternals)._core?._viewport
+    const core = (term as ViewportInternals)._core
+    const viewport = core?._viewport
     if (!viewport) return
     let top = b.baseY
     if (!following) {
@@ -200,8 +201,9 @@ export function fitKeepingView(term: Terminal, fit: () => void): void {
     viewport._sync()
     viewport.scrollToLine(top, true)
     // Everything below fits on screen now, so the view is at the bottom, but xterm still counts it as
-    // scrolled up and would not follow new output. A step up and back clears that.
-    if (!following && top === b.baseY && top > 0) { term.scrollLines(-1); term.scrollLines(1) }
+    // scrolled up and would not follow new output. A step down from the bottom moves nothing and clears that.
+    // On the buffer itself: the terminal's own `scrollLines` does nothing when there is no way to scroll.
+    if (!following && top === b.baseY) core?._bufferService?.scrollLines(1)
   } finally {
     marker?.dispose()
   }

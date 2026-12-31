@@ -192,6 +192,8 @@ describe('applyPaneActivation — the viewport follows the scrollback trim', () 
     expect(typeof viewport!.queueSync, 'Viewport.queueSync is gone').toBe('function')
     // `fitKeepingView` also calls this one.
     expect(typeof viewport!._sync, 'Viewport._sync is gone: a fit no longer keeps a scrolled-up view').toBe('function')
+    const buffers = (t as unknown as { _core: { _bufferService?: { scrollLines?: unknown; isUserScrolling?: unknown } } })._core._bufferService
+    expect([typeof buffers?.scrollLines, typeof buffers?.isUserScrolling], 'BufferService.scrollLines is gone: a lane whose text all fits after a fit is not followed').toEqual(['function', 'boolean'])
     // The two-argument form: `scrollToLine(line, disableSmoothScroll)`. The one-argument
     // `scrollToLine` on the public Terminal is RELATIVE and cannot do the repair.
     expect((viewport!.scrollToLine as (...a: unknown[]) => void).length, 'Viewport.scrollToLine changed shape').toBe(2)
