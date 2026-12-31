@@ -7,7 +7,7 @@
 //
 // THE FILES ARE PRIVATE. They hold everything the lane printed, so the folder is 0700 and each file 0600,
 // and nothing here sends them anywhere.
-import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { operatorDir } from './store'
 import type { LaneCaptureRequest, LaneCaptureResult } from '../../../src/shared/types'
@@ -61,6 +61,9 @@ export interface KeptOutput {
  *  that arrives while the files are written is not in it and is delivered as usual. */
 export async function writeLaneCapture(req: LaneCaptureRequest, kept: KeptOutput, operatorVersion: string, now = new Date()): Promise<LaneCaptureResult> {
   const root = capturesDir()
+  // Through a link, the capture and the change of mode would land in a folder somewhere else.
+  const there = await lstat(root).catch(() => null)
+  if (there && !there.isDirectory()) throw new Error(`${root} is ${there.isSymbolicLink() ? 'a link' : 'not a folder'}. Nothing was written. Move it away and capture again.`)
   await mkdir(root, { recursive: true, mode: 0o700 })
   await chmod(root, 0o700) // `mode` does nothing for a folder that was already there
   const stem = `${safeLaneName(req.lane)}-${now.toISOString().replace(/[:.]/g, '-')}`

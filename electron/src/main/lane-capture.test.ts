@@ -1,7 +1,7 @@
 // "Capture lane output…": the folder main writes, and the output it keeps for it. TerminalManager is the
 // real one, with node-pty faked.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type { LaneCaptureRequest } from '../../../src/shared/types'
@@ -96,6 +96,16 @@ describe('the capture folder', () => {
     const at = new Date('2026-12-30T18:00:00Z')
     const dirs = [await writeLaneCapture(request(), kept(Buffer.from('1')), '0', at), await writeLaneCapture(request(), kept(Buffer.from('2')), '0', at)]
     expect(dirs.map(({ dir: d }) => readFileSync(join(d, 'history.bin'), 'utf8'))).toEqual(['1', '2'])
+  })
+
+  it('refuses a captures folder that is a link, and leaves its target alone', async () => {
+    const target = join(home, 'elsewhere'); mkdirSync(target); chmodSync(target, 0o755)
+    for (const to of [target, join(home, 'nothing-there')]) {
+      symlinkSync(to, join(home, 'captures'))
+      await expect(writeLaneCapture(request(), kept(Buffer.from('x')), '0')).rejects.toThrow(`${join(home, 'captures')} is a link. Nothing was written.`)
+      rmSync(join(home, 'captures'))
+    }
+    expect([readdirSync(target), mode(target), existsSync(join(home, 'nothing-there'))]).toEqual([[], '755', false])
   })
 
   it('leaves nothing behind when it cannot be written', async () => {
