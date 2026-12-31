@@ -148,6 +148,30 @@ describe('Width', () => {
     expect(on('Width')).toEqual(['Fit'])
   })
 
+  // Review #6494 P6: the focus went to the field and then to the Custom segment, the field applied
+  // its unchanged 1280 on losing it, and the choice was 1280 again.
+  it('Right from 1280 reaches Custom with the focus in its field, and Left from Fit too', async () => {
+    panel = await mountPanel(LANES, 'a')
+    await click(viewBtn())
+    await click(seg('Width', '1280'))
+    seg('Width', '1280').focus()
+    await press(seg('Width', '1280'), 'ArrowRight')
+    await settle()
+    expect([on('Width'), document.activeElement === field(), field()!.value, storedView('a')!.width]).toEqual([['Custom'], true, '1280', 1280])
+    // Typed over and applied from there.
+    await type(field()!, '1000')
+    await press(field()!, 'Enter')
+    expect([on('Width'), storedView('a')!.width]).toEqual([['Custom'], 1000])
+    // Right from Custom goes round to Fit, and Left from Fit back to Custom.
+    seg('Width', 'Custom').focus()
+    await press(seg('Width', 'Custom'), 'ArrowRight')
+    await settle()
+    expect([on('Width'), document.activeElement === seg('Width', 'Fit')]).toEqual([['Fit'], true])
+    await press(seg('Width', 'Fit'), 'ArrowLeft')
+    await settle()
+    expect([on('Width'), document.activeElement === field(), storedView('a')!.width]).toEqual([['Custom'], true, 'fit'])
+  })
+
   it('Custom takes a width from 240 to 3840 on Enter or on leaving the field', async () => {
     panel = await mountPanel(LANES, 'a')
     await click(viewBtn())

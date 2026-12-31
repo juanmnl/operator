@@ -69,7 +69,8 @@ export function PreviewViewBand(props: ViewBandProps) {
     if (id === 'custom') {
       if (!customOn) setTyping(String(customStart(p.view, p.stageW)))
       setBad(false)
-      setTimeout(() => fieldRef.current?.select(), 0)
+      // The field takes the focus, with its number selected to type over.
+      setTimeout(() => { fieldRef.current?.focus(); fieldRef.current?.select() }, 0)
       return
     }
     setTyping(null); setBad(false)
@@ -127,6 +128,7 @@ export function PreviewViewBand(props: ViewBandProps) {
                 { id: 'custom', label: 'Custom', title: `Your own width, ${PREVIEW_WIDTH_MIN} to ${PREVIEW_WIDTH_MAX} px` },
               ]}
               onChange={choose}
+              ownFocus="custom"
             />
             {customOn && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--sp-2)' }}>
@@ -214,18 +216,23 @@ function Section({ name, line, children }: { name: string; line: string | null; 
   )
 }
 
-/** One of several, as one tab stop: Left and Right move the choice. */
-function Segmented<T extends string | number>({ label, value, options, onChange }: {
+/** One of several, as one tab stop: Left and Right move the choice. `ownFocus`: a choice that moves
+ *  the focus itself (Custom, to its field). The focus is not then put on its segment: that took it
+ *  from the field at once, the field applied its unchanged number, and the choice went back to
+ *  where it came from, so Right from 1280 never reached Custom (Review #6494 P6). */
+function Segmented<T extends string | number>({ label, value, options, onChange, ownFocus }: {
   label: string
   value: T
   options: { id: T; label: string; title: string }[]
   onChange: (id: T) => void
+  ownFocus?: T
 }) {
   const ref = useRef<HTMLSpanElement>(null)
   const step = (by: number) => {
     const i = options.findIndex((o) => o.id === value)
     const next = options[(i + by + options.length) % options.length]
     onChange(next.id)
+    if (next.id === ownFocus) return
     setTimeout(() => ref.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus(), 0)
   }
   return (
