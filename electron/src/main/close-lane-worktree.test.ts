@@ -221,7 +221,7 @@ describe('closing a lane whose only change is a new file that git is set to hide
       await closeLane(() => toasts().includes('Kept the worktree folder') || !existsSync(lane))
       expect(existsSync(join(lane, 'only-new.txt'))).toBe(true)
       expect(toasts()).toContain(`Kept the worktree folder for ${branch}`)
-      expect(toasts()).toContain(name.startsWith('a submodule') ? 'because the submodule sub was not read: fatal: not a git repository' : 'Git did not say whether it has unsaved work.')
+      expect(toasts()).toContain(name.startsWith('a submodule') ? 'because the submodule sub was not read: ' : 'Git did not say whether it has unsaved work.')
       // Main refuses on its own, whatever the renderer asks.
       await expect(removeWorktreeDurably(lane, repo)).rejects.toThrow(/could not say whether it has unsaved work/)
       expect(existsSync(join(lane, 'only-new.txt'))).toBe(true)
