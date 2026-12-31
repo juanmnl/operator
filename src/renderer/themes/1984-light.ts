@@ -58,6 +58,12 @@ export const nineteen84LightVars = {
   // light surface measured 3.73:1 at 70% and 4.53:1 at 60%; 55% is 4.99:1.
   '--measure': 'var(--magenta)',
   '--measure-ink': 'color-mix(in srgb, var(--measure) 55%, var(--fg))',
+  // The Work tab's marks and chain (WorkPanel): each clears 3:1 on --bg-terminal and on
+  // --bg-surface (themes/index.test.ts). A mix toward --fg where the token alone does not.
+  '--work-chain': 'color-mix(in srgb, var(--accent) 75%, var(--fg))',
+  '--work-warn': 'color-mix(in srgb, var(--color-warning) 60%, var(--fg))',
+  '--work-error': 'color-mix(in srgb, var(--color-error) 80%, var(--fg))',
+  '--work-run': 'var(--status-running)',
   /* SYNTAX INK — the code viewer's six roles, per palette.
      They exist because the ANSI tokens they used to borrow FAIL as small text on the light
      palettes. Measured against each palette's own `--bg-terminal` before the change:

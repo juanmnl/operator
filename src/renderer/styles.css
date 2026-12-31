@@ -770,3 +770,12 @@ input[data-launch-brief]::placeholder {
 .preview-ctl:focus-visible,
 .preview-menu-item:focus-visible { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--border)); }
 .preview-menu-item:not([aria-disabled="true"]):focus { background-color: var(--overlay-subtle) !important; }
+
+/* The Work tab: the running mark's centre dot is the only thing that moves. */
+@keyframes work-run-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+.work-run-dot { animation: work-run-pulse 2.4s ease-in-out infinite; }
+.work-node:focus { outline: none; }
+.work-btn:focus-visible, .work-chip:focus-visible, .work-row:focus-visible { outline: 1px solid var(--fg); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) {
+  .work-run-dot { animation: none; }
+}

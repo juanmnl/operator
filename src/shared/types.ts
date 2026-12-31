@@ -1430,6 +1430,22 @@ export interface ArtifactReport {
   verdict?: 'pass' | 'changes' | null
 }
 
+/** A report without its text, for the Work tab (lib/work-graph). `headline` is the first line of
+ *  the summary that has text, cut at 200 characters. No artifact text. `branch`, `head` (the
+ *  full commit id) and `verdict` are present when recorded (reports since 2026-12-31). `merged`
+ *  is not stored: the Work tab fills it from `workMergedHeads`. */
+export interface ReportHeadline {
+  id: number
+  at: string
+  roleId?: string | null
+  taskId?: string | null
+  headline: string
+  branch?: string | null
+  head?: string | null
+  verdict?: 'pass' | 'changes' | null
+  merged?: boolean | null
+}
+
 export interface ArtifactStatusEvent {
   id: number
   at: string

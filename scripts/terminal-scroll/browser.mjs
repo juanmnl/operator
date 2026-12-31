@@ -55,13 +55,14 @@ export function launch() {
   }
 }
 
-/** The harness and all it imports, as `{ js, css }`. Nothing is written to disk. */
-export async function buildHarness() {
+/** A harness and all it imports, as `{ js, css }`. Nothing is written to disk. `entry` is the
+ *  harness file; the terminal's own when none is given. */
+export async function buildHarness(entry = join(import.meta.dirname, 'harness.tsx')) {
   const out = await build({
     root: ROOT, configFile: false, logLevel: 'error', publicDir: false,
     esbuild: { jsx: 'automatic', jsxDev: false },
     define: { 'process.env.NODE_ENV': '"production"' },
-    build: { write: false, minify: false, lib: { entry: join(import.meta.dirname, 'harness.tsx'), formats: ['iife'], name: 'harness' } },
+    build: { write: false, minify: false, lib: { entry, formats: ['iife'], name: 'harness' } },
   })
   const files = [out].flat().flatMap((o) => o.output)
   return { js: files.find((f) => f.type === 'chunk').code, css: files.filter((f) => f.fileName.endsWith('.css')).map((f) => f.source).join('\n') }

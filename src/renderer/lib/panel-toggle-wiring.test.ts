@@ -24,7 +24,7 @@ function bodyOf(name: string): string {
 // (2026-12-30) the panel always has a tab to open on, and the rule was removed (Review #6449).
 describe('the toggle is never disabled', () => {
   it('togglePanel opens through panelOpenPatch, with no blocked state left', () => {
-    expect(bodyOf('togglePanel')).toMatch(/else setPanelOpen\(true, panelOpenPatch\(shown, designViewRef\.current, image\)\)/)
+    expect(bodyOf('togglePanel')).toMatch(/else setPanelOpen\(true, panelOpenPatch\(shown, designViewRef\.current, image, workTabRef\.current\)\)/)
     expect(src).not.toMatch(/panelToggleBlocked|panelToggleOff|panelToggleDisabled/)
   })
 })
@@ -33,7 +33,7 @@ describe('M2: setPanelOpen, togglePanel and patchLayout read the layout on scree
   for (const name of ['setPanelOpen', 'togglePanel', 'patchLayout']) {
     it(`${name} reads the stored map through shownLayout`, () => {
       const body = bodyOf(name)
-      expect(body).toMatch(/shownLayout\((sessionLayoutsRef\.current|prev)\[sid\], designViewRef\.current\)/)
+      expect(body).toMatch(/shownLayout\((sessionLayoutsRef\.current|prev)\[sid\], designViewRef\.current, workTabRef\.current\)/)
       expect(body).not.toMatch(/(sessionLayoutsRef\.current|prev)\[sid\]\??\.panelOpen/)
     })
   }
@@ -43,6 +43,6 @@ describe('Review #4814 L4: the toggle counts the Image tab', () => {
   it('togglePanel reads whether the session has an image, and opens on a tab that is free', () => {
     const body = bodyOf('togglePanel')
     expect(body).toMatch(/const image = !!panelImagesRef\.current\[sid\]/)
-    expect(body).toMatch(/setPanelOpen\(true, panelOpenPatch\(shown, designViewRef\.current, image\)\)/)
+    expect(body).toMatch(/setPanelOpen\(true, panelOpenPatch\(shown, designViewRef\.current, image, workTabRef\.current\)\)/)
   })
 })

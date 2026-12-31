@@ -13,7 +13,7 @@ import { percentile } from './usage'
 import { givenTaskId, taskRef } from '../../../src/shared/task-ref'
 
 // The renderer's own types — see the note in transcript.ts.
-import type { NarrationEntry, ProjectReply, ArtifactReport, ArtifactStatusEvent, ToolOutputStats } from '../../../src/shared/types'
+import type { NarrationEntry, ProjectReply, ArtifactReport, ReportHeadline, ArtifactStatusEvent, ToolOutputStats } from '../../../src/shared/types'
 import { COORDINATOR_ROLE_IDS } from '../../../src/renderer/lib/dispatch'
 export type { NarrationEntry, ProjectReply, ArtifactReport, ArtifactStatusEvent }
 
@@ -247,6 +247,15 @@ function rowToReport(r: Record<string, unknown>): ArtifactReport {
   }
 }
 
+/** The first line that has text, cut at 200 characters. */
+export function headlineOf(text: string): string {
+  for (const line of text.split('\n')) {
+    const t = line.trim()
+    if (t) return t.length > 200 ? `${t.slice(0, 199).trimEnd()}…` : t
+  }
+  return ''
+}
+
 /** The `to_role` values a queue for `role` accepts. A coordinator answers to EVERY coordinator id: a
  *  lane's report is addressed `operator`, and a coordinator still keyed by the pre-rename
  *  `orchestrator` id would otherwise never be told (review-xproject-devports, A4). */
@@ -277,6 +286,10 @@ export class ArtifactStore {
         seen        INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS reports_seen ON reports (seen, id);
+      -- One project's reports, newest first (listReportHeadlines, the Work tab). Without it a
+      -- project with few reports scans the whole table. Created here, which runs at every open,
+      -- so a store made before the index gets it the next time the app starts.
+      CREATE INDEX IF NOT EXISTS reports_by_project ON reports (project_id, id);
       -- WORKTREE RELEASE ON EXIT: a lane called worktree_done while it was still running in the
       -- directory, so the removal waits for its pty to end. Main reads open rows when that pty
       -- exits, re-checks the directory, and writes the outcome. app_pid scopes a row to the run
@@ -637,6 +650,33 @@ export class ArtifactStore {
          FROM reports WHERE project_id = ? ORDER BY id DESC LIMIT ?`,
     ).all(projectId, limit) as Array<Record<string, unknown>>
     return rows.map(rowToReport)
+  }
+
+  /** The newest `limit` reports of ONE project, newest first, without their text: the Work tab's
+   *  read. The summary is cut in SQL, so a long report costs what a short one does, and the
+   *  artifacts column is not read at all. The task is read through its ref (`REPORT_TASK`);
+   *  branch, head and verdict are present only when recorded. No project, no rows: the store holds every project's. */
+  listReportHeadlines(projectId: string, limit: number): ReportHeadline[] {
+    if (!projectId) return []
+    const rows = this.db.prepare(
+      `SELECT id, at, role_id, ${REPORT_TASK}, branch, head, verdict, substr(summary, 1, 600) AS lead
+         FROM reports WHERE project_id = ? ORDER BY id DESC LIMIT ?`,
+    ).all(projectId, Math.max(1, Math.min(5000, Math.floor(limit) || 600))) as Array<Record<string, unknown>>
+    return rows.map((r) => ({
+      id: Number(r.id), at: String(r.at),
+      roleId: (r.role_id as string) ?? undefined, taskId: (r.task_id as string) ?? undefined,
+      headline: headlineOf(String(r.lead ?? '')),
+      ...(typeof r.branch === 'string' && r.branch ? { branch: r.branch } : {}),
+      ...(typeof r.head === 'string' && r.head ? { head: r.head } : {}),
+      ...(r.verdict === 'pass' || r.verdict === 'changes' ? { verdict: r.verdict } : {}),
+    }))
+  }
+
+  /** One report of ONE project, with its text, for the Work tab's reading view. A report of
+   *  another project is not returned. */
+  getProjectReport(projectId: string, id: number): ArtifactReport | undefined {
+    const r = this.getReport(id)
+    return r && projectId && r.projectId === projectId ? r : undefined
   }
 
   /** Has a lane filed a report since `since`? One counts when it was filed under one of

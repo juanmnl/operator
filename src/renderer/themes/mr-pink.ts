@@ -47,6 +47,12 @@ export const mrPinkVars = {
   // Redline lines and chips over the Preview's page; the ink is checked in themes/index.test.ts.
   '--measure': 'var(--cyan)',
   '--measure-ink': 'color-mix(in srgb, var(--measure) 70%, var(--fg))',
+  // The Work tab's marks and chain (WorkPanel): each clears 3:1 on --bg-terminal and on
+  // --bg-surface (themes/index.test.ts). A mix toward --fg where the token alone does not.
+  '--work-chain': 'var(--accent)',
+  '--work-warn': 'var(--color-warning)',
+  '--work-error': 'var(--color-error)',
+  '--work-run': 'var(--status-running)',
   /* SYNTAX INK — the code viewer's six roles, per palette.
      They exist because the ANSI tokens they used to borrow FAIL as small text on the light
      palettes. Measured against each palette's own `--bg-terminal` before the change:

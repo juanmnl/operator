@@ -308,6 +308,9 @@ export function registerIpc(d: Deps): void {
         projectId: typeof o.projectId === 'string' ? o.projectId : null,
       })
     },
+    // The Work tab's two reads, both scoped to one project. Headlines carry no report text.
+    workReportHeadlines: async (projectId, limit) => (typeof projectId === 'string' && projectId ? d.artifacts.listReportHeadlines(projectId, Number(limit) || 600) : []),
+    workReport: async (projectId, id) => (typeof projectId === 'string' && projectId ? d.artifacts.getProjectReport(projectId, Number(id)) ?? null : null),
     artifactPendingStatus: async () => d.artifacts.pendingStatus(),
     needsYouTurnFloors: async () => d.needsYou?.turnFloors() ?? {},
     artifactAckStatus: async (ids) => { d.artifacts.markApplied(ids) },

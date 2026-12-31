@@ -4,7 +4,7 @@ declare module '*.png' {
 }
 
 import type { QuitRequest } from './lib/quit-guard'
-import { AgentSession, ManagedTerminal, FolderPreferences, ClaudeSettings, McpServersResult, RepoInfo, WorktreeCreateResult, WorktreeStatus, WorktreeDiff, ProjectIdentity, AgentDefinition, UsageStats, UsageInsights, NarrationEntry, OperatorReply, ProjectReply, ArtifactReport, ArtifactStatusEvent, SkillsCatalog, ReapPlan, ReapRunResult, SessionPort, DevServerProc, TuningData, WorktreeQuickEntry, PreviewShot, PreviewShotRequest, GoneCheckout, MemoryPressure, LaneHoldOp, OwedSubmission, SubmitWriteResult, McpPrint, SkippedDirective } from '../shared/types'
+import { AgentSession, ManagedTerminal, FolderPreferences, ClaudeSettings, McpServersResult, RepoInfo, WorktreeCreateResult, WorktreeStatus, WorktreeDiff, ProjectIdentity, AgentDefinition, UsageStats, UsageInsights, NarrationEntry, OperatorReply, ProjectReply, ArtifactReport, ReportHeadline, ArtifactStatusEvent, SkillsCatalog, ReapPlan, ReapRunResult, SessionPort, DevServerProc, TuningData, WorktreeQuickEntry, PreviewShot, PreviewShotRequest, GoneCheckout, MemoryPressure, LaneHoldOp, OwedSubmission, SubmitWriteResult, McpPrint, SkippedDirective } from '../shared/types'
 
 interface PlanLimits {
   sessionPct?: number | null
@@ -102,6 +102,10 @@ declare global {
       announceLog: (line: string) => void
       /** Has a lane reported since `since`, under one of its terminal ids or naming the task? Asked by
        *  lib/lane-alerts before it tells a coordinator a lane owes a report. */
+      /** The Work tab: the newest `limit` reports of one project, newest first, without their text. */
+      workReportHeadlines?: (projectId: string, limit?: number) => Promise<ReportHeadline[]>
+      /** The Work tab's reading view: one report of that project, or null. */
+      workReport?: (projectId: string, id: number) => Promise<ArtifactReport | null>
       artifactHasReportSince?: (q: { since: string; terminalIds: string[]; taskId?: string; projectId?: string }) => Promise<boolean>
       /** `operator__task_status` signals not yet applied to projects.json. */
       artifactPendingStatus: () => Promise<ArtifactStatusEvent[]>

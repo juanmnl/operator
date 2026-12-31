@@ -806,6 +806,8 @@ export function installMockBridge() {
     // then ACK it. Nothing else here fakes the plane: reports are read-only in the UI and a fake
     // stream would prove nothing about the server that actually writes them.
     artifactReports: async () => [],
+    workReportHeadlines: async () => [],
+    workReport: async () => null,
     artifactPendingStatus: async () => {
       const raw = new URLSearchParams(location.search).get('artifactStatus')
       if (!raw || (window as unknown as { __ackedStatus?: boolean }).__ackedStatus) return []
