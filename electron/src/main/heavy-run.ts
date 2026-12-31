@@ -124,6 +124,28 @@ type Token = { word: Word } | { op: string; writes?: 'over' | 'more' } | { hered
 
 class Unreadable extends Error {}
 
+/** The longest that one decision may take. The slowest of 11,445 real commands took 0.13 s on a busy machine;
+ *  the bound is for a line made of something unusual. Past it the line takes no slot. */
+export const MATCH_MAX_MS = 500
+/** Words after `"$@"` has been filled in, and the length of a value put together from variables. Functions that
+ *  repeat their arguments, and `x=$x$x`, double with every step. */
+const MAX_WORDS = 20_000
+const MAX_VALUE = 64 * 1024
+/** When the decision being made now has to end. One at a time, because nothing here waits. */
+let deadline = Infinity
+let clock: () => number = () => performance.now()
+/** Called in every loop whose length comes from the input. */
+function checkTime(): void {
+  if (clock() > deadline) throw new Unreadable()
+}
+/** The same for loops over single characters, where reading the clock each time would cost more than the work. */
+let steps = 0
+function step(): void {
+  if (++steps % 512 === 0) checkTime()
+}
+/** macOS starts no command with more than this (ARG_MAX), so a longer line is not worth reading. */
+const MAX_COMMAND = 1024 * 1024
+
 const OPS = ['&&', '||', ';;', '|&', ';', '|', '&', '(', ')', '\n']
 
 /** Split shell text into words and operators. Throws `Unreadable` for syntax it does not handle, which the
@@ -173,7 +195,9 @@ function tokenize(src: string): Token[] {
     lit('$'); i++
   }
 
+  checkTime()
   while (i < src.length) {
+    step()
     const c = src[i]
     if (c === '\\') {
       if (src[i + 1] === '\n') { i += 2; continue }
@@ -188,6 +212,7 @@ function tokenize(src: string): Token[] {
       lit(''); i++
       while (src[i] !== '"') {
         if (i >= src.length || src[i] === '`') throw new Unreadable()
+        step()
         if (src[i] === '\\') { lit(src[i + 1] ?? ''); i += 2 } else if (src[i] === '$' && !/['"]/.test(src[i + 1] ?? '')) dollar()
         else { lit(src[i]); i++ }
       }
@@ -257,12 +282,14 @@ function descriptorOf(parts: Part[] | null): string | null {
 /** Index of the bracket that closes the one at `open`, skipping quoted text. */
 function matchClose(src: string, open: number, opening: string, closing: string): number {
   let depth = 0
+  checkTime()
   for (let i = open; i < src.length; i++) {
+    step()
     const c = src[i]
     if (c === '\\') { i++; continue }
     if (c === "'") { i = src.indexOf("'", i + 1); if (i < 0) break; continue }
     if (c === '"') {
-      for (i++; i < src.length && src[i] !== '"'; i++) if (src[i] === '\\') i++
+      for (i++; i < src.length && src[i] !== '"'; i++) { step(); if (src[i] === '\\') i++ }
       continue
     }
     if (c === opening) depth++
@@ -281,6 +308,8 @@ export interface HeavyDeps {
   listDirs(dir: string): readonly string[]
   /** The text of a script file. Null when it cannot be read or is too large to be one. */
   readScript?(path: string): string | null
+  /** Milliseconds, for tests. */
+  now?(): number
 }
 
 /** `heavy`: a full run. `quick`: ends soon. `other`: a program not known here. `stays`: keeps running, or
@@ -322,7 +351,10 @@ type Change = { path: string; text: string | null } | { mayChange: (path: string
  *  null when it has none or may keep running. The names are those in `HEAVY_TOOLS` and the first words in
  *  `HEAVY_SCRIPT`, never text from the command. Never throws. */
 export function heavyKind(command: string, cwd: string, deps: HeavyDeps, background = false): string | null {
+  if (command.length > MAX_COMMAND) return null
   const found: string[] = []
+  clock = deps.now ?? (() => performance.now())
+  deadline = clock() + MATCH_MAX_MS
   try {
     if (classify(command, cwd, new Map(), { deps, depth: 0, named: false, background, inFile: false, budget: { left: 2000 }, found }) !== 'heavy') return null
     return [...new Set(found)].sort().join('+') || 'other'
@@ -340,15 +372,55 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
   return judge(tokens, { dir: cwd, vars, args, functions: new Map(), changes }, ctx)
 }
 
-/** A loop that sleeps until `pgrep` finds nothing. A command that waits for the slot has its own text on its
- *  command line, where `pgrep -f vitest` finds it, so the two would wait for each other. */
+/** What a waiting command can have on its command line: a test tool, as a `pgrep` pattern names it. */
+const TEST_RUN = /vitest|jest|playwright|\btsc\b|\b(npm|pnpm|yarn)( run)? (t|test|typecheck)\b/
+/** A loop that sleeps until `pgrep` finds no test run. A command that waits for the slot has its own text on
+ *  its command line, where `pgrep -f vitest` finds it, so the two would wait for each other. A `pgrep` for
+ *  something else, such as the script's own server, is no such loop. */
 function waitsForOthers(tokens: readonly Token[]): boolean {
-  const said = new Set<string>()
-  for (const t of tokens) for (const p of 'word' in t ? t.word.parts : []) {
-    if (p && 'lit' in p) said.add(p.lit.replace(SYSTEM_BIN, ''))
-    else if (p && 'sub' in p) for (const w of p.sub.split(/[^\w/.-]+/)) said.add(w.replace(SYSTEM_BIN, ''))
+  let asks = false
+  let sleeps = false
+  let loops = false
+  const read = (some: readonly Token[]): void => {
+    // From `pgrep` to the end of its pipeline, which can narrow the list: `pgrep -fl node | grep vitest`.
+    let asked: string | null = null
+    const ends = () => { if (asked !== null && TEST_RUN.test(asked)) asks = true; asked = null }
+    for (const t of some) {
+      if ('op' in t && t.op !== '|' && t.op !== 'redirect') ends()
+      if (!('word' in t)) continue
+      let word = ''
+      for (const p of t.word.parts) {
+        if (p && 'lit' in p) word += p.lit
+        else if (p && 'sub' in p) read(tokenize(p.sub))
+      }
+      // `vites[t]` keeps a pattern from finding its own shell.
+      if (asked !== null) asked += ` ${word.replace(/\[(.)\]/g, '$1')}`
+      const name = word.replace(SYSTEM_BIN, '')
+      if (name === 'pgrep') asked ??= ''
+      else if (name === 'sleep') sleeps = true
+      else if (name === 'for' || name === 'while' || name === 'until') loops = true
+    }
+    ends()
   }
-  return said.has('pgrep') && said.has('sleep') && ['for', 'while', 'until'].some((w) => said.has(w))
+  read(tokens)
+  return asks && sleeps && loops
+}
+
+/** Can this shell pattern stand for `name`? Every wildcard counts as `*`, so the answer is yes too often rather
+ *  than too rarely. By searching for the text between the wildcards, in order: a regular expression with many
+ *  `.*` takes longer than the hook has (Review #6546, L1). */
+function mayMatch(pattern: string, name: string): boolean {
+  const between = pattern.split(/(?:\[[^\]]*\]?|\{[^}]*\}?|[*?])+/)
+  const first = between[0]
+  const last = between[between.length - 1]
+  if (name.length < first.length + last.length || !name.startsWith(first) || !name.endsWith(last)) return false
+  let at = first.length
+  for (const part of between.slice(1, -1)) {
+    const found = name.indexOf(part, at)
+    if (found < 0) return false
+    at = found + part.length
+  }
+  return at <= name.length - last.length
 }
 
 /** The files that a command may change, or null when it only reads. `texts` is all that it was given, with
@@ -367,6 +439,8 @@ function changesOf(argv: ReadonlyArray<string | null>, texts: readonly string[],
   }
   const inPlace = WRITES_IN_PLACE[name] && args.some((a) => a !== null && WRITES_IN_PLACE[name].test(a))
   if (READS_ONLY.has(name) && !inPlace) return null
+  // `./suite.sh`, like `bash suite.sh`: what its commands change was noted when its text was judged.
+  if (SHELL_FILE.test(name)) return null
   if (WRITES_FILES.has(name) || inPlace) {
     // A name that is not known, names from a pipe, and an archive's contents can be any file.
     if (args.includes(null) || argv.slice(0, k).includes('xargs') || (name === 'tar' && !args.some((a) => /^-?[a-zA-Z]*[ct]/.test(a ?? '')))) return () => true
@@ -375,10 +449,10 @@ function changesOf(argv: ReadonlyArray<string | null>, texts: readonly string[],
     const base = path.split('/').pop() ?? path
     // Its name anywhere in the words or in a heredoc: `python3 - <<E … open("suite.sh", "w")`.
     const named = new RegExp(`(^|[^\\w.-])${base.replace(/[^\w]/g, '\\$&')}($|[^\\w-])`)
-    return texts.some((t) => named.test(t)) || args.some((a) => {
+    return texts.some((t) => { checkTime(); return named.test(t) }) || args.some((a) => {
       if (a === null || a.startsWith('-')) return false
       const last = a.split('/').pop() ?? ''
-      if (/[*?[{]/.test(last)) return new RegExp(`^${last.replace(/\[[^\]]*\]?|\{[^}]*\}?|\*|[^\w]/g, (m) => (m === '?' ? '.' : /^[*[{]/.test(m) ? '.*' : `\\${m}`))}$`).test(base)
+      if (/[*?[{]/.test(last)) return mayMatch(last, base)
       // A directory that holds it: `cp start.sh scripts/`.
       const full = WRITES_FILES.has(name) ? resolveDir(dir, a) : null
       return full !== null && (full === '/' || path.startsWith(`${full}/`))
@@ -423,7 +497,7 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     let s = ''
     for (const p of w.parts) {
       const v = value(p)
-      if (v === null) return null
+      if (v === null || s.length + v.length > MAX_VALUE) return null
       s += v
     }
     return s
@@ -453,8 +527,13 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
   }
   const simple = (all: Word[], input = ''): Verdict => {
     if (--ctx.budget.left < 0) throw new Unreadable()
-    let cmd = all.flatMap((w) => expand(w).map(() => w))
-    let argv = all.flatMap(expand)
+    checkTime()
+    let cmd: Word[] = []
+    let argv: Array<string | null> = []
+    for (const w of all) {
+      for (const a of expand(w)) { cmd.push(w); argv.push(a) }
+      if (argv.length > MAX_WORDS) throw new Unreadable()
+    }
     // Words that come before a command without being one.
     while (argv.length && ['do', 'then', 'else', 'elif', 'if', '!', '{', 'time'].includes(argv[0] ?? '')) { argv = argv.slice(1); cmd = cmd.slice(1) }
     // Leading assignments. A value that is known is kept, so `D=/x; cd $D` can be followed.
@@ -582,7 +661,7 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     const path = ctx.inFile || typeof file !== 'string' ? null : resolveDir(sh.dir, file)
     if (path === null) return null
     // The hook reads before the line runs, so a file that the line may have changed by now is not known.
-    const last = sh.changes.findLast((c) => ('path' in c ? c.path === path : c.mayChange(path)))
+    const last = sh.changes.findLast((c) => { checkTime(); return 'path' in c ? c.path === path : c.mayChange(path) })
     const body = last ? ('path' in last ? last.text : null) : deps.readScript?.(path) ?? null
     if (body === null) return null
     try { return classify(body, sh.dir, sh.vars, { ...ctx, depth: depth + 1, named: false, inFile: true }, args, sh.changes, sourced ? null : file as string) } catch { return 'other' }
@@ -708,6 +787,7 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     let open = 1
     let end = k + 1
     for (; end < tokens.length; end++) {
+      step()
       if (isWord(tokens[end], '{')) open++
       if (isWord(tokens[end], '}') && --open === 0) break
     }

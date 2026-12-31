@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FILES_WITHOUT_SLOT, HEAVY_SCRIPT, HEAVY_TOOLS, heavyKind, isHeavyCommand, PREFILTER, type HeavyDeps, type PackageInfo } from './heavy-run'
+import { FILES_WITHOUT_SLOT, HEAVY_SCRIPT, HEAVY_TOOLS, heavyKind, isHeavyCommand, MATCH_MAX_MS, PREFILTER, type HeavyDeps, type PackageInfo } from './heavy-run'
 
 // Scripts copied from the projects the lanes work in, plus the shapes that must never match.
 const PACKAGES: Record<string, PackageInfo> = {
@@ -54,6 +54,8 @@ done
 npx vitest run
 `,
   '/app/patient2.sh': 'until [ -z "$(pgrep -f vitest)" ]; do /bin/sleep 5; done\nnpm test\n',
+  // Waits for its own server (Review #6546, L3).
+  '/app/server-up.sh': 'for i in 1 2 3; do pgrep -f myserver >/dev/null && break; sleep 1; done\nnpx vitest run\n',
   '/app/one.sh': 'npx vitest run "$@" 2>&1 | tail -5\n',
   '/app/serve.sh': 'npm run build && npm run dev\n',
   '/app/server-in-function.sh': 'up() { node server.js & }\nup\nnpm test\n',
@@ -179,7 +181,7 @@ describe('a shell script file', () => {
   })
   it.each([
     ['one that starts a server', 'bash serve.sh'], ['a server in a function', 'bash server-in-function.sh'], ['one with syntax that is not read', 'bash odd.sh a && npm test'], ['one that is missing', 'bash none.sh && npm test'], ['a second level', 'bash outer.sh'],
-    ['nothing heavy in it', 'bash quick.sh'], ['a run over the files it is given', 'bash one.sh src/a.test.ts'], ['a loop that waits for other runs', 'bash patient.sh /app'], ['the same with until', 'bash patient2.sh'], ['such a loop on the line', 'for i in 1 2 3; do pgrep -f vitest || break; sleep 5; done; npm test'], ['a server beside it', 'bash suite.sh /app; npm run dev'], ['a server in -c', `bash -c 'npm run dev'`], ['a script on stdin', 'cat x | bash -s && npm test'],
+    ['nothing heavy in it', 'bash quick.sh'], ['a run over the files it is given', 'bash one.sh src/a.test.ts'], ['a loop that waits for other runs', 'bash patient.sh /app'], ['the same with until', 'bash patient2.sh'], ['such a loop over what npm runs', 'while pgrep -f "npm test" >/dev/null; do sleep 5; done; bash suite.sh /app'], ['such a loop that picks from a list', 'for i in 1 2; do pgrep -fl node | grep -q "vites[t]" || break; sleep 5; done; npm test'], ['such a loop on the line', 'for i in 1 2 3; do pgrep -f vitest || break; sleep 5; done; npm test'], ['a server beside it', 'bash suite.sh /app; npm run dev'], ['a server in -c', `bash -c 'npm run dev'`], ['a script on stdin', 'cat x | bash -s && npm test'],
   ])('no slot: %s', (_n, cmd) => { expect(heavy(cmd)).toBe(false) })
   it('is judged by what the same line wrote into it, not by what was there before', () => {
     expect(heavy(`cat > new.sh <<'E'\ncd /app\nnpm test\nE\nbash new.sh`)).toBe(true)
@@ -195,12 +197,12 @@ describe('a shell script file', () => {
     `python3 - <<'E'\nopen("suite.sh", "w").write("npm run dev")\nE\nbash suite.sh /app`, `python3 -c 'open("suite.sh","w")'; bash suite.sh /app`, `perl -pi -e 's/a/b/' suite.sh; bash suite.sh /app`, `node -e 'fs.writeFileSync("/app/suite.sh", x)'; bash suite.sh /app`,
     'git checkout other && bash suite.sh /app', 'git switch other; bash suite.sh /app', 'git pull -q && bash suite.sh /app', 'git stash; bash suite.sh /app', 'git -C /app reset --hard x && bash suite.sh /app', 'git restore . && bash suite.sh /app',
     'cp ../b/*.sh . && bash suite.sh /app', 'cp -R ../b/ /app && bash suite.sh /app', 'F=$(ls -t | head -1); cp x "$F"; bash suite.sh /app', 'for f in suite.sh; do cp start.sh $f; done; bash suite.sh /app', 'ls *.sh | xargs cp start.sh; bash suite.sh /app', 'tar xf a.tar; bash suite.sh /app', 'ln -sf start.sh suite.sh; ./suite.sh /app', 'env A=1 cp start.sh suite.sh; bash suite.sh /app',
-    'f() { cp start.sh "$1"; }; f suite.sh; bash suite.sh /app', `bash -c 'cp start.sh suite.sh'; bash suite.sh /app`, 'bash swap.sh; bash suite.sh /app',
+    'f() { cp start.sh "$1"; }; f suite.sh; bash suite.sh /app', `bash -c 'cp start.sh suite.sh'; bash suite.sh /app`, 'bash swap.sh; bash suite.sh /app', './swap.sh; ./suite.sh /app',
   ])('is not known after a command that may have changed it: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
   it.each([
-    'chmod +x suite.sh && ./suite.sh /app', 'cat suite.sh; bash suite.sh /app', `grep -n test suite.sh | head; sed -n '1,5p' suite.sh; ls -l suite.sh; bash suite.sh /app`, 'bash suite.sh /app; bash suite.sh /app', 'cp a.txt b.txt; bash suite.sh /app', 'cp suite.shx other-suite.sh; bash suite.sh /app',
+    'chmod +x suite.sh && ./suite.sh /app', 'cat suite.sh; bash suite.sh /app', `grep -n test suite.sh | head; sed -n '1,5p' suite.sh; ls -l suite.sh; bash suite.sh /app`, 'bash suite.sh /app; bash suite.sh /app', './suite.sh /app; ./suite.sh /app', './suite.sh /app && nice -n 5 /app/suite.sh /app', './quick.sh suite.sh; ./suite.sh /app', 'cp a.txt b.txt; bash suite.sh /app', 'cp suite.shx other-suite.sh; bash suite.sh /app',
     'cp a.txt out/ && bash suite.sh /app', 'rm -rf dist; bash suite.sh /app', 'bash suite.sh /app > suite.log; cp suite.log suite.sh.log', 'git status --short; git log -3 -- suite.sh; bash suite.sh /app', 'git add suite.sh && git commit -qm "Fix suite.sh" && bash suite.sh /app', 'git stash list; bash suite.sh /app', 'tar czf a.tgz src; bash suite.sh /app',
-    `sed -i '' s/a/b/ suite.sh; cat > suite.sh <<'E'\ncd /app; npm test\nE\nbash suite.sh`, 'bash suite.sh /app; cp start.sh suite.sh', 'pgrep -f vitest; sleep 1; bash suite.sh /app', 'for i in 1 2; do sleep 1; done; bash suite.sh /app', 'npx vitest run && bash suite.sh /app',
+    `sed -i '' s/a/b/ suite.sh; cat > suite.sh <<'E'\ncd /app; npm test\nE\nbash suite.sh`, 'bash suite.sh /app; cp start.sh suite.sh', 'pgrep -f vitest; sleep 1; bash suite.sh /app', 'bash server-up.sh', 'for i in 1 2; do pgrep -f "$SERVER" && break; sleep 1; done; npx vitest run; echo vitest', 'for i in 1 2; do pgrep -f myserver; sleep 1; done | grep vitest; npm test', 'for i in 1 2; do sleep 1; done; bash suite.sh /app', 'npx vitest run && bash suite.sh /app',
   ])('is still read when the line only reads it, or changes something else: %s', (cmd) => { expect(heavy(cmd)).toBe(true) })
   it('keeps the rule for a script named in package.json when its file says nothing certain', () => {
     expect(heavy('npm run build:site')).toBe(true)
@@ -265,6 +267,42 @@ it('has a prefilter word in every pattern, so the shell stage never drops a matc
   for (const n of names) expect(has(n), n).toBe(true)
   // `npm t` is the one spelling without a word of its own.
   expect(has('npm t')).toBe(false)
+})
+
+// Review #6546, L1. Claude Code drops the hook after 10 s.
+describe('a line made of something unusual', () => {
+  const long = `/app/${'suite'.repeat(6)}.sh`
+  const read: HeavyDeps = { ...deps, readScript: () => 'npx vitest run\n' }
+  it('compares a pattern with many wildcards without trying every split', () => {
+    for (const [pattern, changed] of [['*'.repeat(40) + 'q', false], ['*s'.repeat(50_000) + 'q', false], ['*'.repeat(40) + '.sh', true], ['*u*t*s*t*e*.s?', true], ['s*suitesuite[a-z]*{.sh,.bash}', true], ['*suite.sh*x', false], [`suites*${'suite'.repeat(5)}.sh`, false], [`suite*${'suite'.repeat(5)}.sh`, true]] as const) {
+      expect([pattern.slice(0, 50), isHeavyCommand(`node -e '${pattern}'; bash ${long}`, '/app', read)]).toEqual([pattern.slice(0, 50), !changed])
+    }
+  })
+  it.each([
+    ['functions that repeat their arguments', Array.from({ length: 5 }, (_, i) => `f${i}() { f${i + 1} ${'"$@" '.repeat(200)}; }; `).join('') + 'f5() { echo; }; f0 a b; npm test'],
+    ['a value that doubles', `x=aaaaaaaaaaaaaaaa; ${'x=$x$x; '.repeat(40)}npm run $x`],
+  ])('gives up on %s', (_n, cmd) => { expect(isHeavyCommand(cmd, '/app', read)).toBe(false) })
+  it('stops in the middle of one long word', () => {
+    for (const word of [`"${'\\\\'.repeat(200_000)}"`, `a${'\\\\'.repeat(200_000)}`, `$(echo "${'\\\\'.repeat(200_000)}")`]) {
+      let n = 0
+      isHeavyCommand(`echo ${word}; npm test`, '/app', { ...read, now: () => n++ })
+      expect(n).toBeGreaterThan(100)
+      expect(n).toBeLessThan(MATCH_MAX_MS + 10)
+    }
+    expect(isHeavyCommand(`npm test #${'x'.repeat(1024 * 1024)}`, '/app', read)).toBe(false)
+  })
+  it('takes no slot when the time is up, wherever that happens', () => {
+    const cmd = `cd /app && node -e 'x'; bash -c 'npm test'; echo "$(ls "$(pwd)")"; f() { npx tsc -b; }; f; bash ${long}`
+    let calls = 0
+    expect(isHeavyCommand(cmd, '/app', { ...read, now: () => { calls++; return 0 } })).toBe(true)
+    expect(calls).toBeGreaterThan(10)
+    for (let late = 1; late < calls; late++) {
+      let n = 0
+      expect([late, isHeavyCommand(cmd, '/app', { ...read, now: () => (n++ < late ? 0 : MATCH_MAX_MS + 1) })]).toEqual([late, false])
+    }
+    // The next line starts with its own time.
+    expect(isHeavyCommand(cmd, '/app', read)).toBe(true)
+  })
 })
 
 it('names what runs with its own words only', () => {
