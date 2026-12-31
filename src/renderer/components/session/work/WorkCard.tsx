@@ -37,7 +37,7 @@ export const WorkCard = forwardRef<HTMLDivElement, {
   const sameLane = node.guess ? graph.nodes.filter((n) => n.kind === 'task' && n.open && n.lane === node.lane && n.terminalId === node.terminalId).length : 0
   // What the card cannot know from today's records, said on the card.
   const note = node.abandoned ? <>Its lane was closed before the task was&nbsp;finished.</>
-    : node.laneClosed && (lane?.open ?? 0) > 0 ? <>Its lane is not open. The {laneName(node.lane)} lane that is open holds other&nbsp;work.</>
+    : node.laneClosed && (lane?.open ?? 0) > 0 ? <>Its lane is not open. The {laneName(node.lane)} lane that is open is another&nbsp;one.</>
     : node.laneClosed ? <>Its lane is not&nbsp;open.</>
     : node.laneUnknown ? <><span style={MONO}>{lane?.open}</span> {laneName(node.lane)} lanes are open and the task names none of them, so its state is not&nbsp;known.</>
     : node.guess ? <>Its lane holds <span style={MONO}>{sameLane}</span> open tasks. Which one it is on is not recorded: the newest is drawn as the one in&nbsp;progress.</>

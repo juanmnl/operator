@@ -702,7 +702,7 @@ describe('edge cases', () => {
     await mount({ lanes, tasks: { p1: mine, p2: [] } })
     expect([node('t:a').dataset.workState, node('t:b').dataset.workState, count('needs')]).toEqual(['waiting', 'needs-you', '1'])
     await click(node('t:a'))
-    expect($('[data-work-card-note]')!.textContent).toBe('Its lane is not open. The Code lane that is open holds other\u00a0work.')
+    expect($('[data-work-card-note]')!.textContent).toBe('Its lane is not open. The Code lane that is open is another\u00a0one.')
     expect($('[data-work-open-lane]')!.getAttribute('aria-disabled')).toBe('true')
     await click($('[data-work-open-lane]'))
     await click(node('t:b')); await click($('[data-work-open-lane]'))
