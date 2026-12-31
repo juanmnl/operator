@@ -18,7 +18,8 @@ import { PANEL_SUBHEAD_H } from '../../lib/chrome'
 import { formatPick, acceptPick } from '../../lib/preview-pick'
 import { fitBar, originChipLabel, addressText, scaleReadout, pointerMode, CONTROL_OFF_INK as OFF_INK, PATH_MIN_W, type BarControl, type PointerMode } from '../../lib/preview-toolbar'
 import { layoutGrid, gridInk, type GridSpec } from '../../../shared/layout-grid'
-import { GridSettingsBand } from './GridSettingsBand'
+import { PreviewViewBand } from './PreviewViewBand'
+import { pageWidth, type RedlineUnit } from '../../lib/preview-view'
 import { PreviewEditPanel } from './PreviewEditPanel'
 import { cdpEditTransport, iframeEditTransport, usePreviewEdit } from '../../lib/use-preview-edit'
 import { ToolbarIcon, StatusDot } from '../ToolbarIcon'
@@ -37,12 +38,6 @@ import { electronPhase, fitFrame } from '../../lib/preview-electron'
 // actually answering. A manual port box pins a specific one when the guess is wrong.
 
 type Reach = 'checking' | 'up' | 'down'
-const PRESETS: { id: PreviewView['width']; label: string }[] = [
-  { id: 'fit', label: 'Fit' },
-  { id: 375, label: '375' },
-  { id: 768, label: '768' },
-  { id: 1280, label: '1280' },
-]
 
 const POINTER_MODES: { id: PointerMode; label: string; title: string }[] = [
   { id: 'interact', label: 'Interact', title: 'Interact with the running app' },
@@ -125,7 +120,7 @@ function NoteCard({ pin, area, actions, children }: {
   )
 }
 
-export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, visitReturnsToList = false, onVisitEnd, projectId, projectName, onToast, onDispatch, view, onViewChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, onGridEditingChange, redlines, onRedlinesToggle, onAnchorChange }: {
+export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, visitReturnsToList = false, onVisitEnd, projectId, projectName, onToast, onDispatch, view, onViewChange, panelW, inspectHidden = false, grid, onGridToggle, onGridSpecChange, viewBandAsk, onRedlineUnitChange, redlines, onRedlinesToggle, onAnchorChange }: {
   url: string | null
   /** The session's terminal, so we can ask the backend which ports IT is serving on. */
   terminalId?: string | null
@@ -161,16 +156,18 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
    *  palette, the quit dialog. The native inspect view is hidden, not closed, and re-placed at the
    *  stage's current rect when this goes false. */
   inspectHidden?: boolean
-  /** The layout grid: shown or not (per session), its spec (per project), whether its settings
-   *  band is open, and the project the spec is saved to (null = no project, edits in memory).
-   *  Owned by DashboardView so ⌘' and ⌘K reach it. */
-  grid?: { on: boolean; spec: GridSpec; editing: boolean; savedTo: string | null }
+  /** The layout grid: shown or not (per session), its spec (per project), and the project the spec
+   *  is saved to (null = no project, edits in memory). Owned by DashboardView so ⌘' and ⌘K reach it. */
+  grid?: { on: boolean; spec: GridSpec; savedTo: string | null }
   onGridToggle?: () => void
   onGridSpecChange?: (spec: GridSpec) => void
-  onGridEditingChange?: (open: boolean) => void
-  /** Redlines: shown or not (per session). Owned by DashboardView so ⌘⇧' and ⌘K reach it. */
-  redlines?: { on: boolean }
+  /** Changes when something outside asks for the View band (⌘K "Edit layout grid…"): the band opens. */
+  viewBandAsk?: number
+  /** Redlines: shown or not (per session), and the unit of their numbers (per project; `savedTo`
+   *  null = no project, the unit is kept in memory). Owned by DashboardView so ⌘⇧' and ⌘K reach it. */
+  redlines?: { on: boolean; unit?: RedlineUnit; savedTo?: string | null }
   onRedlinesToggle?: () => void
+  onRedlineUnitChange?: (unit: RedlineUnit) => void
   /** A redline anchor was set or cleared in the page (Electron: reported by the page in the iframe). */
   onAnchorChange?: (anchored: boolean) => void
 }) {
@@ -217,7 +214,17 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
   // THE BAR'S OTHER MENUS (PreviewMenu): the Electron source's window picker and More. One at a time,
   // and never carried into the next lane: the panel is not mounted again when the lane changes.
   const [menu, setMenu] = useState<'windows' | 'more' | null>(null)
-  useEffect(() => { setMenu(null) }, [storageKey])
+  // THE VIEW BAND, open or not. The panel's own, and closed by a lane change: the next lane's values
+  // are another lane's, and a width being typed must not be applied to it.
+  const [viewOpen, setViewOpen] = useState(false)
+  const viewBtnRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => { setMenu(null); setViewOpen(false) }, [storageKey])
+  const askSeen = useRef(viewBandAsk)
+  useEffect(() => {
+    if (askSeen.current === viewBandAsk) return
+    askSeen.current = viewBandAsk
+    setViewOpen(true)
+  }, [viewBandAsk])
   const moreRef = useRef<HTMLButtonElement>(null)
   const windowChipRef = useRef<HTMLButtonElement>(null)
   /** Per session + port, so dismissing one stranger does not silence the next. */
@@ -263,7 +270,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
     if (onViewChange) onViewChange(patch)
     else setOwnViews((v) => ({ ...v, [lane]: { ...(v[lane] ?? DEFAULT_PREVIEW_VIEW), ...patch } }))
   }
-  const preset = laneView.width
+  /** The width the page is laid out at: Fit, the lane's width, or a rotated preset's other side. */
+  const preset = pageWidth(laneView)
 
   // ELECTRON APP SOURCE (PreviewElectron.tsx): which source the stage shows, and the attach state.
   //
@@ -1035,22 +1043,10 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
     else if (c === 'shot') moreItems.push({ kind: 'item', id: 'shot', label: 'Screenshot', icon: 'camera', disabled: !pageUp || shooting, title: shotTitle, onChoose: () => { void takeScreenshot() } })
     else if (c === 'open') moreItems.push({ kind: 'item', id: 'open', label: 'Open in browser', icon: 'external', disabled: !display, onChoose: openInBrowser })
     else if (c === 'root') moreItems.push({ kind: 'item', id: 'root', label: 'Back to /', icon: 'root', onChoose: toRoot })
-    else if (c === 'widths') {
-      if (moreItems.length) moreItems.push({ kind: 'rule' })
-      moreItems.push({ kind: 'heading', label: 'Width' })
-      for (const w of PRESETS) moreItems.push({ kind: 'item', id: `width-${w.id}`, label: w.id === 'fit' ? 'Fit to panel' : `${w.id} px`, checked: preset === w.id, onChoose: () => changeView({ width: w.id }) })
-    } else if (c === 'overlays') {
-      if (moreItems.length) moreItems.push({ kind: 'rule' })
-      if (gridOffered) {
-        moreItems.push({ kind: 'item', id: 'grid', label: 'Grid', detail: '⌘\'', checked: !!grid?.on, disabled: !pageUp, onChoose: () => onGridToggle?.() })
-        moreItems.push({ kind: 'item', id: 'grid-settings', label: grid?.editing ? 'Close grid settings' : 'Grid settings', checked: false, disabled: !pageUp, onChoose: () => onGridEditingChange?.(!grid?.editing) })
-      }
-      if (redlinesOffered) moreItems.push({ kind: 'item', id: 'redlines', label: redlinesPaused ? 'Redlines (paused while annotating)' : 'Redlines', detail: '⌘⇧\'', checked: !!redlines?.on, disabled: !pageUp, onChoose: () => onRedlinesToggle?.() })
-    }
   }
 
   return (
-    <div ref={rootRef} data-preview-panel style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+    <div ref={rootRef} data-preview-panel data-preview-width={`${laneView.width}${laneView.rotated ? ' rotated' : ''}`} style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
       {/* A note's screenshot at full size. Renderer DOM, so only while no native view is up: it is
           opened from the Annotate card, and Annotate always keeps the iframe. */}
       {enlarged && (
@@ -1347,32 +1343,17 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
           ...barRow,
           padding: oneRow ? '0 8px 0 0' : '0 8px 0 12px',
         }}>
-          {/* Device-width presets, then the scale when a preset is wider than the stage. The
-              readout is text in both slots: the panel's width belongs to the user, and the
-              preview never changes it. */}
-          {(onBar('widths') || onBar('readout')) && <span style={toolGroup}>
-            {onBar('widths') && PRESETS.map((p) => (
-              <button
-                key={p.id}
-                className="preview-ctl" aria-pressed={preset === p.id}
-                onClick={() => changeView({ width: p.id })}
-                title={p.id === 'fit' ? 'Fit to panel' : `${p.id}px wide`}
-                style={{
-                  fontFamily: "var(--font-body)", fontSize: 10, fontWeight: 600,
-                  padding: '2px 6px', borderRadius: 4, border: 'none', cursor: 'pointer', outline: 'none',
-                  background: 'transparent',
-                  color: preset === p.id ? 'var(--accent)' : OFF_INK,
-                }}
-              >{p.label}</button>
-            ))}
-            {readout && onBar('readout') && (
-              <span
-                data-preview-readout
-                title="Device width · scaled down to fit"
-                style={{ marginLeft: onBar('widths') ? 6 : 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
-              >{readout}</span>
-            )}
-          </span>}
+          {/* The scale, when a width wider than the stage is scaled down. Text in both slots: the
+              panel's width belongs to the user, and the preview never changes it. A press opens View,
+              where the width is chosen. */}
+          {readout && onBar('readout') && (
+            <button
+              className="preview-ctl" data-preview-readout
+              onClick={() => setViewOpen(true)}
+              title="Device width · scaled down to fit. Change it in View"
+              style={{ ...overlayBtn, padding: 0, fontFamily: 'var(--font-mono)', fontWeight: 400, color: 'var(--fg-muted)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+            >{readout}</button>
+          )}
           {onBar('modes') && (
             // POINTER MODE — exactly one. Inspect used to be a separate toggle, so Annotate and
             // Inspect could both be on: two click-capturing layers, the native one covering the
@@ -1408,11 +1389,19 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
               </span>
             </span>
           )}
+          {/* VIEW: opens the band under the bar (PreviewViewBand): width, grid, redlines. */}
+          <button
+            ref={viewBtnRef}
+            className="preview-ctl" data-preview-view
+            onClick={() => setViewOpen((v) => !v)}
+            aria-expanded={viewOpen} aria-controls="preview-view-band"
+            title={viewOpen ? 'Close View' : 'View: width, grid and redlines'}
+            style={{ ...overlayBtn, display: 'inline-flex', alignItems: 'center', gap: 2, marginLeft: onBar('modes') ? undefined : 'auto', color: viewOpen ? 'var(--accent)' : OFF_INK }}
+          >View<ToolbarIcon name={viewOpen ? 'caret-up' : 'caret-down'} /></button>
           {onBar('overlays') && (
             // OVERLAYS, after a hairline: any combination, in any pointer mode, and never a
-            // click-catcher. `Grid` shows or hides it and the caret opens its settings band under this
-            // row; `Redlines` measures the live page (hover, or ⌥-click an element to measure from).
-            <span style={{ ...toolGroup, marginLeft: onBar('modes') ? undefined : 'auto' }}>
+            // click-catcher. `Grid` shows or hides it (its settings are in View); `Redlines` measures the live page (hover, or ⌥-click an element to measure from).
+            <span style={toolGroup}>
               <span style={{ width: 1, height: 14, background: 'var(--border)', margin: '0 8px' }} />
               {grid && onGridToggle && (
                 <>
@@ -1422,13 +1411,6 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
                     title={pageUp ? `${grid.on ? 'Hide' : 'Show'} the layout grid (⌘')` : 'Grid (nothing is loaded)'}
                     style={{ ...overlayBtn, cursor: pageUp ? 'pointer' : 'default', color: !pageUp ? 'var(--border)' : grid.on ? 'var(--accent)' : OFF_INK }}
                   >Grid</button>
-                  <button
-                    className="preview-ctl" aria-disabled={!pageUp}
-                    onClick={() => { if (pageUp) onGridEditingChange?.(!grid.editing) }}
-                    title={grid.editing ? 'Close grid settings' : 'Grid settings'}
-                    aria-label={grid.editing ? 'Close grid settings' : 'Grid settings'}
-                    style={{ ...overlayBtn, padding: '2px 4px', display: 'flex', alignItems: 'center', alignSelf: 'center', height: 18, cursor: pageUp ? 'pointer' : 'default', color: !pageUp ? 'var(--border)' : grid.on ? 'var(--accent)' : OFF_INK }}
-                  ><ToolbarIcon name={grid.editing ? 'caret-up' : 'caret-down'} /></button>
                 </>
               )}
               {redlines && onRedlinesToggle && (
@@ -1450,16 +1432,31 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
           )}
         </div>
       </div>
-      {grid?.editing && onGridSpecChange && pageUp && (
-        <GridSettingsBand
-          spec={grid.spec}
-          pageW={pageBox.w}
-          savedTo={grid.savedTo}
-          onChange={onGridSpecChange}
-          onDone={() => onGridEditingChange?.(false)}
-        />
-      )}
       </div>
+
+      {/* THE VIEW BAND, under the bar. A child of the panel's root, whose height is definite, so the
+          band's 60% is of the Preview's height. */}
+      {viewOpen && (
+        <div id="preview-view-band" style={{ display: 'contents' }}>
+          <PreviewViewBand
+            view={laneView}
+            onViewChange={changeView}
+            appWindow={source === 'electron' ? electron.css : null}
+            scale={scale}
+            stageW={box.w}
+            pageW={pageBox.w}
+            pageUp={pageUp}
+            grid={grid}
+            onGridToggle={onGridToggle}
+            onGridSpecChange={onGridSpecChange}
+            redlines={redlines}
+            onRedlinesToggle={onRedlinesToggle}
+            onRedlineUnitChange={onRedlineUnitChange}
+            redlinesPaused={redlinesPaused}
+            onClose={() => { setViewOpen(false); viewBtnRef.current?.focus() }}
+          />
+        </div>
+      )}
 
       {/* A VISIT: the address came from a link in the terminal and is not the lane's pin. The
           strip stays for as long as the visit does, and holds the two ways out of it. */}
@@ -1904,7 +1901,7 @@ const navBtn: React.CSSProperties = {
 }
 
 
-/** An overlay toggle in the tools row (`Grid`, its caret): the preset buttons' type, transparent. */
+/** A text control of the tools row (`View`, `Grid`, `Redlines`). */
 const overlayBtn: React.CSSProperties = {
   fontFamily: 'var(--font-body)', fontSize: 10, fontWeight: 600,
   padding: '2px 6px', borderRadius: 4, border: 'none', cursor: 'pointer', outline: 'none',

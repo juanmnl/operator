@@ -13,9 +13,10 @@
 // (browser, system viewer) and `panel` opens in the side panel. `zoom-in` and `zoom-out` are a
 // magnifier with a plus or a minus inside: a bare plus is "add" elsewhere in the app (the rail).
 // `more` is three dots (the bar's overflow menu), `check` marks the chosen item of a menu group,
-// and `window` is one window of an app; `panel` has a column, `window` a title bar.
+// and `window` is one window of an app; `panel` has a column, `window` a title bar. `rotate` is a
+// device outline with a quarter turn beside it; `reload` is a circle with no device.
 
-export type ToolbarIconName = 'back' | 'forward' | 'reload' | 'root' | 'external' | 'camera' | 'caret-down' | 'caret-up' | 'panel' | 'zoom-in' | 'zoom-out' | 'more' | 'check' | 'window'
+export type ToolbarIconName = 'back' | 'forward' | 'reload' | 'root' | 'external' | 'camera' | 'caret-down' | 'caret-up' | 'panel' | 'zoom-in' | 'zoom-out' | 'more' | 'check' | 'window' | 'rotate'
 
 const PATHS: Record<ToolbarIconName, string[]> = {
   back: ['M10 3.5 5.5 8 10 12.5'],
@@ -29,6 +30,8 @@ const PATHS: Record<ToolbarIconName, string[]> = {
   // A camera body with a lens: take a screenshot of the page.
   camera: ['M3 6.5A1 1 0 0 1 4 5.5H5.5L6.5 4H9.5L10.5 5.5H12A1 1 0 0 1 13 6.5V11.5A1 1 0 0 1 12 12.5H4A1 1 0 0 1 3 11.5Z', 'M10 9A2 2 0 1 1 6 9A2 2 0 1 1 10 9'],
   // Disclosure carets, drawn smaller inside the same grid so the stroke stays the same weight.
+  // A portrait device with a quarter-turn arrow over its corner: turn the page to its other side.
+  rotate: ['M4 6.5H8.5A1 1 0 0 1 9.5 7.5V12A1 1 0 0 1 8.5 13H4A1 1 0 0 1 3 12V7.5A1 1 0 0 1 4 6.5Z', 'M7.5 3.5A4.5 4.5 0 0 1 12 8', 'M10.6 6.8 12 8.2 13.2 6.6'],
   'caret-down': ['M5 6.5 8 9.5 11 6.5'],
   'caret-up': ['M5 9.5 8 6.5 11 9.5'],
   // A window with a column down its right side: show it in the side panel. The session

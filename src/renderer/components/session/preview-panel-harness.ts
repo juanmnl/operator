@@ -64,6 +64,22 @@ export function shownSource(host: Element): 'web' | 'electron' | null {
   return on < 0 ? null : on === 0 ? 'web' : 'electron'
 }
 
+/** Choose a width in the View band, opening the band for it and closing it again after. */
+export async function chooseWidth(host: Element, label: 'Fit' | '375' | '768' | '1280'): Promise<void> {
+  const view = host.querySelector<HTMLButtonElement>('[data-preview-view]')!
+  const wasOpen = host.querySelector('[data-preview-view-band]') !== null
+  if (!wasOpen) await click(view)
+  const seg = [...host.querySelectorAll<HTMLButtonElement>('[data-view-section="Width"] [role="radio"]')].find((b) => b.textContent === label)
+  if (!seg) throw new Error(`no width "${label}" in the View band`)
+  await click(seg)
+  if (!wasOpen) await click(view)
+}
+/** The lane's width as the panel holds it: `Fit`, `768`, `768 rotated`, `900`. */
+export function shownWidth(host: Element): string {
+  const w = host.querySelector('[data-preview-panel]')?.getAttribute('data-preview-width') ?? ''
+  return w === 'fit' ? 'Fit' : w
+}
+
 /** The panel's own width, which the bar's rows are decided from. Null: the page area's width. */
 let panelWidth: number | null = null
 const resizeWatchers = new Set<() => void>()

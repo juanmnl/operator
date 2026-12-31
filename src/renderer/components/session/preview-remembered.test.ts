@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
-import { click, shownSource, sourceButton, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, storedView, storeView, type PanelHarness } from './preview-panel-harness'
+import { click, chooseWidth, shownWidth, shownSource, sourceButton, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, storedView, storeView, type PanelHarness } from './preview-panel-harness'
 
 // D8 of the Preview audit (2026-12-29): the device width, the pointer mode and the source went back to
 // Fit, Interact and Web after a window reload, and when the Preview moved to the other slot.
@@ -14,7 +14,7 @@ let detachedCb: (reason: string) => void
 
 const LANES = { a: { reserved: 1423 }, b: { reserved: 1424 } }
 const lit = (label: string) => [...panel.host.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)?.style.color === 'var(--accent)'
-const width = () => ['Fit', '375', '768', '1280'].filter(lit)
+const width = () => [shownWidth(panel.host)]
 const mode = () => ['Interact', 'Annotate', 'Inspect'].filter(lit)
 const source = () => { const on = shownSource(panel.host); return on === 'electron' ? ['App'] : on === 'web' ? ['Web'] : [] }
 const frame = () => panel.host.querySelector('iframe')
@@ -41,7 +41,7 @@ describe('D8: width, mode and source are remembered per lane', () => {
   it('after a window reload', async () => {
     apps['t-a'] = []
     await mount()
-    await click(panel.button('768'))
+    await chooseWidth(panel.host, '768')
     await click(panel.button('Annotate'))
     await reload()
     expect([width(), mode(), source()]).toEqual([['768'], ['Annotate'], ['Web']])
@@ -59,7 +59,7 @@ describe('D8: width, mode and source are remembered per lane', () => {
 
   it('when the Preview moves between the side panel and the main view', async () => {
     await mount()
-    await click(panel.button('1280'))
+    await chooseWidth(panel.host, '1280')
     await click(panel.button('Annotate'))
     for (let i = 0; i < 2; i++) {
       await panel.moveSlot()
@@ -73,7 +73,7 @@ describe('D8: width, mode and source are remembered per lane', () => {
     apps['t-b'] = []
     storeView('b', { width: 375, mode: 'inspect' })
     await mount()
-    await click(panel.button('768'))
+    await chooseWidth(panel.host, '768')
     await click(panel.button('Annotate'))
     await click(sourceButton(panel.host, 'electron'))
     await panel.setLane('b')
@@ -81,9 +81,9 @@ describe('D8: width, mode and source are remembered per lane', () => {
     expect(frame()!.style.width).toBe('375px')
     await click(panel.button('Interact'))
     await panel.setLane('a')
-    // The widths are not drawn on the Electron source, where the app window sets its own size; the
-    // lane's width is kept all the same (checked below) and is back with the web source.
-    expect([width(), source()]).toEqual([[], ['App']])
+    // The width has no controls on the Electron source, where the app window sets its own size; the
+    // lane's width is kept all the same and is back with the web source.
+    expect([width(), source()]).toEqual([['768'], ['App']])
     expect(storedView('a')).toEqual({ width: 768, mode: 'annotate', source: 'electron' })
     expect(storedView('b')).toEqual({ width: 375, mode: 'interact', source: 'web' })
   })

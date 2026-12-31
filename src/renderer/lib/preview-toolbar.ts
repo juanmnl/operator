@@ -67,20 +67,18 @@ export function pointerMode(annotate: boolean, inspecting: boolean): PointerMode
 //
 // The bar is one row when everything fits beside everything else, and two rows otherwise: the address
 // row, then the tools row. Never three. On each row the controls have a fixed PRIORITY; a control is
-// drawn only if it and every control before it fit, with the path field at PATH_MIN_W. What is not
-// drawn is in the More menu, so each control is in exactly one place and the same control is always
-// the next to go.
+// drawn only if it and every control before it fit, with the path field at PATH_MIN_W. An address
+// control that is not drawn is in the More menu, so each is in exactly one place and the same
+// control is always the next to go.
 //
 // DECIDED FROM THE BAR'S MEASURED WIDTH AND THE WIDTHS BELOW, never from the drawn controls' own
 // sizes: a rule that read the result of the last layout could move a control out, find room, and
 // move it back. The widths are what the controls measure with the app's fonts, rounded up; the path
 // field takes whatever is left, so a control a few pixels narrower than its figure costs nothing.
 //
-// The four device widths, the grid's settings caret and the grid settings band are still on main's
-// bar while the View band is undecided (dev/results/preview-tools-step2-spec-2026-12-30.md, part C).
-// The tools row places them like this: pointer modes first, then Grid with its caret and Redlines as
-// one unit, then the scale readout, then the four widths. Below about 500px the widths are therefore
-// in More, as a group with the chosen one ticked, and the readout says which width is on.
+// The tools row: the pointer modes and View never move. Grid and Redlines leave as one unit when
+// they do not fit, and are not in More: both are switches in the View band. The scale readout is
+// text and is dropped last.
 
 /** The path field is never narrower. */
 export const PATH_MIN_W = 120
@@ -105,19 +103,18 @@ export const BAR_W = {
   modes: 178, modesChar: 6,
   /** The hairline with its margins, before Grid and Redlines. */
   overlayRule: 17,
-  grid: 34, gridCaret: 21, redlines: 59, redlinesPaused: 44,
-  /** Fit, 375, 768, 1280. */
-  widths: 131,
+  grid: 34, redlines: 59, redlinesPaused: 44,
+  /** View, with its caret. */
+  view: 52,
   /** The scale readout without its text: its margin. Plus `readoutChar` a character. */
   readoutBase: 6, readoutChar: 6.1,
   retry: 50,
 } as const
 
-/** Everything the bar can hold. `widths` is the four device widths as one unit, `overlays` is Grid
- *  (with its settings caret) and Redlines as one unit. */
+/** Everything the bar can hold. `view` opens the View band; `overlays` is Grid and Redlines as one unit. */
 export type BarControl =
   | 'back' | 'forward' | 'reload' | 'source' | 'chip' | 'window' | 'path' | 'root' | 'shot' | 'open' | 'more'
-  | 'modes' | 'overlays' | 'readout' | 'widths'
+  | 'modes' | 'view' | 'overlays' | 'readout'
 
 export interface BarInput {
   /** The Preview's own measured width. */
@@ -147,6 +144,8 @@ export interface BarFit {
   tools: BarControl[]
   /** In the More menu, in the menu's order. Empty: no More button. */
   more: BarControl[]
+  /** Not on the bar and not in More: reached in the View band (`overlays`, when they do not fit). */
+  band: BarControl[]
   /** `Web | Electron app`, not `Web | App`. */
   sourceLong: boolean
   /** `localhost:1431`, not `:1431`. */
@@ -159,15 +158,14 @@ const chipW = (label: string) => Math.min(BAR_W.chipMax, Math.ceil(BAR_W.chipBas
 const rowW = (widths: number[]) => BAR_W.pad + widths.reduce((n, w) => n + w, 0) + BAR_W.gap * Math.max(0, widths.length - 1)
 
 /** The order of the More menu, top to bottom. */
-const MORE_ORDER: BarControl[] = ['source', 'back', 'forward', 'shot', 'open', 'root', 'widths', 'overlays']
+const MORE_ORDER: BarControl[] = ['source', 'back', 'forward', 'shot', 'open', 'root']
 
 /** The longest prefix of `order` that fits in `width`, never shorter than `keep`. `more`: this row
- *  holds the More button, whose width counts as soon as something is left out here, or at once when
- *  the other row has already left something out (`'always'`). */
-function prefix(order: BarControl[], w: (c: BarControl) => number, width: number, keep: number, more: 'never' | 'if-needed' | 'always'): BarControl[] {
+ *  holds the More button, whose width counts as soon as something is left out here. */
+function prefix(order: BarControl[], w: (c: BarControl) => number, width: number, keep: number, more: 'never' | 'if-needed'): BarControl[] {
   const shown = order.slice()
   const total = (list: BarControl[]) => {
-    const withMore = more === 'always' || (more === 'if-needed' && list.length < order.length)
+    const withMore = more === 'if-needed' && list.length < order.length
     return rowW([...list.map(w), ...(withMore ? [BAR_W.icon] : [])])
   }
   while (shown.length > keep && total(shown) > width) shown.pop()
@@ -180,17 +178,19 @@ export function fitBar(i: BarInput): BarFit {
     if (c === 'modes') return BAR_W.modes + Math.ceil(BAR_W.modesChar * (i.modes?.notes.length ?? 0))
     if (c === 'overlays') {
       const o = i.overlays!
-      return BAR_W.overlayRule + (o.grid ? BAR_W.grid + BAR_W.gridCaret : 0) + (o.redlines ? BAR_W.redlines + (o.paused ? BAR_W.redlinesPaused : 0) : 0) - BAR_W.gap
+      return BAR_W.overlayRule + (o.grid ? BAR_W.grid : 0) + (o.redlines ? BAR_W.redlines + (o.paused ? BAR_W.redlinesPaused : 0) : 0) - BAR_W.gap
     }
     if (c === 'readout') return Math.ceil(BAR_W.readoutBase + BAR_W.readoutChar * (i.readout?.length ?? 0))
-    return BAR_W.widths
+    return BAR_W.view
   }
   const toolOrder: BarControl[] = [
     ...(i.modes ? ['modes' as const] : []),
+    'view',
     ...(i.overlays && (i.overlays.grid || i.overlays.redlines) ? ['overlays' as const] : []),
     ...(web && i.readout ? ['readout' as const] : []),
-    ...(web ? ['widths' as const] : []),
   ]
+  /** The pointer modes and View never move. */
+  const toolKeep = toolOrder.filter((c) => c === 'modes' || c === 'view').length
   const addrOrder: BarControl[] = web
     ? ['reload', 'chip', 'path', 'back', 'forward', ...(i.electronProject ? ['source' as const] : []), 'shot', 'open', ...(i.root ? ['root' as const] : [])]
     : ['reload', 'window', 'shot', ...(i.electronProject ? ['source' as const] : [])]
@@ -216,14 +216,13 @@ export function fitBar(i: BarInput): BarFit {
   // The tools group of a one-row bar has no left padding of its own.
   const oneRowW = allAddr + (toolOrder.length ? allTools - 12 : 0)
   if (i.width >= oneRowW) {
-    return { rows: 1, address: addrOrder, tools: toolOrder, more: [], sourceLong: true, chipLong: true, flexW: (web ? PATH_ONE_ROW_W : WINDOW_CHIP_MIN_W) + i.width - oneRowW }
+    return { rows: 1, address: addrOrder, tools: toolOrder, more: [], band: [], sourceLong: true, chipLong: true, flexW: (web ? PATH_ONE_ROW_W : WINDOW_CHIP_MIN_W) + i.width - oneRowW }
   }
 
-  const tools = prefix(toolOrder, toolW, i.width, Math.min(1, toolOrder.length), 'never')
-  const toolsOut = toolOrder.filter((c) => !tools.includes(c) && c !== 'readout')
+  const tools = prefix(toolOrder, toolW, i.width, toolKeep, 'never')
   const short = addrW({ source: false, chip: false }, flexMin)
-  const address = prefix(addrOrder, short, i.width, keep, toolsOut.length > 0 ? 'always' : 'if-needed')
-  const out = [...addrOrder.filter((c) => !address.includes(c)), ...toolsOut]
+  const address = prefix(addrOrder, short, i.width, keep, 'if-needed')
+  const out = addrOrder.filter((c) => !address.includes(c))
   const more = MORE_ORDER.filter((c) => out.includes(c))
   const used = (long: { source: boolean; chip: boolean }) => rowW([...address.map(addrW(long, flexMin)), ...(more.length ? [BAR_W.icon] : [])])
   // The long labels only once every control of the address row is on it (a label that grew sooner
@@ -231,7 +230,7 @@ export function fitBar(i: BarInput): BarFit {
   const whole = address.length === addrOrder.length
   const sourceLong = whole && address.includes('source') && used({ source: true, chip: false }) <= i.width
   const chipLong = whole && web && i.chip.long !== i.chip.short && used({ source: sourceLong, chip: true }) <= i.width
-  return { rows: 2, address, tools, more, sourceLong, chipLong, flexW: flexMin + Math.max(0, i.width - used({ source: sourceLong, chip: chipLong })) }
+  return { rows: 2, address, tools, more, band: toolOrder.filter((c) => c === 'overlays' && !tools.includes(c)), sourceLong, chipLong, flexW: flexMin + Math.max(0, i.width - used({ source: sourceLong, chip: chipLong })) }
 }
 
 /** The width at which `i` becomes a one-row bar. For the tests and the write-up. */

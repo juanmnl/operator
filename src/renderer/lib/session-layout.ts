@@ -25,9 +25,21 @@ const STORED_TABS: PanelTab[] = [...APP_SURFACES, 'artifacts', 'diff']
 /** How the session's Preview is set up. `source` is the one the user chose: a localhost link
  *  opened from the terminal shows the web page without changing it. */
 export type PreviewView = {
-  width: 'fit' | 375 | 768 | 1280
+  /** `'fit'`, a device preset (375, 768, 1280) or a custom width in whole px. */
+  width: 'fit' | number
+  /** A preset turned to its other side (768 × 1024 shown 1024 wide). Only ever true for a preset. */
+  rotated?: boolean
   mode: PointerMode
   source: 'web' | 'electron'
+}
+/** The device presets, with the height that names them and that Rotate swaps in as the width. */
+export const PREVIEW_PRESETS: Record<number, number> = { 375: 667, 768: 1024, 1280: 800 }
+export const PREVIEW_WIDTH_MIN = 240
+export const PREVIEW_WIDTH_MAX = 3840
+/** A stored or typed width: `'fit'`, or a whole number of px in range. Anything else is Fit, so a
+ *  value from an older or a damaged store never sizes the page. */
+export function coercePreviewWidth(raw: unknown): PreviewView['width'] {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= PREVIEW_WIDTH_MIN && raw <= PREVIEW_WIDTH_MAX ? raw : 'fit'
 }
 export const DEFAULT_PREVIEW_VIEW: PreviewView = { width: 'fit', mode: 'interact', source: 'web' }
 
@@ -89,7 +101,6 @@ export function applyLayout(prev: SessionLayout, patch: LayoutPatch): SessionLay
 }
 
 const MAIN_VIEWS: MainView[] = ['terminal', 'design', 'preview']
-const PREVIEW_WIDTHS: PreviewView['width'][] = ['fit', 375, 768, 1280]
 const POINTER_MODES: PointerMode[] = ['interact', 'annotate', 'inspect']
 
 /** A layout as it shows while the Design view is turned off (lib/design-view): Design in the main
@@ -188,7 +199,8 @@ export function coerceLayouts(raw: unknown, opts: { design?: boolean } = {}): Re
       panelOpen: tabKnown && typeof l.panelOpen === 'boolean' ? l.panelOpen : DEFAULT_LAYOUT.panelOpen,
       tools: { grid: tools.grid === true, redlines: tools.redlines === true },
       preview: {
-        width: PREVIEW_WIDTHS.find((w) => w === preview.width) ?? DEFAULT_PREVIEW_VIEW.width,
+        width: coercePreviewWidth(preview.width),
+        ...(preview.rotated === true && typeof preview.width === 'number' && preview.width in PREVIEW_PRESETS ? { rotated: true } : {}),
         mode: POINTER_MODES.find((m) => m === preview.mode) ?? DEFAULT_PREVIEW_VIEW.mode,
         source: preview.source === 'electron' ? 'electron' : DEFAULT_PREVIEW_VIEW.source,
       },

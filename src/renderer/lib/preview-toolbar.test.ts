@@ -79,51 +79,59 @@ describe('fitBar', () => {
     width: 426, source: 'web', electronProject: false, chip: { short: ':1431', long: 'localhost:1431' }, root: true,
     modes: { notes: ' 2 +1' }, overlays: { grid: true, redlines: true, paused: false }, readout: null, ...over,
   })
-  const every = (i: BarInput): BarControl[] => i.source === 'web'
-    ? ['reload', 'chip', 'path', 'back', 'forward', ...(i.electronProject ? ['source' as const] : []), 'shot', 'open', ...(i.root ? ['root' as const] : []),
-       ...(i.modes ? ['modes' as const] : []), ...(i.overlays ? ['overlays' as const] : []), 'widths']
-    : ['reload', 'window', 'shot', 'source', ...(i.modes ? ['modes' as const] : []), ...(i.overlays ? ['overlays' as const] : [])]
+  const every = (i: BarInput): BarControl[] => [
+    ...(i.source === 'web'
+      ? ['reload', 'chip', 'path', 'back', 'forward', ...(i.electronProject ? ['source' as const] : []), 'shot', 'open', ...(i.root ? ['root' as const] : [])] as BarControl[]
+      : ['reload', 'window', 'shot', 'source'] as BarControl[]),
+    ...(i.modes ? ['modes' as const] : []), 'view', ...(i.overlays ? ['overlays' as const] : []),
+  ]
   const cases: BarInput[] = [
     input(), input({ electronProject: true }), input({ electronProject: true, source: 'electron' }), input({ root: false }),
     input({ readout: '1280 · 28%' }), input({ modes: null }), input({ overlays: null }), input({ modes: null, overlays: null }),
     input({ chip: { short: 'staging.example.com', long: 'staging.example.com' } }), input({ modes: { notes: ' 12 +104' }, overlays: { grid: true, redlines: true, paused: true } }),
     input({ electronProject: true, source: 'electron', retry: true }),
   ]
+  const at = (width: number, over: Partial<BarInput> = {}) => { const f = fitBar(input({ width, ...over })); return [f.rows, f.address.join(' '), f.tools.join(' '), f.more.join(' '), f.band.join(' ')] }
 
-  it('what is on the bar and what is in More at 360, 426, 603 and 903', () => {
-    const at = (width: number, over: Partial<BarInput> = {}) => { const f = fitBar(input({ width, ...over })); return [f.rows, f.address.join(' '), f.tools.join(' '), f.more.join(' ')] }
-    expect(at(360)).toEqual([2, 'reload chip path back forward shot', 'modes overlays', 'open root widths'])
-    expect(at(426)).toEqual([2, 'reload chip path back forward shot open root', 'modes overlays', 'widths'])
-    expect(at(603)).toEqual([2, 'reload chip path back forward shot open root', 'modes overlays widths', ''])
-    expect(at(903)).toEqual([2, 'reload chip path back forward shot open root', 'modes overlays widths', ''])
+  it('what is on the bar, in More and only in the View band at 360, 426, 603 and 903', () => {
+    expect(at(360)).toEqual([2, 'reload chip path back forward shot', 'modes view', 'open root', 'overlays'])
+    expect(at(426)).toEqual([2, 'reload chip path back forward shot open root', 'modes view overlays', '', ''])
+    expect(at(603)).toEqual([2, 'reload chip path back forward shot open root', 'modes view overlays', '', ''])
+    expect(at(903)).toEqual([1, 'reload chip path back forward shot open root', 'modes view overlays', '', ''])
     // An Electron project has the source control as well: at 360 it is in More, with the two source items first.
-    expect(at(360, { electronProject: true })).toEqual([2, 'reload chip path back forward', 'modes overlays', 'source shot open root widths'])
-    expect(at(426, { electronProject: true })).toEqual([2, 'reload chip path back forward source', 'modes overlays', 'shot open root widths'])
-    expect(at(603, { electronProject: true })).toEqual([2, 'reload chip path back forward source shot open root', 'modes overlays widths', ''])
+    const e = { electronProject: true }
+    expect(at(360, e)).toEqual([2, 'reload chip path back forward', 'modes view', 'source shot open root', 'overlays'])
+    expect(at(426, e)).toEqual([2, 'reload chip path back forward source', 'modes view overlays', 'shot open root', ''])
+    expect(at(603, e)).toEqual([2, 'reload chip path back forward source shot open root', 'modes view overlays', '', ''])
+    expect(at(903, e)[0]).toBe(2)
     // The Electron source's own row fits whole from the panel's minimum.
-    for (const width of [360, 426, 603]) expect(at(width, { electronProject: true, source: 'electron' })).toEqual([2, 'reload window shot source', 'modes overlays', ''])
+    expect(at(360, { ...e, source: 'electron' })).toEqual([2, 'reload window shot source', 'modes view', '', 'overlays'])
+    for (const width of [426, 603]) expect(at(width, { ...e, source: 'electron' })).toEqual([2, 'reload window shot source', 'modes view overlays', '', ''])
   })
 
   it('every control is in exactly one place, at every width', () => {
     for (const c of cases) {
       for (let width = 300; width <= 1300; width++) {
         const f = fitBar({ ...c, width })
-        const placed = [...f.address, ...f.tools, ...f.more]
+        const placed = [...f.address, ...f.tools, ...f.more, ...f.band]
         expect(new Set(placed).size, `${width}: twice`).toBe(placed.length)
-        // The readout is text about the chosen width: when it does not fit it is not in More.
+        // The readout is text about the chosen width: when it does not fit it is nowhere else.
         expect([...placed].sort(), `${width}`).toEqual([...every(c), ...(f.tools.includes('readout') ? ['readout' as const] : [])].sort())
+        // Only address controls are in More, and only Grid and Redlines are left to the band.
+        for (const k of f.more) expect(['source', 'back', 'forward', 'shot', 'open', 'root'], `${width}: ${k} in More`).toContain(k)
+        for (const k of f.band) expect(k, `${width}`).toBe('overlays')
       }
     }
   })
 
-  it('the path field, or the window chip, never gets less than its minimum, and the row is never wider than the bar', () => {
+  it('the pointer modes and View never move, and the path or the window chip never gets less than its minimum', () => {
     for (const c of cases) {
       const min = c.source === 'web' ? PATH_MIN_W : WINDOW_CHIP_MIN_W
       for (let width = 360; width <= 1300; width++) {
         const f = fitBar({ ...c, width })
         expect(f.flexW, `${width}`).toBeGreaterThanOrEqual(min)
-        // At the panel's minimum the three controls that never move still fit.
         expect(f.address.slice(0, c.source === 'web' ? 3 : 2), `${width}`).toEqual(c.source === 'web' ? ['reload', 'chip', 'path'] : ['reload', 'window'])
+        expect(f.tools.slice(0, c.modes ? 2 : 1), `${width}`).toEqual(c.modes ? ['modes', 'view'] : ['view'])
       }
     }
   })
@@ -134,11 +142,11 @@ describe('fitBar', () => {
       for (const [width, rows] of [[min - 1, 2], [min, 1], [min + 1, 1]] as const) {
         const f = fitBar({ ...c, width })
         expect(f.rows, `${width}`).toBe(rows)
-        if (rows === 1) expect([f.more, f.sourceLong || !c.electronProject, f.flexW >= (c.source === 'web' ? 160 : WINDOW_CHIP_MIN_W)]).toEqual([[], true, true])
+        if (rows === 1) expect([f.more, f.band, f.sourceLong || !c.electronProject, f.flexW >= (c.source === 'web' ? 160 : WINDOW_CHIP_MIN_W)]).toEqual([[], [], true, true])
       }
     }
-    expect(oneRowMinW(input())).toBe(954)
-    expect(oneRowMinW(input({ electronProject: true }))).toBe(1084)
+    expect(oneRowMinW(input())).toBe(854)
+    expect(oneRowMinW(input({ electronProject: true }))).toBe(984)
   })
 
   it('a wider bar never shows less: one threshold a control, and the labels never shrink again', () => {
@@ -157,37 +165,37 @@ describe('fitBar', () => {
   })
 
   it('the thresholds of the default bar, one pixel either side', () => {
-    const more = (width: number, over: Partial<BarInput> = {}) => fitBar(input({ width, ...over })).more.join(' ')
-    const around = (t: number, over: Partial<BarInput> = {}) => [more(t - 1, over), more(t, over), more(t + 1, over)]
-    // Grid and Redlines, Open in browser, Back to /, the four widths.
-    expect(around(359)).toEqual(['open root widths overlays', 'open root widths', 'open root widths'])
-    expect(around(374)).toEqual(['open root widths', 'root widths', 'root widths'])
-    expect(around(398)).toEqual(['root widths', 'widths', 'widths'])
-    expect(around(496)).toEqual(['widths', '', ''])
-    // An Electron project: the source control, then Screenshot.
+    const out = (width: number, over: Partial<BarInput> = {}) => { const f = fitBar(input({ width, ...over })); return `${f.more.join(' ')}|${f.band.join(' ')}` }
+    const around = (t: number, over: Partial<BarInput> = {}) => [out(t - 1, over), out(t, over), out(t + 1, over)]
+    // Screenshot; Open in browser and Back to / (with them on the bar there is no More button to pay for); Grid and Redlines.
+    expect(around(346)).toEqual(['shot open root|overlays', 'open root|overlays', 'open root|overlays'])
+    expect(around(370)).toEqual(['open root|overlays', '|overlays', '|overlays'])
+    expect(around(396)).toEqual(['|overlays', '|', '|'])
+    // An Electron project: the source control, then Screenshot, then the last two.
     const e = { electronProject: true }
-    expect(around(404, e)).toEqual(['source shot open root widths', 'shot open root widths', 'shot open root widths'])
-    expect(around(432, e)).toEqual(['shot open root widths', 'open root widths', 'open root widths'])
+    expect(around(404, e)).toEqual(['source shot open root|', 'shot open root|', 'shot open root|'])
+    expect(around(432, e)).toEqual(['shot open root|', 'open root|', 'open root|'])
+    expect(around(456, e)).toEqual(['open root|', '|', '|'])
     // The long labels.
     const labels = (width: number, over: Partial<BarInput> = {}) => { const f = fitBar(input({ width, ...over })); return `${f.sourceLong ? 'S' : ''}${f.chipLong ? 'C' : ''}` }
-    const chipAt = (() => { for (let w = 300; w < 1300; w++) if (labels(w) === 'C') return w; return -1 })()
-    expect([labels(chipAt - 1), labels(chipAt), labels(chipAt + 1)]).toEqual(['', 'C', 'C'])
-    expect(fitBar(input({ width: chipAt })).more).not.toContain('root')
+    expect([labels(429), labels(430), labels(431)]).toEqual(['', 'C', 'C'])
+    expect([labels(499, e), labels(500, e), labels(559, e), labels(560, e)]).toEqual(['', 'S', 'S', 'SC'])
   })
 
-  it('the long labels come only with room to spare: the source first, then the chip', () => {
-    const f = (width: number) => { const r = fitBar(input({ width, electronProject: true })); return [r.sourceLong, r.chipLong] }
-    expect(f(426)).toEqual([false, false])
-    expect(f(603)).toEqual([true, true])
-    expect(f(500)).toEqual([true, false])
-    // A chip that names another host has one form.
+  it('a chip that names another host has one form', () => {
     expect(fitBar(input({ width: 603, chip: { short: 'example.com', long: 'example.com' } })).chipLong).toBe(false)
   })
 
-  it('more notes make the pointer modes wider, and the next unit leaves sooner', () => {
-    expect(fitBar(input({ width: 360 })).tools).toEqual(['modes', 'overlays'])
-    const many = fitBar(input({ width: 360, modes: { notes: ' 12 +104' } }))
-    expect([many.tools, many.more]).toEqual([['modes'], ['open', 'root', 'widths', 'overlays']])
+  it('more notes make the pointer modes wider, and Grid and Redlines leave the row sooner', () => {
+    expect(fitBar(input({ width: 400 })).tools).toEqual(['modes', 'view', 'overlays'])
+    const many = fitBar(input({ width: 400, modes: { notes: ' 12 +104' } }))
+    expect([many.tools, many.band]).toEqual([['modes', 'view'], ['overlays']])
+  })
+
+  it('the readout is the last thing on the tools row', () => {
+    expect(fitBar(input({ width: 603, readout: '1280 · 28%' })).tools).toEqual(['modes', 'view', 'overlays', 'readout'])
+    const narrow = fitBar(input({ width: 400, readout: '1280 · 28%' }))
+    expect(narrow.tools).not.toContain('readout')
   })
 
   it('the widths in the table are positive numbers', () => {

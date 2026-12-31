@@ -105,7 +105,11 @@ describe('the row of the Electron source', () => {
     expect(q('[data-electron-reload]')!.title).toBe('Reload the app window')
     expect(q('input[placeholder="/"]')).toBeNull()
     expect(q('button[title="Choose which server to preview"]')).toBeNull()
-    for (const width of ['Fit', '375', '768', '1280']) expect([...panel.host.querySelectorAll('button')].some((b) => b.textContent === width), width).toBe(false)
+    // The width is the app window's: the View band says so and has no width controls.
+    await click(q('[data-preview-view]')!)
+    expect(q('[data-view-section="Width"] [data-view-line]')!.textContent).toBe('Set by the app window: 900 × 620')
+    expect(panel.host.querySelectorAll('[data-view-section="Width"] button, [data-view-section="Width"] input').length).toBe(0)
+    expect(q('[data-preview-readout]')).toBeNull()
     expect(q('button[aria-label="Screenshot"]')).not.toBeNull()
     expect(q('[data-preview-source]')).not.toBeNull()
   })

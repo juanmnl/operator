@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { DEFAULT_GRID_SPEC } from '../../../shared/layout-grid'
-import { installPanelGlobals, mountPanel, removePanelGlobals, type PanelHarness } from './preview-panel-harness'
+import { installPanelGlobals, mountPanel, removePanelGlobals, type PanelHarness, click } from './preview-panel-harness'
 
 // D14 of the Preview audit (2026-12-29): the Preview said "session" where the rest of the app says "lane".
 
@@ -33,9 +33,12 @@ describe('D14: the Preview says "lane"', () => {
   it('in the grid settings of a lane with no project', async () => {
     installPanelGlobals()
     panel = await mountPanel({ a: { reserved: 1423 } }, 'a', {
-      grid: { on: true, spec: DEFAULT_GRID_SPEC, editing: true, savedTo: null }, onGridToggle: () => {}, onGridSpecChange: () => {}, onGridEditingChange: () => {},
+      grid: { on: true, spec: DEFAULT_GRID_SPEC, savedTo: null }, onGridToggle: () => {}, onGridSpecChange: () => {},
+      redlines: { on: true, unit: 'px', savedTo: null }, onRedlinesToggle: () => {}, onRedlineUnitChange: () => {},
     })
-    expect(copy()).toContain('Not saved — this lane has no project')
+    await click(panel.host.querySelector('[data-preview-view]')!)
+    expect(copy()).toContain('not saved: this lane has no project')
+    expect(copy()).toContain('unit not saved: this lane has no project')
     expect(copy()).not.toMatch(/session/i)
   })
 })
