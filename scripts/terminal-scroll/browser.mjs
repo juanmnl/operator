@@ -25,7 +25,28 @@ export function findChromium() {
   return process.env.CI && existsSync(installed) ? installed : null
 }
 
-export const launch = () => chromium.launch({ headless: true, executablePath: findChromium() })
+/** Start the browser, for as long as this vitest worker lives. `close` ends it.
+ *
+ *  A run that is interrupted never gets to the test's teardown. Vitest in the worker then reports an error to
+ *  the main process, which is gone; that fails, and it reports that failure, without end and with a full core.
+ *  No timer or promise gets a turn any more, so the worker ends itself in the event handler: on a signal, and on
+ *  `disconnect`, which is what it gets when the main process is gone. SIGKILL, because vitest replaces
+ *  `process.exit`. Chromium talks to the worker over a pipe and exits when that closes. */
+export function launch() {
+  const browser = chromium.launch({ headless: true, executablePath: findChromium(), handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false })
+  const quit = () => process.kill(process.pid, 'SIGKILL')
+  const events = ['SIGINT', 'SIGTERM', 'SIGHUP', 'disconnect']
+  // Only in a process of its own, as vitest's default pool gives each test file.
+  if (process.send) for (const e of events) process.once(e, quit)
+  return {
+    browser,
+    /** Also right after a start that timed out: it waits for the browser and closes it. */
+    close: async () => {
+      await browser.then((b) => b.close(), () => {})
+      for (const e of events) process.off(e, quit)
+    },
+  }
+}
 
 /** The harness and all it imports, as `{ js, css }`. Nothing is written to disk. */
 export async function buildHarness() {

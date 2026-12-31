@@ -41,8 +41,10 @@ const inSync = async (page: Page) => { const s = await page.evaluate(() => [lab.
 const written = (page: Page) => page.evaluate(() => lab.written)
 
 describe.skipIf(!findChromium())('a scrolled-up terminal, in Chromium', { concurrent: true, timeout: 60_000 }, () => {
-  beforeAll(async () => { [built, browser] = await Promise.all([buildHarness(), launch()]) }, 120_000)
-  afterAll(() => browser?.close())
+  let started: { browser: Promise<Browser>; close: () => Promise<void> }
+  beforeAll(async () => { started = launch(); [built, browser] = await Promise.all([buildHarness(), started.browser]) }, 120_000)
+  // Also ends whatever still runs in a page after a case that timed out.
+  afterAll(() => started?.close())
 
   describe('a gentle trackpad scroll while lines arrive', () => {
     // Research's table: px per event, ms between new lines.
