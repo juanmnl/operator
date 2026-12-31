@@ -1,6 +1,6 @@
 import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -187,6 +187,107 @@ describe('a folder with another repository that holds something of its own', () 
     expect(r.removed).toEqual([])
     expect(r.failed[0].error).toContain(blocked)
     expect(existsSync(at)).toBe(true)
+  })
+
+  // Review #6562 X1: the check runs without a question, when the overview is read and at a lane close.
+  describe('and settings or files that name a program', () => {
+    let ran: string
+    /** What the program would do, as a command for a shell. */
+    const program = () => `touch '${ran}'; cat`
+    const append = (file: string, text: string) => writeFileSync(file, text, { flag: 'a' })
+    const filter = (config: string) => append(config, `[filter "x"]\n\tclean = ${JSON.stringify(program())}\n\trequired\n`)
+    /** Files that make git use the filter `x`, changed so that git has to read them. */
+    const filtered = (dir: string) => {
+      writeFileSync(join(dir, '.gitattributes'), '* filter=x\n')
+      writeFileSync(join(dir, 's.txt'), 'two\n')
+    }
+    beforeEach(async () => { await newLane(); ran = join(SANDBOX, `ran-${Math.random().toString(36).slice(2)}`) })
+    const looked = async () => {
+      const { blocked } = await entry()
+      await wt.worktreeStatus(lane, true)
+      await reap.removeWorktreeDurably(lane, repo).catch(() => {})
+      await reap.removeSelected([lane], [lane])
+      expect(existsSync(ran)).toBe(false)
+      expect(existsSync(lane)).toBe(true)
+      return blocked
+    }
+
+    it.each([['in ignored output', join('out', 'clone')], ['in node_modules', join('node_modules', 'pkg')]])('a filter, %s', async (_, at) => {
+      const clone = cloneInside(at)
+      filter(join(clone, '.git', 'config'))
+      filtered(clone)
+      expect(await looked()).toContain('that git could not check: its git settings have "filter.x.clean"')
+      // The test itself: asked without the check, git runs it.
+      git(clone, 'status', '--porcelain')
+      expect(existsSync(ran)).toBe(true)
+    })
+
+    it('a remote that is a command, for an object that is missing', async () => {
+      const clone = cloneInside()
+      const tree = git(clone, 'rev-parse', 'HEAD^{tree}')
+      const packs = join(clone, '.git', 'objects', 'pack')
+      const kept = git(clone, 'rev-list', '--objects', '--all').split('\n').map((l) => l.split(' ')[0]).filter((id) => id !== tree)
+      execFileSync('git', ['pack-objects', '-q', join(SANDBOX, 'without')], { cwd: clone, input: `${kept.join('\n')}\n` })
+      rmSync(join(clone, '.git', 'objects'), { recursive: true })
+      mkdirSync(packs, { recursive: true })
+      for (const f of readdirSync(SANDBOX).filter((n) => n.startsWith('without-'))) renameSync(join(SANDBOX, f), join(packs, f.replace('without', 'pack')))
+      for (const [k, v] of [['core.repositoryformatversion', '1'], ['extensions.partialClone', 'origin'], ['remote.origin.promisor', 'true'], ['remote.origin.url', `ext::touch ${ran}`], ['protocol.ext.allow', 'always']]) git(clone, 'config', k, v)
+      expect(await looked()).toContain('that git could not check: its git settings have')
+      expect(() => git(clone, 'status', '--porcelain')).toThrow()
+      expect(existsSync(ran)).toBe(true)
+    })
+
+    it('an unpacked archive that brings its `.git` folder and the program', async () => {
+      const made = mkdtempSync(join(SANDBOX, 'made-'))
+      git(made, 'init', '-q')
+      writeFileSync(join(made, 's.txt'), 'one\n')
+      writeFileSync(join(made, 'run.sh'), `#!/bin/sh\n${program()}\n`)
+      chmodSync(join(made, 'run.sh'), 0o755)
+      git(made, 'add', '-A')
+      git(made, 'commit', '-qm', 'one')
+      append(join(made, '.git', 'config'), '[filter "x"]\n\tprocess = ./run.sh\n\tclean = ./run.sh\n')
+      filtered(made)
+      const tar = join(SANDBOX, 'made.tar')
+      execFileSync('tar', ['-cf', tar, '-C', made, '.'])
+      const at = join(lane, 'node_modules', 'pkg')
+      mkdirSync(at, { recursive: true })
+      execFileSync('tar', ['-xf', tar, '-C', at])
+      expect(await looked()).toContain('that git could not check: its git settings have "filter.x.')
+    })
+
+    it('a filter of a submodule inside it, by its `.git/modules` and by a `.git` that leads elsewhere', async () => {
+      const clone = cloneInside()
+      git(clone, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib!, 'sub')
+      git(join(clone, 'sub'), 'checkout', '-q', 'v1')
+      git(clone, 'add', 'sub')
+      git(clone, 'commit', '-qm', 'sub')
+      git(clone, 'push', '-q', 'origin', 'HEAD:refs/heads/with-sub')
+      git(clone, 'fetch', '-q')
+      expect((await entry()).checkouts).toEqual(['out/clone']) // nothing of its own, and plain settings
+      const own = join(clone, '.git', 'modules', 'sub', 'config')
+      const plain = readFileSync(own, 'utf8')
+      const runsIt = () => { git(clone, 'status', '--porcelain'); expect(existsSync(ran)).toBe(true); rmSync(ran) }
+      filter(own)
+      filtered(join(clone, 'sub'))
+      expect(await looked()).toContain('its git settings have "filter.x.clean"')
+      runsIt()
+      writeFileSync(own, plain)
+      cpSync(join(clone, '.git', 'modules', 'sub'), join(lane, 'out', 'elsewhere'), { recursive: true })
+      filter(join(lane, 'out', 'elsewhere', 'config'))
+      git(SANDBOX, 'config', '--file', join(lane, 'out', 'elsewhere', 'config'), 'core.worktree', join(clone, 'sub'))
+      writeFileSync(join(clone, 'sub', '.git'), 'gitdir: ../../elsewhere\n')
+      expect(await looked()).toContain('its git settings have "filter.x.clean"')
+      runsIt()
+    })
+
+    it.each([
+      ['include.path', '../../more'], ['core.fsmonitor', './run.sh'], ['core.sshCommand', './run.sh'], ['core.hooksPath', 'hooks'], ['diff.x.textconv', './run.sh'],
+      ['credential.helper', './run.sh'], ['url.ext::sh.insteadOf', 'https://'], ['remote.origin.uploadpack', './run.sh'], ['remote.origin.promisor', 'true'],
+      ['extensions.worktreeConfig', 'true'], ['something.new', 'x'],
+    ])('the setting %s', async (name, value) => {
+      git(cloneInside(), 'config', name, value)
+      expect((await looked())!.toLowerCase()).toContain(`its git settings have "${name.toLowerCase()}"`)
+    })
   })
 
   it('is refused also when confirmed: a clone in a folder that git does not ignore', async () => {

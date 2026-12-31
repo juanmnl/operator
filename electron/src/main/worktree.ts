@@ -418,10 +418,10 @@ export const diffLimits = { timeoutMs: 30_000 }
 /** Git for the diff: only reads. `GIT_OPTIONAL_LOCKS=0`, because it runs while the lane works, and
  *  `git status` taking `index.lock` can make the lane's own commit fail. Output is not trimmed: a
  *  porcelain line starts with a space when the change is not staged. */
-async function diffGit(cwd: string, args: string[]): Promise<string> {
+async function diffGit(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   try {
     const { stdout } = await execFileAsync('git', args, {
-      cwd, maxBuffer: DIFF_BUFFER, timeout: diffLimits.timeoutMs, env: gitEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C' }),
+      cwd, maxBuffer: DIFF_BUFFER, timeout: diffLimits.timeoutMs, env: gitEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C', ...env }),
     })
     return stdout
   } catch (e) {
@@ -435,10 +435,11 @@ class DiffTooLarge extends Error {}
 class DiffTimedOut extends Error {}
 /** For a question git may answer with a failure, given as null. Taking too long is no answer: read as
  *  one, it said that the base branch does not exist. */
-const diffGitOk = (cwd: string, args: string[]): Promise<string | null> => diffGit(cwd, args).then((out) => out.trim(), (e) => {
+const answerOrNull = (asked: Promise<string>): Promise<string | null> => asked.then((out) => out.trim(), (e) => {
   if (e instanceof DiffTimedOut) throw e
   return null
 })
+const diffGitOk = (cwd: string, args: string[]): Promise<string | null> => answerOrNull(diffGit(cwd, args))
 
 /** Checkouts with a read of a new file that is past its limit and still running, for example on a
  *  network disk that is gone. Such a read cannot be stopped and holds one of the few threads that all
@@ -883,14 +884,76 @@ async function nestedCheckout(root: string): Promise<Nesting> {
   return paths.length ? { kind: 'spare', paths } : { kind: 'clean' }
 }
 
+// A REPOSITORY FOUND IN A FOLDER CAN RUN PROGRAMS. Its own settings can name one: a filter for its files, or
+// the command that fetches an object it does not have. `git clone` copies no settings, but an unpacked
+// archive with a `.git` folder brings its own, and this check runs without a question (Review #6562 X1).
+// So its settings are read first, which runs nothing, and git asks nothing more in one with a setting that
+// is not in `PLAIN_SETTING`. That list has the ones known to be harmless, and not the dangerous ones: a
+// setting that a later version of git adds is then refused, not run.
+
+/** For every git command in such a repository, and in the submodules inside it. Given with `-c`, which also
+ *  reaches the git that `git status` starts in a submodule. An older git does not know
+ *  `GIT_NO_LAZY_FETCH`; `PLAIN_SETTING` refuses the settings that make a fetch possible. */
+const RUN_NOTHING = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never']
+const FETCH_NOTHING = { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'none' }
+const careful = (cwd: string, args: string[]): Promise<string> => diffGit(cwd, [...RUN_NOTHING, ...args], FETCH_NOTHING)
+
+/** A question asked in the folder of a checkout. Named, or git answers for the worktree around it when
+ *  this is not a repository. */
+const IN_CHECKOUT = ['--git-dir=.git', '--work-tree=.']
+/** A question asked in the folder of a submodule's repository. Its settings name the folder of the
+ *  submodule, and git fails when that is gone; none of the questions is about the files in it. */
+const IN_REPO = ['--git-dir=.', '--work-tree=.']
+const askRepo = (repo: string, args: string[]): Promise<string> => careful(repo, [...IN_REPO, ...args])
+const askRepoOk = (repo: string, args: string[]): Promise<string | null> => answerOrNull(askRepo(repo, args))
+
+/** Settings that name no program and no other file with settings: what `git clone`, `git submodule`,
+ *  SwiftPM and common editors write. The part between the dots can be anything. */
+const PLAIN_SETTING = new RegExp(`^(${[
+  'core\\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|eol|longpaths|worktree)',
+  'extensions\\.objectformat', 'user\\.(name|email|signingkey)', 'commit\\.gpgsign', 'pull\\.(rebase|ff)', 'push\\.(default|autosetupremote)',
+  'remote\\.(pushdefault|.*\\.(url|pushurl|fetch|tagopt|prune|mirror|gh-resolved))', 'branch\\..*', 'submodule\\.(active|.*\\.(url|active))',
+].join('|')})$`, 's')
+
+/** The settings of a repository, as `name` and value. Throws when one is not harmless. An `include` is not
+ *  followed, and is not harmless. */
+async function plainSettings(cwd: string, where: string[]): Promise<Array<[string, string]>> {
+  const all = (await careful(cwd, [...where, 'config', '--local', '--list', '-z'])).split('\0').filter(Boolean).map((s): [string, string] => {
+    const end = s.indexOf('\n')
+    return end < 0 ? [s, ''] : [s.slice(0, end), s.slice(end + 1)]
+  })
+  const other = all.find(([name, value]) => !PLAIN_SETTING.test(name) && !(name === 'core.fsmonitor' && value === 'false'))
+  if (other) throw new Error(`its git settings have ${JSON.stringify(other[0].slice(0, 80))}, and Operator runs git only where every setting is known to be harmless`)
+  return all
+}
+
+/** Throws unless git can be asked about the checkout in `dir` without running a program that it names.
+ *  `git status` also asks in every submodule that has a checkout, so theirs are read too, through the
+ *  `.git` that git itself would follow; and those of the repositories in its `.git/modules`. */
+async function onlyPlainSettings(dir: string, depth = 0): Promise<void> {
+  if (depth > 10) throw new Error('it has more than 10 levels of submodules')
+  await plainSettings(dir, IN_CHECKOUT)
+  for (const entry of (await careful(dir, [...IN_CHECKOUT, 'ls-files', '--stage', '-z'])).split('\0')) {
+    const sub = /^160000 [^\t]*\t(.+)$/s.exec(entry)?.[1]
+    if (sub && existsSync(join(dir, sub, '.git'))) await onlyPlainSettings(join(dir, sub), depth + 1)
+  }
+  if (depth === 0) await plainModules(join(dir, '.git'))
+}
+async function plainModules(holder: string): Promise<void> {
+  for (const repo of await submoduleRepos(join(holder, 'modules'))) {
+    await plainSettings(repo, IN_REPO)
+    await plainModules(repo)
+  }
+}
+
 /** Why the checkout in `dir` must not go with the worktree around it, or null when it holds nothing that
  *  its remotes do not have: the rule for submodules, and no uncommitted change. In doubt it is kept. */
 async function keepsCheckout(dir: string): Promise<string | null> {
   const repo = join(dir, '.git')
   try {
     if ((await readdir(join(repo, 'worktrees')).catch(() => [])).length) return 'that has worktrees of its own'
-    // Named, or git answers for the worktree around it when this is not a repository.
-    const changes = (await diffGit(dir, ['--git-dir=.git', '--work-tree=.', ...unsavedStatus()])).split('\n').filter(Boolean).length
+    await onlyPlainSettings(dir)
+    const changes = (await careful(dir, [...IN_CHECKOUT, ...unsavedStatus()])).split('\n').filter(Boolean).length
     if (changes) return `with ${changes} uncommitted change${changes === 1 ? '' : 's'}`
     const commits = await ownCommits(repo, (await cameFromRemote(repo, new Set())).tags)
     if (commits) return `with ${commits} commit${commits === 1 ? '' : 's'} that ${commits === 1 ? 'is' : 'are'} on no remote`
@@ -966,17 +1029,13 @@ async function submoduleRepos(modules: string): Promise<string[]> {
   return found
 }
 
-/** Before a question to a submodule's repository, asked in that repository. Its settings name the folder of
- *  the submodule, and git fails when that is gone; none of the questions is about the files in it. */
-const IN_REPO = ['--git-dir=.', '--work-tree=.']
-
 /** The first two lines of HEAD's log in a repository or in git's record of a worktree. */
 const firstMoves = async (repo: string): Promise<string[]> =>
   (await readFile(join(repo, 'logs', 'HEAD'), 'utf8').catch(() => '')).split('\n', 2)
 
 /** The commits that `commit` has its submodules at. */
 async function pinnedIn(repo: string, commit: string | undefined): Promise<Set<string>> {
-  const tree = commit && await diffGitOk(repo, [...IN_REPO, 'ls-tree', '-r', commit])
+  const tree = commit && await askRepoOk(repo, ['ls-tree', '-r', commit])
   return new Set([...(tree || '').matchAll(/^160000 commit ([0-9a-f]+)/gm)].map((m) => m[1]))
 }
 
@@ -1009,8 +1068,8 @@ async function tagsOfClone(repo: string): Promise<string[]> {
 /** HEAD names a branch that does not exist yet, so there is no commit to ask about: a submodule whose
  *  download was interrupted. A branch git has a record of but cannot read is not that. */
 async function noCommitYet(repo: string): Promise<boolean> {
-  if (await diffGitOk(repo, [...IN_REPO, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) != null) return false
-  const branch = await diffGitOk(repo, [...IN_REPO, 'symbolic-ref', '--quiet', 'HEAD'])
+  if (await askRepoOk(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) != null) return false
+  const branch = await askRepoOk(repo, ['symbolic-ref', '--quiet', 'HEAD'])
   if (!branch || existsSync(join(repo, branch))) return false
   return !(await readFile(join(repo, 'packed-refs'), 'utf8').catch(() => '')).includes(` ${branch}\n`)
 }
@@ -1059,7 +1118,7 @@ async function leftWithoutBranch(repo: string, unborn: boolean): Promise<string[
   if (at && unborn) left.add(at)
   if (!left.size) return []
   // Git deletes such a commit after some time, and refuses a question that names one it does not have.
-  return (await diffGit(repo, [...IN_REPO, 'rev-list', '--ignore-missing', '--no-walk', ...left, '--'])).split('\n').filter(Boolean)
+  return (await askRepo(repo, ['rev-list', '--ignore-missing', '--no-walk', ...left, '--'])).split('\n').filter(Boolean)
 }
 
 /** How many commits a repository has that no remote branch and none of `fromRemote` contains. */
@@ -1067,7 +1126,7 @@ async function ownCommits(repo: string, fromRemote: readonly string[]): Promise<
   const unborn = await noCommitYet(repo)
   // `--all` includes the stash; HEAD is named because it is usually detached.
   const from = [...(unborn ? [] : ['HEAD']), '--all', ...await leftWithoutBranch(repo, unborn)]
-  const count = (await diffGit(repo, [...IN_REPO, 'rev-list', '--count', ...from, '--not', '--remotes', ...new Set(fromRemote)])).trim()
+  const count = (await askRepo(repo, ['rev-list', '--count', ...from, '--not', '--remotes', ...new Set(fromRemote)])).trim()
   if (!/^\d+$/.test(count)) throw new Error(`git gave no number of commits for ${repo}`)
   return Number(count)
 }
