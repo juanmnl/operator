@@ -94,6 +94,9 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
   const attach = useCallback((targetId: string) => {
     if (!terminalId || !window.operator.previewCdpAttach) return
     setError(null)
+    // A window chosen while Retry is still reading the app's windows: that reading's answer is no
+    // longer taken, so it is ended here, or the row kept saying "Looking for the app…" (Review #6494 P5).
+    setChecking(false)
     const mine = ++askedRef.current
     pending(targetId)
     void window.operator.previewCdpAttach(terminalId, targetId).catch((e) => ({ ok: false as const, error: String(e) })).then((r) => {
@@ -108,9 +111,12 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
 
   const retry = useCallback(() => {
     if (!terminalId || !window.operator.previewCdpTargets) return
-    // An attach still under way is given up: main ends it when the next one is asked for.
+    // An attach still under way is given up, and main is told: its answer is no longer read here, so
+    // left alone it could succeed later and leave main attached to a window this panel does not
+    // show. Inspect and Redlines then went to the app after the web source was chosen (Review #6494 P4).
     askedRef.current++
     pending(null)
+    window.operator.previewCdpDetach?.()
     setChecking(true)
     const mine = askedRef.current
     const done = (r: { port: number | null; targets: CdpTarget[] } | null) => {
@@ -130,8 +136,9 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
     setCss({ w: 0, h: 0 })
   }, [])
 
-  // Leaving the source, or the lane, lets go of the app.
-  useEffect(() => { if (!enabled && attachedId) detach() }, [enabled, attachedId, detach])
+  // Leaving the source, or the lane, lets go of the app: the attached window, and one whose attach
+  // is still under way, at once and not when it answers.
+  useEffect(() => { if (!enabled && (attachedId || pendingRef.current)) detach() }, [enabled, attachedId, detach])
   useEffect(() => {
     setAttachedId(null); setError(null); setCss({ w: 0, h: 0 }); setAttachingId(null); setSlow(false); setChecking(false)
     return () => { askedRef.current++; pendingRef.current = null; window.operator.previewCdpDetach?.() }
