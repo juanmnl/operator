@@ -163,6 +163,68 @@ describe('a commit inside a submodule, with the pointer committed and merged (U2
   })
 })
 
+// Review #6533 point 6 and #6544 W2.
+describe('a worktree folder that was deleted outside Operator', () => {
+  const records = () => git(repo, 'worktree', 'list', '--porcelain')
+  const hasBranch = () => git(repo, 'branch', '--list', branch) !== ''
+  let admin: string
+  beforeEach(() => { admin = git(lane, 'rev-parse', '--absolute-git-dir') })
+
+  describe('with a submodule commit that is on no remote', () => {
+    let mine: string
+    beforeEach(() => {
+      writeFileSync(join(sub, 's.txt'), 'work\n')
+      git(sub, 'commit', '-qam', 'in the submodule')
+      mine = git(sub, 'rev-parse', 'HEAD')
+      git(lane, 'commit', '-qam', 'pointer')
+      rmSync(lane, { recursive: true })
+    })
+    const text = 'still has 1 commit in the submodule vendor/lib that is on no remote'
+    const kept = () => expect(git(join(admin, 'modules', 'vendor', 'lib'), '--git-dir=.', '--work-tree=.', 'log', '-1', '--format=%H', mine)).toBe(mine)
+
+    it('is resumed on a new branch from the same commit, and the record stays, and says so', async () => {
+      const made = await wt.createWorktree(repo, branch, 'code')
+      expect(made.branch).toMatch(/^operator\/[0-9a-f]+$/)
+      expect(made.branch).not.toBe(branch)
+      expect(made.note).toBe(`This lane continues on the new branch ${made.branch}, made from ${branch}. The folder ${lane} is gone, and git's record of it ${text}. That record was kept: ${admin}`)
+      expect(git(made.path, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', branch))
+      expect(git(made.path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(made.branch)
+      kept()
+      // The new worktree is one that Operator can prove it made.
+      expect((await reap.gatherFacts({ only: [made.path] }))[0].provenance).toMatchObject({ branch: made.branch })
+    })
+
+    it('is not discarded: the record and the branch stay, and the answer says why', async () => {
+      let stopped = 0
+      await expect(wt.discardBranch(lane, repo, branch, NO_LANES, { stopLane: async () => { stopped++ } }))
+        .rejects.toThrow(`The branch ${branch} was not deleted. The folder ${lane} is gone, and git's record of it ${text}. That record was kept: ${admin}`)
+      expect([stopped, hasBranch()]).toEqual([0, true])
+      kept()
+    })
+
+    it('keeps the record also when git cannot read the submodule', async () => {
+      writeFileSync(join(admin, 'modules', 'vendor', 'lib', 'HEAD'), 'nothing\n')
+      await expect(wt.discardBranch(lane, repo, branch, NO_LANES)).rejects.toThrow('could not be read for commits in its submodules')
+      expect(existsSync(admin)).toBe(true)
+    })
+  })
+
+  it('goes back on its own branch when nothing in the record would be lost', async () => {
+    rmSync(lane, { recursive: true })
+    const made = await wt.createWorktree(repo, branch)
+    expect(made).toMatchObject({ path: lane, branch })
+    expect(made.note).toBeUndefined()
+  })
+
+  it('is discarded with its branch when nothing in the record would be lost', async () => {
+    rmSync(lane, { recursive: true })
+    expect(records()).toContain(branch)
+    await wt.discardBranch(lane, repo, branch, NO_LANES)
+    expect(hasBranch()).toBe(false)
+    expect(records()).not.toContain(branch)
+  })
+})
+
 describe('changes that exist somewhere else', () => {
   it('do not stop the removal when they are copies of files in the source checkout', async () => {
     for (const dir of [repo, lane]) writeFileSync(join(dir, 'copy.txt'), 'same\n')

@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { installMockBridge } from '../../../dev/mock-bridge'
-import type { SavedSession } from '../../../src/shared/types'
+import type { Project, SavedSession } from '../../../src/shared/types'
 
 const SANDBOX = realpathSync(mkdtempSync(join(tmpdir(), 'operator-close-lane-')))
 process.env.OPERATOR_DIR = join(SANDBOX, 'home')
@@ -28,6 +28,7 @@ let lane: string
 let branch: string
 const g = globalThis as Record<string, unknown>
 const saved: Record<string, unknown> = {}
+const inLane = () => ({ cwd: lane, sourceCwd: repo, worktreeBranch: branch, worktreeBase: 'main' })
 const settle = (ms = 100) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 
 beforeEach(async () => {
@@ -51,10 +52,15 @@ beforeEach(async () => {
   localStorage.clear()
   installMockBridge()
   const bridge = window.operator as unknown as Record<string, unknown>
-  const loadSessions = window.operator.loadSessions
+  const { loadSessions, loadProjects } = window.operator
   Object.assign(bridge, {
     loadSessions: async () => (await loadSessions() as SavedSession[]).map((s) => (
-      s.terminalId === 't1' ? { ...s, cwd: lane, sourceCwd: repo, worktreeBranch: branch, worktreeBase: 'main' } : s)),
+      s.terminalId === 't1' ? { ...s, ...inLane() }
+        // A lane that was closed before this launch, in the same folder.
+        : s.key === 'key-old-1' ? { ...s, ...inLane(), customName: 'lane-that-was-closed' } : s)),
+    // Nothing held for the lane, which would keep it from being suspended.
+    loadProjects: async () => (await loadProjects() as Project[]).map((p) => ({ ...p, dispatches: [] })),
+    conversationsWithTurn: async (asked: Array<{ id: string }>) => ({ turn: asked.map((a) => a.id), none: [] }),
     sessionPorts: async () => [],
     pendingReleases: async () => [],
     pathExists, worktreeStatus,
@@ -105,6 +111,74 @@ it('"Ready for review" counts a new file that git is set to hide, and nothing in
   expect(toasts()).toContain(`1 change on ${branch}`)
 }, 60_000)
 
+// Review #6533 point 6: git's record of the folder is the last place with the submodule commit.
+describe('resuming a lane whose folder was deleted, with a submodule commit that is on no remote', () => {
+  type Spawn = { fn: string; cwd: string; opts: { orchestrationNote?: string } }
+  const spawned = () => (window as unknown as { __calls: Spawn[] }).__calls.filter((c) => c.fn === 'terminalSpawn')
+  let rows: SavedSession[]
+  const until = async (read: () => unknown) => { for (const end = Date.now() + 15_000; !read() && Date.now() < end;) await settle(50) }
+  const command = async (label: string) => {
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })) })
+    await settle()
+    const row = [...host.querySelectorAll('[data-command-palette] [data-row]')].find((r) => r.textContent!.includes(label))
+    expect(row, `${label} in ${[...host.querySelectorAll('[data-command-palette] [data-row]')].map((r) => r.textContent).join(' | ')}`).toBeTruthy()
+    await act(async () => { (row as HTMLElement).click() })
+  }
+  beforeEach(() => {
+    addSubmodule()
+    git(join(lane, 'sub'), '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'in the submodule')
+    git(lane, 'commit', '-qam', 'pointer')
+    Object.assign(window.operator as unknown as Record<string, unknown>, {
+      worktreeCreate: (cwd: string, reuse?: string, id?: string) => createWorktree(cwd, reuse, id).catch((e) => ({ error: String(e) })),
+      saveSessions: (s: SavedSession[]) => { rows = s },
+    })
+  })
+  const resumedOnNewBranch = async () => {
+    await until(() => spawned().length)
+    const [{ cwd, opts }] = spawned()
+    const next = git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD')
+    expect(next).not.toBe(branch)
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', branch))
+    const note = `This lane continues on the new branch ${next}, made from ${branch}.`
+    expect(opts.orchestrationNote).toContain(note)
+    await until(() => toasts().includes(note))
+    expect(toasts()).toContain('Resumed on a new branch')
+    expect(toasts()).toContain(note)
+    await until(() => rows?.some((r) => r.worktreeBranch === next))
+    expect(rows.filter((r) => r.cwd === cwd).map((r) => r.worktreeBranch)).toEqual([next])
+  }
+
+  it('continues a suspended lane on a new branch, and tells the person and the lane', async () => {
+    await act(async () => { (host.querySelector('[data-rail-session="s-code"]') as HTMLElement).click() })
+    await act(async () => { (window as unknown as { __mockPhase: (id: string, p: object) => void }).__mockPhase('s-code', { phase: 'waiting' }) })
+    await settle()
+    const row = host.querySelector('[data-rail-session="s-code"]')!
+    await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })) })
+    await settle()
+    await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((e) => e.textContent!.includes('Suspend'))!.click() })
+    await until(() => host.querySelector('[aria-label^="Suspended"]'))
+    rmSync(lane, { recursive: true })
+    await act(async () => { (host.querySelector('[aria-label^="Suspended"]') as HTMLElement).click() })
+    await resumedOnNewBranch()
+  }, 60_000)
+
+  it('restores a closed lane on a new branch, and tells the person and the lane', async () => {
+    rmSync(lane, { recursive: true })
+    await command('Resume lane-that-was-closed')
+    await resumedOnNewBranch()
+  }, 60_000)
+})
+
+const addSubmodule = () => {
+  const sub = mkdtempSync(join(SANDBOX, 'sub-'))
+  git(sub, 'init', '-q', '-b', 'main')
+  writeFileSync(join(sub, 's.txt'), 'one\n')
+  git(sub, 'add', '-A')
+  git(sub, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'sub')
+  git(lane, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
+  git(lane, 'commit', '-qm', 'add sub')
+}
+
 describe('closing a lane whose only change is a new file that git is set to hide', () => {
   it('commits the file on the branch, then removes the folder', async () => {
     await closeLane(() => !existsSync(lane))
@@ -145,15 +219,6 @@ describe('closing a lane whose only change is a new file that git is set to hide
     }, 60_000)
   }
 
-  const addSubmodule = () => {
-    const sub = mkdtempSync(join(SANDBOX, 'sub-'))
-    git(sub, 'init', '-q', '-b', 'main')
-    writeFileSync(join(sub, 's.txt'), 'one\n')
-    git(sub, 'add', '-A')
-    git(sub, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'sub')
-    git(lane, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
-    git(lane, 'commit', '-qm', 'add sub')
-  }
   // Review #6517 U1.
   it('keeps the folder, and says what is left, when the commit cannot take an edit inside a submodule', async () => {
     addSubmodule()

@@ -109,7 +109,7 @@ import { DragRegion } from '../components/DragRegion'
 import { planRestore, readWorkspace, describeRestore, resumeOnLaunchEnabled, launchLanding, continueLabel, carriedLaneKeys, snapshotLaneKeys, previousRunOffer, withLastRun, crashResumeLanes, describeCrashResume, NO_PENDING, type PendingLanes, WORKSPACE_KEY, WORKSPACE_VERSION, type Workspace, type ContinueTarget } from '../lib/workspace'
 import { launchKind } from '../lib/launch-kind'
 import { previousRun } from '../lib/previous-run'
-import { laneIsLive, restoreOnce, restoreCwdPlan, type RestoreOutcome } from '../lib/restore-guard'
+import { laneIsLive, restoreOnce, newBranchToast, restoreCwdPlan, type RestoreOutcome } from '../lib/restore-guard'
 import { describeOrigin, isPageMode, originKey, originLabel, pushOrigin, type LaneRef, type NavOrigin } from '../lib/nav-origin'
 import { PageBackProvider } from '../components/settings/PageShell'
 import { splitStale, describeSkipped } from '../lib/task-staleness'
@@ -3645,7 +3645,7 @@ export function DashboardView() {
       let spawnCwd = cwd
       let worktreeBranch: string | undefined
       let worktreeBase: string | undefined
-      let dependencyNote: string | undefined
+      let worktreeNotes: Array<string | undefined> = []
       if (config.useWorktree) {
         // A resumed lane goes back on the branch it left, so its own committed work is in the
         // tree its transcript remembers writing (see worktree::reattach_worktree). A fresh lane
@@ -3661,7 +3661,8 @@ export function DashboardView() {
           spawnCwd = result.path
           worktreeBranch = result.branch
           worktreeBase = result.baseBranch
-          dependencyNote = result.dependencies?.note
+          worktreeNotes = [result.note, result.dependencies?.note]
+          if (result.note) pushToast(newBranchToast(result.note, proj.id, opts?.roleId))
         }
       }
 
@@ -3678,8 +3679,8 @@ export function DashboardView() {
       const initial = [devInstr, config.prompt].filter(Boolean).join('\n\n')
       if (initial) launchOptions.initialPrompt = initial
       // A dependency directory that could not be cloned into the worktree is the lane's to know
-      // about before it runs anything: it rides in the same note, one line.
-      const note = [opts?.orchestrationNote, dependencyNote].filter(Boolean).join('\n')
+      // about before it runs anything: it rides in the same note, one line. So does another branch.
+      const note = [opts?.orchestrationNote, ...worktreeNotes].filter(Boolean).join('\n')
       if (note) launchOptions.orchestrationNote = note
       // Rides to the tailer so any OPERATOR-REPLY this lane posts is stamped with its project
       // (the backend can't derive our canonical-repo-root ids).
@@ -4090,6 +4091,7 @@ export function DashboardView() {
       let cwd = saved.cwd
       let worktreeBranch = saved.worktreeBranch
       let worktreeBase = saved.worktreeBase
+      let worktreeNote: string | undefined
       // `?? true` for a bridge without `pathExists`: assume the dir is there and restore as before,
       // rather than rebuilding a worktree over a live one.
       const cwdGone = !(await window.operator.pathExists?.(saved.cwd).catch(() => true) ?? true)
@@ -4111,6 +4113,8 @@ export function DashboardView() {
           cwd = made.path
           worktreeBranch = made.branch
           worktreeBase = made.baseBranch ?? saved.worktreeBase
+          worktreeNote = made.note
+          if (made.note) pushToast(newBranchToast(made.note, saved.projectId, saved.roleId))
         } else {
           console.warn('Could not rebuild the lane worktree; restoring in the source repo', made && 'error' in made ? made.error : 'no result')
           cwd = saved.sourceCwd
@@ -4130,6 +4134,7 @@ export function DashboardView() {
       // The conversation its CLI was in when it stopped, if it had moved off its key (`/clear`).
       if (resume && saved.claudeSessionId && saved.resumeInto) launchOptions.resumeInto = saved.resumeInto
       launchOptions.laneKey = saved.key
+      if (worktreeNote) launchOptions.orchestrationNote = worktreeNote
 
       // Resolve the project (canonical repo root) — always, so an old saved session with no
       // projectId gets backfilled and the project's lastActiveAt is touched on reopen.
@@ -4538,7 +4543,7 @@ export function DashboardView() {
   // moves to the new id here: the active selection, terminal-stamped tasks, and a pending done
   // report. Dispatch resolves lanes through the tabs (`pickLaneTab`) and saved rows by Claude
   // session id, which `--resume` keeps. Null when nothing spawned; the tab is left as it was.
-  const spawnInPlace = async (tab: TerminalTab, claudeSessionId: string, opts: { effort?: EffortLevel; initialPrompt?: string; cwd?: string; resumeInto?: string } = {}): Promise<TerminalTab | null> => {
+  const spawnInPlace = async (tab: TerminalTab, claudeSessionId: string, opts: { effort?: EffortLevel; initialPrompt?: string; cwd?: string; resumeInto?: string; moved?: { worktreeBranch: string; note: string } } = {}): Promise<TerminalTab | null> => {
     const project = projectsRef.current.find((p) => p.id === tab.projectId)
     const role = tab.roleId ? project?.roster?.find((r) => r.id === tab.roleId) : undefined
     const rc = remoteControlLaunch(project, tab.roleId)
@@ -4548,7 +4553,7 @@ export function DashboardView() {
       claudeSessionId,
       {
         // `--append-system-prompt` belongs to the process, so the lane's note is sent again.
-        orchestrationNote: role && project?.roster ? orchestrationNote(project.name, role, project.roster, { busSlug: projectSlug(project) }) : undefined,
+        orchestrationNote: [role && project?.roster ? orchestrationNote(project.name, role, project.roster, { busSlug: projectSlug(project) }) : undefined, opts.moved?.note].filter(Boolean).join('\n') || undefined,
         remoteControl: rc.remoteControl,
         remoteControlName: rc.remoteControlName,
         sessionName: project && tab.roleId ? laneBusName(project, tab.roleId, tab.fanIndex ?? 1) : undefined,
@@ -4562,6 +4567,7 @@ export function DashboardView() {
       ...tab,
       id: result.terminalId,
       cwd: result.cwd,
+      worktreeBranch: opts.moved?.worktreeBranch ?? tab.worktreeBranch,
       effortLevel: effort,
       claudeVersion: result.claudeVersion ?? null,
       // A restart reads the files again: the new process has the servers they name now.
@@ -4850,6 +4856,7 @@ export function DashboardView() {
       // The worktree is kept while suspended, but a person can still remove it. A worktree lane is
       // put back on its branch, as a restore does.
       let cwd = tab.cwd
+      let moved: { worktreeBranch: string; note: string } | undefined
       const gone = (await window.operator.pathExists?.(tab.cwd).catch(() => true)) === false
       if (gone) {
         const made = tab.worktreeBranch && tab.sourceCwd
@@ -4861,8 +4868,12 @@ export function DashboardView() {
           return null
         }
         cwd = made.path
+        if (made.note) {
+          moved = { worktreeBranch: made.branch, note: made.note }
+          pushToast(newBranchToast(made.note, tab.projectId, tab.roleId))
+        }
       }
-      const next = await spawnInPlace(tab, tab.resumeSessionId, { initialPrompt: first, cwd, resumeInto: tab.resumeInto })
+      const next = await spawnInPlace(tab, tab.resumeSessionId, { initialPrompt: first, cwd, resumeInto: tab.resumeInto, moved })
       if (!next) {
         wakeFailedRef.current.add(tab.key)
         pushToast({ about: { terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId }, kind: 'error', text: `Could not resume ${name}`, detail: 'Its CLI did not start. It stays suspended; open it to try again.' })

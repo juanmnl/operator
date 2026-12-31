@@ -1146,6 +1146,9 @@ export interface WorktreeCreateResult {
   baseBranch?: string
   /** node_modules cloned into the new worktree. `note` is the line for the lane when one was not. */
   dependencies?: { cloned: string[]; skipped: Array<{ rel: string; reason: string }>; ms: number; note?: string }
+  /** Said to the person and to the lane, when `branch` is not the branch that was asked for: git's record
+   *  of the lane's deleted folder still has commits of a submodule, so it was kept with the branch. */
+  note?: string
 }
 
 export interface WorktreeStatus {

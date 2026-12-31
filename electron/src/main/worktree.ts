@@ -98,6 +98,8 @@ export interface WorktreeCreateResult {
   /** What `cloneDependencies` did for this worktree. `note` is the one line for the lane when
    *  something was not cloned. */
   dependencies?: DependencyCloneResult & { note?: string }
+  /** Said to the person and to the lane, when `branch` is not the branch that was asked for. */
+  note?: string
 }
 
 // --- dependencies: clone node_modules into a new worktree --------------------------------------
@@ -321,14 +323,21 @@ async function reattachWorktree(root: string, branch: string): Promise<WorktreeC
   // NOT a bare `worktree prune`: that expires every missing worktree's record at once, including
   // one on a disk that is merely unmounted (see `dropStaleAdminEntry`). Only the record holding
   // THIS branch, and only if its directory is really gone, is dropped.
-  await dropStaleRecordForBranch(root, branch)
+  const kept = await dropStaleRecordForBranch(root, branch)
   const project = basename(root) || 'project'
-  const short = branch.split('/').pop() || shortId()
+  const short = kept ? shortId() : branch.split('/').pop() || shortId()
   const path = join(worktreeRoot(), `${project}-${short}`)
   if (existsSync(path)) return null
   await mkdir(worktreeRoot(), { recursive: true })
+  const baseBranch = (await defaultBase(root)) ?? undefined
+  if (kept) {
+    // The record holds the branch, so the lane goes on from the same commit under another name.
+    const next = `operator/${short}`
+    await git(root, ['worktree', 'add', '-b', next, path, branch])
+    return { path, branch: next, baseBranch, note: `This lane continues on the new branch ${next}, made from ${branch}. ${kept}` }
+  }
   if (await gitOk(root, ['worktree', 'add', path, branch]) == null) return null
-  return { path, branch, baseBranch: (await defaultBase(root)) ?? undefined }
+  return { path, branch, baseBranch }
 }
 
 export async function createWorktree(sourceCwd: string, reuseBranch?: string | null, laneId?: string | null): Promise<WorktreeCreateResult> {
@@ -896,13 +905,17 @@ async function submoduleRepos(modules: string): Promise<string[]> {
   return found
 }
 
+/** Before a question to a submodule's repository, asked in that repository. Its settings name the folder of
+ *  the submodule, and git fails when that is gone; none of the questions is about the files in it. */
+const IN_REPO = ['--git-dir=.', '--work-tree=.']
+
 /** The first two lines of HEAD's log in a repository or in git's record of a worktree. */
 const firstMoves = async (repo: string): Promise<string[]> =>
   (await readFile(join(repo, 'logs', 'HEAD'), 'utf8').catch(() => '')).split('\n', 2)
 
 /** The commits that `commit` has its submodules at. */
 async function pinnedIn(repo: string, commit: string | undefined): Promise<Set<string>> {
-  const tree = commit && await diffGitOk(repo, ['--git-dir=.', 'ls-tree', '-r', commit])
+  const tree = commit && await diffGitOk(repo, [...IN_REPO, 'ls-tree', '-r', commit])
   return new Set([...(tree || '').matchAll(/^160000 commit ([0-9a-f]+)/gm)].map((m) => m[1]))
 }
 
@@ -935,8 +948,8 @@ async function tagsOfClone(repo: string): Promise<string[]> {
 /** HEAD names a branch that does not exist yet, so there is no commit to ask about: a submodule whose
  *  download was interrupted. A branch git has a record of but cannot read is not that. */
 async function noCommitYet(repo: string): Promise<boolean> {
-  if (await diffGitOk(repo, ['--git-dir=.', 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) != null) return false
-  const branch = await diffGitOk(repo, ['--git-dir=.', 'symbolic-ref', '--quiet', 'HEAD'])
+  if (await diffGitOk(repo, [...IN_REPO, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) != null) return false
+  const branch = await diffGitOk(repo, [...IN_REPO, 'symbolic-ref', '--quiet', 'HEAD'])
   if (!branch || existsSync(join(repo, branch))) return false
   return !(await readFile(join(repo, 'packed-refs'), 'utf8').catch(() => '')).includes(` ${branch}\n`)
 }
@@ -985,7 +998,7 @@ async function leftWithoutBranch(repo: string, unborn: boolean): Promise<string[
   if (at && unborn) left.add(at)
   if (!left.size) return []
   // Git deletes such a commit after some time, and refuses a question that names one it does not have.
-  return (await diffGit(repo, ['--git-dir=.', 'rev-list', '--ignore-missing', '--no-walk', ...left, '--'])).split('\n').filter(Boolean)
+  return (await diffGit(repo, [...IN_REPO, 'rev-list', '--ignore-missing', '--no-walk', ...left, '--'])).split('\n').filter(Boolean)
 }
 
 /** How many commits a repository has that no remote branch and none of `fromRemote` contains. */
@@ -993,7 +1006,7 @@ async function ownCommits(repo: string, fromRemote: readonly string[]): Promise<
   const unborn = await noCommitYet(repo)
   // `--all` includes the stash; HEAD is named because it is usually detached.
   const from = [...(unborn ? [] : ['HEAD']), '--all', ...await leftWithoutBranch(repo, unborn)]
-  const count = (await diffGit(repo, ['--git-dir=.', 'rev-list', '--count', ...from, '--not', '--remotes', ...new Set(fromRemote)])).trim()
+  const count = (await diffGit(repo, [...IN_REPO, 'rev-list', '--count', ...from, '--not', '--remotes', ...new Set(fromRemote)])).trim()
   if (!/^\d+$/.test(count)) throw new Error(`git gave no number of commits for ${repo}`)
   return Number(count)
 }
@@ -1124,9 +1137,12 @@ async function dropStaleAdminEntry(admin: string, worktreesDir: string, expected
   await rm(admin, { recursive: true, force: true })
 }
 
-/** Reattach: drop the stale record that still holds `branch`, so `worktree add` accepts it. Only a
- *  record whose directory is gone; a present directory means the branch is really checked out. */
-async function dropStaleRecordForBranch(root: string, branch: string): Promise<void> {
+/** Reattach and Discard: drop the stale record that still holds `branch`, so that git lets go of it. Only
+ *  a record whose directory is gone; a present directory means the branch is really checked out.
+ *
+ *  A record that is the last place with commits of a submodule, or may be, is KEPT, and the answer says
+ *  so in sentences for a person. Deleting it lost them without a word (Review #6533, point 6). */
+async function dropStaleRecordForBranch(root: string, branch: string): Promise<string | undefined> {
   const out = await gitOk(root, ['worktree', 'list', '--porcelain'])
   const common = await gitOk(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   if (out == null || !common) return
@@ -1141,6 +1157,10 @@ async function dropStaleRecordForBranch(root: string, branch: string): Promise<v
       const admin = join(worktreesDir, name)
       const back = regularFile(join(admin, 'gitdir'))?.split('\n')[0]?.trim()
       if (back && resolvePath(admin, back) === join(wtPath, '.git')) {
+        const subs = await unpushedInSubmodules(admin).catch(() => null)
+        if (!subs || subs.length) {
+          return `The folder ${wtPath} is gone, and git's record of it ${subs ? `still has ${submoduleCommitsText(subs)}` : 'could not be read for commits in its submodules'}. That record was kept: ${admin}`
+        }
         await dropStaleAdminEntry(admin, worktreesDir, join(wtPath, '.git')).catch(() => {})
       }
     }
@@ -1330,12 +1350,18 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
 }
 
 /** Throws when the worktree or the branch is still there afterwards, and says which: both used to be
- *  reported as discarded (Review #6533 V2). A folder that is already gone is not a refusal. */
+ *  reported as discarded (Review #6533 V2). A folder that is already gone is not a refusal, unless git's
+ *  record of it is the last place with commits of a submodule: the record then stays, and the branch. */
 export async function discardBranch(worktreePath: string, sourceRoot: string, branch: string, guard: LiveGuard, lane: LaneStop = {}): Promise<void> {
   // Refusal first; the lane being discarded is stopped only once nothing can refuse (Review N1).
   const blocking = await liveLaneBlocking(worktreePath, sourceRoot, branch, guard)
   if (blocking) throw new Error(liveLaneRefusal('discard', blocking, branch))
   if (existsSync(worktreePath)) await removable(worktreePath, sourceRoot, true)
+  else {
+    // Git does not delete a branch that a record still holds.
+    const kept = await dropStaleRecordForBranch(sourceRoot, branch)
+    if (kept) throw new Error(`The branch ${branch} was not deleted. ${kept}`)
+  }
   if (lane.stopLane) await lane.stopLane()
   if (existsSync(worktreePath)) await removeWorktree(worktreePath, sourceRoot, { lossConfirmed: true })
   const why = await git(sourceRoot, ['branch', '-D', branch]).then(() => null, (e: Error) => e.message)
