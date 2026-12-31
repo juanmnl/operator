@@ -193,7 +193,7 @@ export function fitBar(i: BarInput): BarFit {
   ]
   const addrOrder: BarControl[] = web
     ? ['reload', 'chip', 'path', 'back', 'forward', ...(i.electronProject ? ['source' as const] : []), 'shot', 'open', ...(i.root ? ['root' as const] : [])]
-    : ['window', 'shot', ...(i.electronProject ? ['source' as const] : [])]
+    : ['reload', 'window', 'shot', ...(i.electronProject ? ['source' as const] : [])]
   const addrW = (long: { source: boolean; chip: boolean }, flex: number) => (c: BarControl): number => {
     switch (c) {
       case 'reload': return BAR_W.nav
@@ -208,7 +208,7 @@ export function fitBar(i: BarInput): BarFit {
     }
   }
   const flexMin = web ? PATH_MIN_W : WINDOW_CHIP_MIN_W
-  const keep = web ? 3 : 1
+  const keep = web ? 3 : 2
 
   // One row: everything, at its long form, beside everything else.
   const allTools = rowW(toolOrder.map(toolW))

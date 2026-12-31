@@ -344,6 +344,8 @@ declare global {
       previewCdpTargets?: (terminalId: string) => Promise<{ port: number | null; targets: import('../shared/types').CdpTarget[] }>
       /** Attach Preview to one window: its screencast starts, and Inspect/Redlines/Grid act in it. */
       previewCdpAttach?: (terminalId: string, targetId: string) => Promise<{ ok: true } | { ok: false; error: string }>
+      /** Reload the page of the attached window. Refused for any window other than the attached one. */
+      previewCdpReload?: (terminalId: string, targetId: string) => Promise<{ ok: true } | { ok: false; error: string }>
       previewCdpDetach?: () => void
       /** Mouse, wheel and keys for the attached window, in its CSS px. */
       previewCdpInput?: (input: import('../shared/types').CdpInput) => void

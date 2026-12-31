@@ -28,6 +28,8 @@ export interface PreviewElectronState extends ElectronWindowState {
    *  lane last had if the app still has it, else its only window. With several windows and none
    *  of them the last one, the user chooses. */
   retry: () => void
+  /** Reload the attached window's page. Does nothing with no window attached. */
+  reload: () => void
 }
 
 /** Polls the lane's app windows while `enabled`, and owns which one is attached. */
@@ -154,7 +156,12 @@ export function usePreviewElectron(terminalId: string | undefined, enabled: bool
     if (next) attach(next.id)
   }, [enabled, port, targets, attachedId, error, attach, lane, terminalId, checking])
 
-  const base = { attach, detach, retry }
+  // Named by the window that is shown: main refuses any other, so a press that lands after the lane
+  // or the window changed reloads nothing.
+  const reload = useCallback(() => {
+    if (terminalId && attachedId) void window.operator.previewCdpReload?.(terminalId, attachedId)
+  }, [terminalId, attachedId])
+  const base = { attach, detach, retry, reload }
   if (lane !== terminalId) return { ...base, port: null, answered: false, checking: false, targets: [], attachedId: null, attachingId: null, slow: false, error: null, lastName: null, css: { w: 0, h: 0 } }
   return { ...base, port, answered, checking, targets, attachedId, attachingId, slow, error, lastName: (terminalId && lastWindow.get(terminalId)?.name) || null, css }
 }

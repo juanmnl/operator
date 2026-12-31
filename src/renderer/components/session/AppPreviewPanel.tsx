@@ -1105,8 +1105,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
             The preview is cross-origin so the iframe's history is unreadable, and the tooltip
             says so rather than looking like a browser control that silently behaves differently.
             They disable by ABSENCE OF INK, never by grey chrome or a `disabled` attribute. */}
-        {/* None of the three on the Electron source: the arrows walk web addresses, and Reload would
-            reload the web page that is not shown (audit D7). */}
+        {/* Not on the Electron source: the arrows walk web addresses, and this Reload reloads the web
+            page, which is not shown there (audit D7). That source has its own Reload, below. */}
         {source === 'web' && <span style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
           {onBar('back') && <button
             className="preview-ctl" onClick={back} aria-disabled={!canBack}
@@ -1120,6 +1120,18 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
            aria-label="Forward"><ToolbarIcon name="forward" /></button>}
           <button className="preview-ctl" onClick={() => setNonce((n) => n + 1)} title="Reload" aria-label="Reload" style={navBtn}><ToolbarIcon name="reload" /></button>
         </span>}
+        {/* On the Electron source Reload reloads the attached window's page, through main. Without an
+            attached window it has nothing to reload: no ink, and Retry is beside the chip when the
+            connection was lost. */}
+        {source === 'electron' && (
+          <button
+            className="preview-ctl" data-electron-reload
+            onClick={() => { if (electronLive) electron.reload() }}
+            aria-disabled={!electronLive}
+            title={electronLive ? 'Reload the app window' : 'Reload (no window is attached)'} aria-label="Reload"
+            style={{ ...navBtn, color: electronLive ? 'var(--fg-muted)' : 'var(--border)', cursor: electronLive ? 'pointer' : 'default' }}
+          ><ToolbarIcon name="reload" /></button>
+        )}
 
         {/* Web server or Electron app: only for a lane whose project is an Electron app. */}
         {onBar('source') && <ElectronSourceControls state={electron} source={source} onSource={chooseSource} short={!fit.sourceLong} />}

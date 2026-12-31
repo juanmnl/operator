@@ -154,3 +154,47 @@ it('an app that closes while it is being set up is still reported', async () => 
   expect(await a).toEqual({ ok: false, error: 'Could not attach: CDP connection closed' })
   expect(cdp.isAttached()).toBe(false)
 })
+
+// Reload for the Electron source (step 2 of the Preview tools, commit 9).
+describe('reload', () => {
+  const attachA = async () => { const a = attach('a'); await tick(); last('a').accept(); await tick(); last('a').answer(); await tick(); return a }
+
+  it('reloads the attached window and keeps the connection and the screencast', async () => {
+    expect(await attachA()).toEqual({ ok: true })
+    const before = last('a').got.length
+    expect(await cdp.reload(PORT.a, 'w-a')).toEqual({ ok: true })
+    expect(last('a').got.slice(before)).toEqual(['Page.reload'])
+    expect(cdp.attachedTo()).toEqual({ port: PORT.a, targetId: 'w-a' })
+    expect([connections(), streaming(), detached]).toEqual([['a'], ['a'], []])
+    // Frames of the reloaded page still arrive.
+    last('a').frame()
+    expect(frames).toEqual(['a'])
+  })
+
+  it('is refused for a window that is not the attached one, and nothing is sent', async () => {
+    await attachA()
+    const before = last('a').got.length
+    for (const [port, id] of [[PORT.a, 'w-b'], [PORT.b, 'w-a'], [PORT.b, 'w-b']] as const) {
+      expect((await cdp.reload(port, id)).ok).toBe(false)
+    }
+    expect(last('a').got.length).toBe(before)
+  })
+
+  it('is refused with nothing attached, while an attach is under way, and after a detach', async () => {
+    expect((await cdp.reload(PORT.a, 'w-a')).ok).toBe(false)
+    const a = attach('a'); await tick(); last('a').accept(); await tick()
+    // Connected and setting up: not attached yet.
+    expect((await cdp.reload(PORT.a, 'w-a')).ok).toBe(false)
+    expect(last('a').got).not.toContain('Page.reload')
+    last('a').answer(); await a
+    cdp.detach()
+    expect((await cdp.reload(PORT.a, 'w-a')).ok).toBe(false)
+  })
+
+  it('is refused for the window an overlapping attach replaced', async () => {
+    await attachA()
+    const b = attach('b'); await tick(); last('b').accept(); await tick(); last('b').answer(); await b
+    expect((await cdp.reload(PORT.a, 'w-a')).ok).toBe(false)
+    expect((await cdp.reload(PORT.b, 'w-b')).ok).toBe(true)
+  })
+})

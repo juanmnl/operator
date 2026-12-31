@@ -173,6 +173,8 @@ export function createPreviewCdp(cb: PreviewCdpCallbacks) {
    *  longer wanted: it closes its own connection and leaves the current one alone (Review #6427 F1). */
   let latest = 0
   let attached: { port: number; targetId: string } | null = null
+  /** The attached window's setup has finished. `attached` is set as soon as its connection opens. */
+  let ready = false
   let config: PreviewOverlayConfig | null = null
   let viewport = { width: 0, height: 0 }
   let scripts: string | null = null
@@ -196,6 +198,7 @@ export function createPreviewCdp(cb: PreviewCdpCallbacks) {
     conn = null
     const was = attached
     attached = null
+    ready = false
     config = null
     if (c && !c.closed) {
       void c.send('Page.stopScreencast').catch(() => {})
@@ -270,6 +273,8 @@ export function createPreviewCdp(cb: PreviewCdpCallbacks) {
     } finally {
       clearTimeout(timer)
     }
+    if (mine !== latest) return replaced
+    ready = true
     return { ok: true }
   }
 
@@ -284,6 +289,23 @@ export function createPreviewCdp(cb: PreviewCdpCallbacks) {
   const editCommand = (msg: unknown): Promise<void> => {
     const expr = editCommandExpression(msg)
     return expr ? evaluate(expr).then(() => undefined) : Promise.resolve()
+  }
+  /** Reload the attached window's page. Only for the window that is attached: the renderer names the
+   *  window it shows, and a name that is not the attached one (an attach to another window is under
+   *  way, or the lane changed) is refused, as is a window whose setup has not finished, so one lane cannot reload another lane's app. The connection
+   *  and the screencast are kept; the page scripts are added again by the browser on the new document
+   *  (`Page.addScriptToEvaluateOnNewDocument`), and the overlays by `Page.loadEventFired`. */
+  const reload = async (port: number, targetId: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const c = conn
+    if (!c || c.closed || !ready || !attached || attached.port !== port || attached.targetId !== targetId) {
+      return { ok: false, error: 'That window is not the one Preview is attached to.' }
+    }
+    try {
+      await c.send('Page.reload')
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: `Could not reload: ${e instanceof Error ? e.message : e}` }
+    }
   }
   /** Resolves when the app has handled the event (CDP answers an input command after dispatch). */
   const input = (ev: CdpInput): Promise<void> => {
@@ -357,6 +379,7 @@ export function createPreviewCdp(cb: PreviewCdpCallbacks) {
     closeOverlays,
     clearAnchor,
     editCommand,
+    reload,
     input,
     shot,
     screenshot,

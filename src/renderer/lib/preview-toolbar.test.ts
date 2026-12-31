@@ -82,7 +82,7 @@ describe('fitBar', () => {
   const every = (i: BarInput): BarControl[] => i.source === 'web'
     ? ['reload', 'chip', 'path', 'back', 'forward', ...(i.electronProject ? ['source' as const] : []), 'shot', 'open', ...(i.root ? ['root' as const] : []),
        ...(i.modes ? ['modes' as const] : []), ...(i.overlays ? ['overlays' as const] : []), 'widths']
-    : ['window', 'shot', 'source', ...(i.modes ? ['modes' as const] : []), ...(i.overlays ? ['overlays' as const] : [])]
+    : ['reload', 'window', 'shot', 'source', ...(i.modes ? ['modes' as const] : []), ...(i.overlays ? ['overlays' as const] : [])]
   const cases: BarInput[] = [
     input(), input({ electronProject: true }), input({ electronProject: true, source: 'electron' }), input({ root: false }),
     input({ readout: '1280 · 28%' }), input({ modes: null }), input({ overlays: null }), input({ modes: null, overlays: null }),
@@ -101,7 +101,7 @@ describe('fitBar', () => {
     expect(at(426, { electronProject: true })).toEqual([2, 'reload chip path back forward source', 'modes overlays', 'shot open root widths'])
     expect(at(603, { electronProject: true })).toEqual([2, 'reload chip path back forward source shot open root', 'modes overlays widths', ''])
     // The Electron source's own row fits whole from the panel's minimum.
-    for (const width of [360, 426, 603]) expect(at(width, { electronProject: true, source: 'electron' })).toEqual([2, 'window shot source', 'modes overlays', ''])
+    for (const width of [360, 426, 603]) expect(at(width, { electronProject: true, source: 'electron' })).toEqual([2, 'reload window shot source', 'modes overlays', ''])
   })
 
   it('every control is in exactly one place, at every width', () => {
@@ -123,7 +123,7 @@ describe('fitBar', () => {
         const f = fitBar({ ...c, width })
         expect(f.flexW, `${width}`).toBeGreaterThanOrEqual(min)
         // At the panel's minimum the three controls that never move still fit.
-        expect(f.address.slice(0, c.source === 'web' ? 3 : 1), `${width}`).toEqual(c.source === 'web' ? ['reload', 'chip', 'path'] : ['window'])
+        expect(f.address.slice(0, c.source === 'web' ? 3 : 2), `${width}`).toEqual(c.source === 'web' ? ['reload', 'chip', 'path'] : ['reload', 'window'])
       }
     }
   })

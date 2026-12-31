@@ -22,6 +22,8 @@ let main: {
   finish: Record<string, (ok?: boolean, error?: string) => Promise<void>>
   /** `previewInspectSetVisible` calls. */
   visible: boolean[]
+  /** `previewCdpReload` calls, as `lane window`. */
+  reloads: string[]
 }
 let detachedCb: (reason: string) => void
 type Frame = { data: string; cssWidth: number; cssHeight: number }
@@ -39,7 +41,7 @@ const empty = () => q('[data-electron-empty]')?.dataset.electronEmpty ?? null
 const lose = async (reason = 'target_closed') => { main.attached = null; await act(async () => { detachedCb(reason) }); await settle() }
 
 beforeEach(() => {
-  main = { attached: null, latest: 0, asked: [], detaches: 0, windows: {}, held: false, finish: {}, visible: [] }
+  main = { attached: null, latest: 0, asked: [], detaches: 0, windows: {}, held: false, finish: {}, visible: [], reloads: [] }
   frameCbs = new Set()
   const mine = ++run
   const drop = (reason: string) => {
@@ -73,6 +75,8 @@ beforeEach(() => {
         } else setTimeout(() => { if (answer()) setTimeout(frame, 0) }, 5)
       })
     },
+    // As main: only the attached window is reloaded.
+    previewCdpReload: async (t: string, id: string) => { main.reloads.push(`${t} ${id}`); return main.attached === id ? { ok: true } : { ok: false, error: 'That window is not the one Preview is attached to.' } },
     previewCdpDetach: () => { main.latest++; main.detaches++; drop('detached') },
     onPreviewCdpDetached: (cb: (reason: string) => void) => { detachedCb = cb; return () => {} },
     onPreviewCdpFrame: (cb: (f: Frame) => void) => { frameCbs.add(cb); return () => { frameCbs.delete(cb) } },
@@ -95,7 +99,10 @@ describe('the row of the Electron source', () => {
     expect(q('[data-electron-chip-size]')!.textContent).toBe('· 900 × 620')
     // One window: the chip is not a button.
     expect(chip().tagName).toBe('SPAN')
-    for (const label of ['Back', 'Forward', 'Reload', 'Open in browser', 'Back to /']) expect(q(`button[aria-label="${label}"]`), label).toBeNull()
+    for (const label of ['Back', 'Forward', 'Open in browser', 'Back to /']) expect(q(`button[aria-label="${label}"]`), label).toBeNull()
+    // Its Reload is the app window's, not the web page's.
+    expect(panel.host.querySelectorAll('button[aria-label="Reload"]').length).toBe(1)
+    expect(q('[data-electron-reload]')!.title).toBe('Reload the app window')
     expect(q('input[placeholder="/"]')).toBeNull()
     expect(q('button[title="Choose which server to preview"]')).toBeNull()
     for (const width of ['Fit', '375', '768', '1280']) expect([...panel.host.querySelectorAll('button')].some((b) => b.textContent === width), width).toBe(false)
@@ -339,5 +346,60 @@ describe('leaving while a window is being attached', () => {
     expect(main.asked).toEqual(['w1', 'w1'])
     expect(chip().dataset.electronChip).toBe('attached')
     expect(text()).not.toContain('moved on')
+  })
+})
+
+describe('Reload on the Electron source', () => {
+  const reload = () => q<HTMLButtonElement>('[data-electron-reload]')!
+
+  it('reloads the attached window, and the window stays attached', async () => {
+    main.windows = { 't-a': [win('w1', 'Grid app')] }
+    panel = await mountPanel(LANES, 'a')
+    await settle()
+    expect(reload().getAttribute('aria-disabled')).toBe('false')
+    await click(reload())
+    await settle()
+    expect(main.reloads).toEqual(['t-a w1'])
+    expect([main.attached, main.asked, chip().dataset.electronChip]).toEqual(['w1', ['w1'], 'attached'])
+    expect(q('canvas')).not.toBeNull()
+    // The web page's reload is not what ran: the frame's address was never asked for again.
+    expect(panel.frameSrc()).toBeNull()
+  })
+
+  it('has no ink and does nothing while a window is being attached', async () => {
+    main.windows = { 't-a': [win('w1', 'Grid app')] }
+    main.held = true
+    panel = await mountPanel(LANES, 'a')
+    expect(empty()).toBe('attaching')
+    expect([reload().getAttribute('aria-disabled'), reload().style.color, reload().title]).toEqual(['true', 'var(--border)', 'Reload (no window is attached)'])
+    await click(reload())
+    expect(main.reloads).toEqual([])
+    await main.finish.w1()
+    expect(reload().getAttribute('aria-disabled')).toBe('false')
+  })
+
+  it('has no ink after a lost connection, where Retry is the way back', async () => {
+    main.windows = { 't-a': [win('w1', 'Grid app')] }
+    panel = await mountPanel(LANES, 'a')
+    await settle()
+    await lose()
+    expect(reload().getAttribute('aria-disabled')).toBe('true')
+    await click(reload())
+    expect(main.reloads).toEqual([])
+    expect(q('[data-electron-retry="bar"]')).not.toBeNull()
+    await click(q('[data-electron-retry="bar"]')!)
+    await settle()
+    await click(reload())
+    expect(main.reloads).toEqual(['t-a w1'])
+  })
+
+  it('with several windows it names the one that is shown', async () => {
+    main.windows = { 't-a': [win('w1', 'Grid app'), win('w2', 'Settings')] }
+    panel = await mountPanel(LANES, 'a')
+    expect(reload().getAttribute('aria-disabled')).toBe('true')
+    await click(q('[data-electron-window="w2"]')!)
+    await settle()
+    await click(reload())
+    expect(main.reloads).toEqual(['t-a w2'])
   })
 })
