@@ -462,6 +462,42 @@ describe('which commits are in main', () => {
     await change((s) => ({ ...s, rev: { ...s.rev, p1: 416 } }))
     expect(asked).toHaveLength(1)
   })
+
+  it('a merge files no report: the card is right again when a report\'s card opens and when the window is shown, with no call per render and none while hidden', async () => {
+    let hidden = false
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    saved.push(() => { delete (document as unknown as Record<string, unknown>).hidden })
+    heads.p1 = [head(415, { at: at(10, 47), branch: 'operator/x', head: HEAD_A }), head(412, { at: at(9, 31), roleId: 'research', branch: 'operator/y', head: HEAD_B })]
+    inMain = { base: 'main', merged: { [HEAD_A]: false, [HEAD_B]: false } }
+    await mount()
+    expect(asked).toEqual([['p1', [HEAD_A, HEAD_B]]])
+    const says = () => $('[data-work-card-base]')?.textContent
+    await click(node('r:415'))
+    expect([says(), asked.slice(1)]).toEqual(['commit not in local main', [['p1', [HEAD_A]]]])
+    // Both branches are merged while the tab stays open. New tasks and renders ask nothing.
+    inMain = { base: 'main', merged: { [HEAD_A]: true, [HEAD_B]: true } }
+    for (let k = 0; k < 5; k++) await change((s) => ({ ...s, tasks: { ...s.tasks, p1: [...s.tasks.p1, task(`n${k}`, { createdAt: at(11, 40 + k) })] } }))
+    expect([says(), asked.length]).toEqual(['commit not in local main', 2])
+    // Another report's card: its commit is asked for, and only its own.
+    await click(node('r:412'))
+    expect([says(), asked.slice(2)]).toEqual(['commit in local main', [['p1', [HEAD_B]]]])
+    // Back to the first: asked again, and it is right now.
+    await click(node('r:415'))
+    expect([says(), asked.slice(3)]).toEqual(['commit in local main', [['p1', [HEAD_A]]]])
+    // Reverted while the window is hidden: nothing is asked then, all of it when it is shown.
+    inMain = { base: 'main', merged: { [HEAD_A]: false, [HEAD_B]: false } }
+    hidden = true
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) }); await settle()
+    await click(node('r:412'))
+    expect(asked).toHaveLength(4)
+    hidden = false
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) }); await settle()
+    expect([says(), asked.slice(4)]).toEqual(['commit not in local main', [['p1', [HEAD_A, HEAD_B]]]])
+    // An error for the card's own question leaves what was known.
+    answer = () => ({ merged: {}, error: 'git: timed out' })
+    await click(node('r:415'))
+    expect(says()).toBe('commit not in local main')
+  })
 })
 
 describe('the Operator lane\'s own question', () => {

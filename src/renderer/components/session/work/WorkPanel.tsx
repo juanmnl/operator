@@ -151,6 +151,16 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
   // while the window is hidden. Main drops ids past 1,000 without a sign, so they are sent 1,000
   // at a time. A commit the repository does not have is left out of the answer, and a call that
   // fails or answers `error` adds nothing: those reports say nothing about main.
+  //
+  // A MERGE FILES NO REPORT, and the tab is shown beside the lane that merges, so the answer is
+  // also asked for again when the window is shown again (all commits) and when a report's card
+  // opens (that report's commit). Never per render, never while the window is hidden.
+  const [shownAgain, setShownAgain] = useState(0)
+  useEffect(() => {
+    const onShow = () => { if (!document.hidden) setShownAgain((n) => n + 1) }
+    document.addEventListener('visibilitychange', onShow)
+    return () => document.removeEventListener('visibilitychange', onShow)
+  }, [])
   const [inMain, setInMain] = useState<{ projectId: string; base?: string; of: Record<string, boolean> }>({ projectId, of: {} })
   useEffect(() => {
     const ask = bridge.workMergedHeads
@@ -168,14 +178,26 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
       }
       if (alive) setInMain({ projectId, base, of })
     }
-    if (typeof document !== 'undefined' && document.hidden) {
-      const onShow = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', onShow); void run() } }
-      document.addEventListener('visibilitychange', onShow)
-      return () => { alive = false; document.removeEventListener('visibilitychange', onShow) }
-    }
+    // Hidden: nothing is asked. `shownAgain` runs this when the window is shown.
+    if (typeof document !== 'undefined' && document.hidden) return
     void run()
     return () => { alive = false }
-  }, [projectId, reports.rows, reports.status, bridge])
+  }, [projectId, reports.rows, reports.status, bridge, shownAgain])
+  // The commit of the report whose card is open. Its id is the dependency, so the card asks once
+  // when it opens and not again while it stays open.
+  const cardReport = ui.card && ui.selected?.startsWith('r:') ? Number(ui.selected.slice(2)) : null
+  const cardHead = cardReport !== null ? reports.rows.find((r) => r.id === cardReport)?.head ?? null : null
+  useEffect(() => {
+    const ask = bridge.workMergedHeads
+    if (!ask || !cardHead || (typeof document !== 'undefined' && document.hidden)) return
+    let alive = true
+    ask(projectId, [cardHead]).then((r) => {
+      const v = r && !r.error ? r.merged?.[cardHead] : undefined
+      if (!alive || typeof v !== 'boolean') return
+      setInMain((prev) => (prev.projectId !== projectId ? { projectId, base: r.base, of: { [cardHead]: v } } : prev.of[cardHead] === v ? prev : { ...prev, base: prev.base ?? r.base, of: { ...prev.of, [cardHead]: v } }))
+    }, () => {})
+    return () => { alive = false }
+  }, [projectId, cardHead, bridge])
   const checked = inMain.projectId === projectId ? inMain : null
   const reportRows = useMemo(() => (checked ? reports.rows.map((r) => (r.head && r.head in checked.of ? { ...r, merged: checked.of[r.head] } : r)) : reports.rows), [reports.rows, checked])
 
