@@ -11,6 +11,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { checkoutsText } from '../../../src/shared/checkouts'
 import { submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import { loadProjects, operatorDir } from './store'
 import { moveToTrash, scheduleSweep } from './worktree-trash'
@@ -810,11 +811,16 @@ export async function projectPathReason(path: string): Promise<string | null> {
   return null
 }
 
-/** Three answers, not two. `null` used to mean four different things — the walk finished, it hit
+/** What is inside a worktree besides its own checkout. `nested`: another checkout that a removal must not
+ *  take, whoever asks. `spare`: only checkouts that hold nothing of their own (`keepsCheckout`), such as the
+ *  dependencies a build downloaded; a person can confirm that they go too, and no automatic removal takes
+ *  them (Review #6544 W4). `unknown`, with the spare ones that were found before it stopped.
+ *
+ *  The unknown is an answer of its own. `null` used to mean four different things — the walk finished, it hit
  *  a budget, it hit a depth limit, or it could not open a directory. Three of those are "I do
  *  not know" wearing the costume of "nothing is nested", and the lie is in the direction of
- *  deletion. So an unknown is its own answer and the caller refuses on it. */
-export type Nesting = { kind: 'clean' } | { kind: 'nested'; what: string } | { kind: 'unknown'; why: string }
+ *  deletion. */
+export type Nesting = { kind: 'clean' } | { kind: 'nested'; what: string } | { kind: 'spare'; paths: string[] } | { kind: 'unknown'; why: string; paths?: string[] }
 
 /** Registered worktrees of `repo`, straight from git. A THROW when git cannot answer, which is
  *  the point: an empty list would read as "nothing is nested" to every caller. */
@@ -840,37 +846,80 @@ async function nestedRegisteredWorktree(worktreePath: string, repo: string): Pro
  *  V2). It stops after the time a git command gets, and then the answer is unknown. */
 async function nestedCheckout(root: string): Promise<Nesting> {
   const until = Date.now() + diffLimits.timeoutMs
-  let unknown: Nesting | undefined
+  let unknown: string | undefined
+  const checkouts: string[] = []
   let folders = [root]
   while (folders.length) {
-    if (Date.now() > until) return { kind: 'unknown', why: `reading its folders took longer than ${diffLimits.timeoutMs / 1000} seconds` }
+    if (Date.now() > until) { unknown = `reading its folders took longer than ${diffLimits.timeoutMs / 1000} seconds`; break }
     const batch = folders.slice(0, 32)
     folders = folders.slice(32)
     const read = await Promise.all(batch.map((dir) => readdir(dir, { withFileTypes: true }).then((entries) => ({ dir, entries }), (e) => ({ dir, entries: null, e }))))
     for (const r of read) {
-      if (!r.entries) { unknown ??= { kind: 'unknown', why: `cannot read ${r.dir}: ${r.e}` }; continue }
+      if (!r.entries) { unknown ??= `cannot read ${r.dir}: ${r.e}`; continue }
       for (const e of r.entries) {
         if (!e.isDirectory()) continue
-        const p = join(r.dir, e.name)
-        if (e.name === '.git' && r.dir !== root) return { kind: 'nested', what: `a nested checkout (${p})` }
-        if (e.name !== '.git' && e.name !== 'node_modules' && e.name !== 'target') folders.push(p)
+        if (e.name === '.git') { if (r.dir !== root) checkouts.push(r.dir) }
+        else if (e.name !== 'node_modules' && e.name !== 'target') folders.push(join(r.dir, e.name))
       }
     }
   }
-  return unknown ?? { kind: 'clean' }
+  const paths = checkouts.map((dir) => relative(root, dir)).sort()
+  // Fails when it ignores none of them, and when it cannot say. Not `diffGit`, whose literal paths it rejects.
+  const ignored = paths.length ? (await gitOk(root, ['-c', 'core.quotePath=false', 'check-ignore', '--', ...paths]) ?? '').split('\n') : []
+  for (let i = 0; i < paths.length; i += 8) {
+    const kept = await Promise.all(paths.slice(i, i + 8).map(async (path) => {
+      const why = ignored.includes(path) ? await keepsCheckout(join(root, path)) : 'that git does not ignore'
+      return why && `a nested checkout (${join(root, path, '.git')}) ${why}`
+    }))
+    const what = kept.find(Boolean)
+    if (what) return { kind: 'nested', what }
+  }
+  if (unknown) return { kind: 'unknown', why: unknown, ...(paths.length ? { paths } : {}) }
+  return paths.length ? { kind: 'spare', paths } : { kind: 'clean' }
 }
 
-/** What stops the removal of a folder because of another checkout inside it, for the overview: `nested`
- *  is refused whoever asks, `unknown` needs a person's confirmation. */
+/** Why the checkout in `dir` must not go with the worktree around it, or null when it holds nothing that
+ *  its remotes do not have: the rule for submodules, and no uncommitted change. In doubt it is kept. */
+async function keepsCheckout(dir: string): Promise<string | null> {
+  const repo = join(dir, '.git')
+  try {
+    if ((await readdir(join(repo, 'worktrees')).catch(() => [])).length) return 'that has worktrees of its own'
+    // Named, or git answers for the worktree around it when this is not a repository.
+    const changes = (await diffGit(dir, ['--git-dir=.git', '--work-tree=.', ...unsavedStatus()])).split('\n').filter(Boolean).length
+    if (changes) return `with ${changes} uncommitted change${changes === 1 ? '' : 's'}`
+    const commits = await ownCommits(repo, (await cameFromRemote(repo, new Set())).tags)
+    if (commits) return `with ${commits} commit${commits === 1 ? '' : 's'} that ${commits === 1 ? 'is' : 'are'} on no remote`
+    const subs = await unpushedInSubmodules(repo)
+    return subs.length ? `with ${submoduleCommitsText(subs)}` : null
+  } catch (e) {
+    return `that git could not check: ${e instanceof Error ? e.message : e}`
+  }
+}
+
+/** Another checkout inside a folder, for its removal and for the overview: `nested` is refused whoever asks,
+ *  `spare` and `unknown` need a person's confirmation. */
 export async function checkoutInside(path: string, repo?: string): Promise<Nesting> {
   const registered = repo ? await nestedRegisteredWorktree(path, repo) : undefined
   return registered && registered.kind !== 'clean' ? registered : nestedCheckout(path)
 }
 
-/** The same for the renderer: why no removal is possible, and why it is not known. */
-export interface InsideWorktree { blocked?: string; unchecked?: string }
-export const insideWords = (n: Nesting): InsideWorktree =>
-  n.kind === 'nested' ? { blocked: `it contains ${n.what}` } : n.kind === 'unknown' ? { unchecked: n.why } : {}
+/** The same for the renderer: why no removal is possible, why it is not known, and which checkouts a
+ *  confirmed removal deletes too. */
+export interface InsideWorktree { blocked?: string; unchecked?: string; checkouts?: string[] }
+export const insideWords = (n: Nesting): InsideWorktree => ({
+  ...(n.kind === 'nested' ? { blocked: `it contains ${n.what}` } : {}),
+  ...(n.kind === 'unknown' ? { unchecked: n.why } : {}),
+  ...('paths' in n && n.paths ? { checkouts: n.paths } : {}),
+})
+
+/** Throws unless the checkouts inside a folder, or the missing answer about them, let it be removed. */
+async function refuseCheckouts(path: string, repo: string | undefined, confirmed: boolean): Promise<void> {
+  const scan = await checkoutInside(path, repo)
+  if (scan.kind === 'nested') throw new Error(`Refusing to remove worktree ${path}: it contains ${scan.what}`)
+  if (confirmed) return
+  if (scan.kind === 'spare') throw new UnsavedWorkError(path, `it contains ${checkoutsText(scan.paths)}`, false)
+  if (scan.kind === 'unknown') throw new UnsavedWorkError(path, `Operator could not check it for another checkout: ${scan.why}`, true)
+}
 
 /** A removal refused because of what it would lose. `left` says what, as the end of a sentence;
  *  `unread` is set when that is not known. */
@@ -1024,9 +1073,7 @@ async function removable(path: string, sourceRoot: string, confirmed: boolean): 
   if (reason) throw new Error(`Refusing to remove worktree ${path}: ${reason}`)
   const vouched = await gitVouches(path, sourceRoot)
   if (!vouched.ok) throw new Error(`Refusing to remove worktree ${path}: ${vouched.why}`)
-  const scan = await checkoutInside(path, sourceRoot)
-  if (scan.kind === 'nested') throw new Error(`Refusing to remove worktree ${path}: it contains ${scan.what}`)
-  if (scan.kind === 'unknown' && !confirmed) throw new UnsavedWorkError(path, `Operator could not check it for another checkout: ${scan.why}`, true)
+  await refuseCheckouts(path, sourceRoot, confirmed)
   return vouched
 }
 
@@ -1046,8 +1093,8 @@ async function removable(path: string, sourceRoot: string, confirmed: boolean): 
  *  that no remote has are unsaved work too (`unpushedInSubmodules`). `lossConfirmed` is for a
  *  person who confirmed that loss: a removal in Settings, or Discard. `savedElsewhere` is asked only
  *  about a worktree that has changes, and says whether all of them exist somewhere else.
- *  `lossConfirmed` also passes a check for other checkouts that could not be finished. One that was
- *  found is refused whoever asks.
+ *  `lossConfirmed` also passes a check for other checkouts that could not be finished, and checkouts with
+ *  nothing of their own (`Nesting`). Any other one is refused whoever asks.
  *
  *  THE GUARD BELOW IS UNTOUCHED. Every rule in it exists because some path shape would otherwise
  *  have taken something that was not a worktree, and the lifecycle audit named it the one piece
@@ -1185,9 +1232,7 @@ export async function removePlainDirectory(path: string, opts: { lossConfirmed?:
   }
   const reason = dangerousRemovalReason(path) ?? await projectPathReason(path)
   if (reason) throw new Error(`Refusing to remove ${path}: ${reason}`)
-  const scan = await checkoutInside(path)
-  if (scan.kind === 'nested') throw new Error(`Refusing to remove ${path}: it contains ${scan.what}`)
-  if (scan.kind === 'unknown' && !opts.lossConfirmed) throw new UnsavedWorkError(path, `Operator could not check it for another checkout: ${scan.why}`, true)
+  await refuseCheckouts(path, undefined, !!opts.lossConfirmed)
   await moveToTrash(path)
   void scheduleSweep()
 }

@@ -9,6 +9,7 @@
 // (`mergeBranch` in electron/src/main/worktree.ts). Discard is the same.
 
 import type { WorktreeStatus } from '../../shared/types'
+import { checkoutsText } from '../../shared/checkouts'
 import { submoduleCommitsText } from '../../shared/submodule-commits'
 
 export interface LaneMergeCalls {
@@ -59,8 +60,8 @@ function checkoutsInside(status: WorktreeStatus | null | 'unknown'): string {
   const inside = status?.inside
   if (!inside) return ' Operator has not checked yet whether another checkout is inside\u00a0it.'
   if (inside.blocked) return ` Discard will refuse, because ${inside.blocked}.`
-  if (inside.unchecked) return ` Operator could not check whether another checkout is inside it (${inside.unchecked}); one would be deleted with\u00a0it.`
-  return ''
+  return (inside.checkouts ? ` Also deleted: ${checkoutsText(inside.checkouts)}, with no changes and no commits of ${inside.checkouts.length === 1 ? 'its' : 'their'}\u00a0own.` : '')
+    + (inside.unchecked ? ` Operator could not check whether another checkout is inside it (${inside.unchecked}); one would be deleted with\u00a0it.` : '')
 }
 
 /** The confirmation Discard shows first: it deletes the branch and what is in the worktree, and the

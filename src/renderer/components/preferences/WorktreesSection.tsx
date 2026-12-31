@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import type { DevServerProc, ReapEntry, ReapPlan } from '../../../shared/types'
 import { sectionHeader, sectionDesc } from '../settings/PageShell'
-import { canRescue, classLabel, groupWorktrees, isSelectable, pruneSelection, toggleGroup, unsavedConsequence, unsavedLabel, withUnread } from '../../lib/worktree-groups'
+import { canRescue, classLabel, groupWorktrees, isSelectable, onlyCheckouts, pruneSelection, toggleGroup, unsavedConsequence, unsavedLabel, withUnread } from '../../lib/worktree-groups'
 
 // Every directory under ~/.operator/worktrees, grouped by the repository it came from.
 //
@@ -261,8 +261,10 @@ export function WorktreesSection() {
               {removeStep === 2 && (
                 <div style={{ ...boxStyle, padding: '10px 12px' }}>
                   <div style={{ fontSize: 11, color: 'var(--fg)', marginBottom: 8 }}>
-                    {unsaved.length} of these {unsaved.length === 1 ? 'has' : 'have'} unsaved work, or git
-                    cannot tell. {unsavedConsequence(unsaved)}
+                    {onlyCheckouts(unsaved)
+                      ? `${unsaved.length} of these ${unsaved.length === 1 ? 'has another checkout' : 'have other checkouts'} inside.`
+                      : `${unsaved.length} of these ${unsaved.length === 1 ? 'has' : 'have'} unsaved work, or git cannot tell.`}{' '}
+                    {unsavedConsequence(unsaved)}
                   </div>
                   <ConfirmList rows={unsaved} showSize={showSize} />
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10, flexWrap: 'wrap' }}>
@@ -270,7 +272,7 @@ export function WorktreesSection() {
                       onClick={() => runRemoveSelected(chosen.map((e) => e.path), unsaved.map((e) => e.path))}
                       disabled={busy} style={primaryBtn}
                     >
-                      {busy ? 'Removing…' : `Remove all ${chosen.length}, including unsaved work`}
+                      {busy ? 'Removing…' : `Remove all ${chosen.length}, including ${onlyCheckouts(unsaved) ? 'those checkouts' : 'unsaved work'}`}
                     </button>
                     {chosen.length > unsaved.length && (
                       <button

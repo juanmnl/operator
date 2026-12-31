@@ -19,21 +19,28 @@ const FILES = 4_100
 let repo: string
 let lane: string
 let branch: string
+let lib: string | undefined
 let locked: string | undefined
 const newLane = async () => { ({ path: lane, branch } = await wt.createWorktree(repo)) }
+/** A project of `files` files, in 41 folders when it has many. */
+const seed = (files: number): string => {
+  const dir = mkdtempSync(join(SANDBOX, 'repo-'))
+  git(dir, 'init', '-q')
+  const folders = files === 1 ? 1 : 41
+  for (let d = 0; d < folders; d++) {
+    // Ten levels: the check also gave up below the eighth.
+    const at = join(dir, `d${d}`, ...(d ? [] : ['1', '2', '3', '4', '5', '6', '7', '8', '9']))
+    mkdirSync(at, { recursive: true })
+    for (let f = 0; f < files / folders; f++) writeFileSync(join(at, `${f}.txt`), 'x')
+  }
+  writeFileSync(join(dir, '.gitignore'), 'out/\n')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'seed')
+  return dir
+}
 beforeAll(() => {
   writeFileSync(join(SANDBOX, 'gitconfig'), '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n')
-  repo = mkdtempSync(join(SANDBOX, 'repo-'))
-  git(repo, 'init', '-q')
-  for (let d = 0; d < 41; d++) {
-    // Ten levels: the check also gave up below the eighth.
-    const dir = join(repo, `d${d}`, ...(d ? [] : ['1', '2', '3', '4', '5', '6', '7', '8', '9']))
-    mkdirSync(dir, { recursive: true })
-    for (let f = 0; f < FILES / 41; f++) writeFileSync(join(dir, `${f}.txt`), 'x')
-  }
-  writeFileSync(join(repo, '.gitignore'), 'out/\n')
-  git(repo, 'add', '-A')
-  git(repo, 'commit', '-qm', 'seed')
+  repo = seed(1)
 })
 afterEach(() => { if (locked) chmodSync(locked, 0o755); locked = undefined })
 afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
@@ -46,13 +53,33 @@ const lockFolder = () => {
   mkdirSync(locked)
   chmodSync(locked, 0o000)
 }
-/** Another repository in the lane's ignored output, which git status does not show. */
-const cloneInside = () => {
-  mkdirSync(join(lane, 'out'))
-  git(join(lane, 'out'), 'init', '-q', 'clone')
+/** A dependency in the lane's ignored output, as a build downloads it: at a release tag that is on no
+ *  branch. Git status in the lane does not show it. */
+const cloneInside = (at = join('out', 'clone')) => {
+  if (!lib) {
+    lib = mkdtempSync(join(SANDBOX, 'lib-'))
+    git(lib, 'init', '-q')
+    git(lib, 'commit', '-q', '--allow-empty', '-m', 'one')
+    git(lib, 'switch', '-q', '--detach')
+    writeFileSync(join(lib, 's.txt'), 'one\n')
+    writeFileSync(join(lib, '.gitignore'), 'built/\n')
+    git(lib, 'add', '-A')
+    git(lib, 'commit', '-qm', 'release')
+    git(lib, 'tag', 'v1')
+    git(lib, 'switch', '-q', 'main')
+  }
+  git(lane, 'clone', '-q', lib, at)
+  const clone = join(lane, at)
+  git(clone, 'checkout', '-q', 'v1')
+  return clone
 }
+const commitIn = (dir: string) => git(dir, 'commit', '-q', '--allow-empty', '-m', 'mine')
 
 describe(`a worktree of ${FILES} files`, () => {
+  let small: string
+  beforeAll(() => { small = repo; repo = seed(FILES) })
+  afterAll(() => { repo = small })
+
   it('is safe to remove in the overview, and is removed by a lane close and in Settings', async () => {
     await newLane()
     expect(await entry()).toMatchObject({ auto: true, needsUnsavedConfirm: false })
@@ -98,21 +125,80 @@ describe('a folder that cannot be checked for another checkout', () => {
   })
 })
 
-describe('a folder with another repository in its ignored output', () => {
-  it('is refused by every removal, also when confirmed, and the overview says why', async () => {
+// Review #6544 W4: a build's downloads made a folder impossible to remove.
+describe('a folder with a downloaded dependency in its ignored output', () => {
+  it('is removed only after a confirmation that names it', async () => {
     await newLane()
     cloneInside()
+    cloneInside(join('out', 'clone', 'built', 'deeper'))
+    const paths = ['out/clone', 'out/clone/built/deeper']
+    const names = `contains 2 other checkouts (${paths.join(', ')})`
+    expect(await entry()).toMatchObject({ auto: false, wouldRemove: undefined, needsUnsavedConfirm: true, checkouts: paths, reason: expect.stringContaining(names) })
+    expect((await wt.worktreeStatus(lane, true)).inside).toEqual({ checkouts: paths })
+    // The removals that nobody confirms: a lane close, the next start, the safe button, Merge, Settings.
+    await expect(reap.removeWorktreeDurably(lane, repo)).rejects.toMatchObject({ left: `it ${names}`, unread: false })
+    await reap.queueRemoval({ path: lane, sourceRepo: repo, requestedAt: Date.now(), reason: 'lane close' })
+    expect((await reap.drainPending(false)).removed).toEqual([])
+    await reap.clearPending(lane)
+    expect((await reap.reap({ dryRun: false, withSizes: true, confirmedPaths: [lane] })).removed).toEqual([])
+    expect(await wt.mergeBranch(lane, repo, branch, 'main', NO_LANES)).toMatchObject({ ok: true, message: expect.stringContaining(`The worktree was kept, because it ${names}`) })
+    expect((await reap.removeSelected([lane], [])).removed).toEqual([])
+    expect(existsSync(lane)).toBe(true)
+    expect((await reap.removeSelected([lane], [lane])).removed).toEqual([lane])
+  })
+
+  it('goes with Discard, and so does its branch', async () => {
+    await newLane()
+    cloneInside()
+    await wt.discardBranch(lane, repo, branch, NO_LANES)
+    expect([existsSync(lane), hasBranch()]).toEqual([false, false])
+  })
+
+  it('names what was found also when another folder could not be read', async () => {
+    await newLane()
+    cloneInside()
+    locked = join(lane, 'out', 'locked')
+    mkdirSync(locked)
+    chmodSync(locked, 0o000)
+    expect(await entry()).toMatchObject({ checkouts: ['out/clone'], unchecked: expect.stringContaining('cannot read'), needsUnsavedConfirm: true })
+  })
+})
+
+describe('a folder with another repository that holds something of its own', () => {
+  const holds: Array<[string, string, (clone: string) => void]> = [
+    ['a changed file', 'with 1 uncommitted change', (c) => writeFileSync(join(c, 's.txt'), 'mine\n')],
+    ['a new file', 'with 1 uncommitted change', (c) => writeFileSync(join(c, 'new.txt'), 'mine\n')],
+    ['a commit', 'with 1 commit that is on no remote', commitIn],
+    ['a commit on another branch', 'with 1 commit that is on no remote', (c) => { git(c, 'switch', '-qc', 'mine'); commitIn(c); git(c, 'checkout', '-q', 'v1') }],
+    ['a commit that only the log names', 'with 1 commit that is on no remote', (c) => { commitIn(c); git(c, 'checkout', '-q', 'v1') }],
+    ['a stash', 'that are on no remote', (c) => { writeFileSync(join(c, 's.txt'), 'mine\n'); git(c, 'stash', '-q') }],
+    ['no remote', 'with 2 commits that are on no remote', (c) => { git(c, 'remote', 'remove', 'origin'); git(c, 'tag', '-d', 'v1'); git(c, 'pack-refs', '--all') }],
+    ['a worktree', 'that has worktrees of its own', (c) => git(c, 'worktree', 'add', '-q', '-b', 'w', join(SANDBOX, `w-${Date.now()}`))],
+    ['a repository that git cannot read', 'that git could not check', (c) => writeFileSync(join(c, '.git', 'HEAD'), 'nothing\n')],
+  ]
+  it.each(holds)('is refused also when confirmed: %s', async (_, why, change) => {
+    await newLane()
+    change(cloneInside())
     const at = join(lane, 'out', 'clone', '.git')
-    expect(await entry()).toMatchObject({ auto: false, blocked: `it contains a nested checkout (${at})` })
+    const { blocked } = await entry()
+    expect(blocked).toContain(`it contains a nested checkout (${at}) `)
+    expect(blocked).toContain(why)
     const r = await reap.removeSelected([lane], [lane])
     expect(r.removed).toEqual([])
-    expect(r.failed[0].error).toContain(`it contains a nested checkout (${at})`)
+    expect(r.failed[0].error).toContain(blocked)
     expect(existsSync(at)).toBe(true)
+  })
+
+  it('is refused also when confirmed: a clone in a folder that git does not ignore', async () => {
+    await newLane()
+    cloneInside('beside')
+    expect((await entry()).blocked).toContain('that git does not ignore')
+    expect((await reap.removeSelected([lane], [lane])).removed).toEqual([])
   })
 
   it('makes Discard fail with the reason, before the lane is stopped, and keeps the branch', async () => {
     await newLane()
-    cloneInside()
+    commitIn(cloneInside())
     let stopped = 0
     await expect(wt.discardBranch(lane, repo, branch, NO_LANES, { stopLane: async () => { stopped++ } })).rejects.toThrow(/it contains a nested checkout/)
     expect([stopped, existsSync(lane), hasBranch()]).toEqual([0, true, true])

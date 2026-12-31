@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { ReapEntry } from '../../shared/types'
-import { canRescue, classLabel, groupWorktrees, isSelectable, pruneSelection, toggleGroup, unsavedConsequence, unsavedLabel } from './worktree-groups'
+import { canRescue, classLabel, groupWorktrees, isSelectable, onlyCheckouts, pruneSelection, toggleGroup, unsavedConsequence, unsavedLabel } from './worktree-groups'
 
 const entry = (over: Partial<ReapEntry> = {}): ReapEntry => ({
   path: '/w/repo-1', cls: 'merged-clean', sizeBytes: 100, auto: true, reason: '',
@@ -127,6 +127,21 @@ describe('another checkout inside the folder (Review #6533 V2)', () => {
     expect(unsavedLabel(unchecked)).toBe('not checked for another checkout inside it (cannot read /w/x)')
     expect(unsavedConsequence([unchecked]).replace(/\u00a0/g, ' ')).toBe('A checkout inside a folder that could not be checked is deleted with it.')
     expect(classLabel(unchecked)).toBe('Merged')
+  })
+
+  // Review #6544 W4.
+  it('names the ones that a confirmed removal deletes too', () => {
+    const paths = ['.build/checkouts/a', '.build/checkouts/b']
+    const spare = entry({ checkouts: paths, needsUnsavedConfirm: true })
+    expect(isSelectable(spare)).toBe(true)
+    expect(unsavedLabel(spare)).toBe('contains 2 other checkouts (.build/checkouts/a, .build/checkouts/b)')
+    expect(unsavedLabel(entry({ checkouts: ['out/a'], uncommitted: 1 }))).toBe('1 uncommitted file · contains another checkout (out/a)')
+    expect(unsavedConsequence([spare]).replace(/\u00a0/g, ' ')).toBe('The other checkouts named below are deleted too. They have no changes and no commits of their own.')
+    expect(classLabel(spare)).toBe('Merged')
+    expect(onlyCheckouts([spare])).toBe(true)
+    for (const other of [{ uncommitted: 1 }, { unsavedKnown: false }, { unchecked: 'x' }, { submoduleCommits: [{ name: 'lib', commits: 1 }] }, { checkouts: undefined, uncommitted: 1 }]) {
+      expect(onlyCheckouts([spare, entry({ ...spare, ...other })]), JSON.stringify(other)).toBe(false)
+    }
   })
 })
 

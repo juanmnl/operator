@@ -28,6 +28,7 @@ import { basename, dirname, join, resolve as resolvePath } from 'node:path'
 import { promisify } from 'node:util'
 import { loadProjects, operatorDir } from './store'
 import type { WorktreeQuickEntry } from '../../../src/shared/types'
+import { checkoutsText } from '../../../src/shared/checkouts'
 import { submoduleCommitCount, submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import {
   appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, gitEnv, provePairing, regularFile,
@@ -164,7 +165,7 @@ export interface WorktreeFacts {
   liveTerminalId?: string
   /** `dangerousRemovalReason(path, sourceRepo)` — reused untouched from `worktree.ts`. */
   guardReason: string | null
-  /** Another checkout inside it (`checkoutInside`), which the removal refuses. It reads every folder, so
+  /** Other checkouts inside it (`checkoutInside`), which an automatic removal refuses. It reads every folder, so
    *  it is only asked for the overview, with the sizes; the removal always asks. */
   inside?: Nesting
 }
@@ -206,6 +207,8 @@ export interface ReapEntry {
   blocked?: string
   /** Why it could not be checked for another checkout. A person can confirm the removal. */
   unchecked?: string
+  /** Checkouts inside it that hold nothing of their own. A person can confirm that they go too. */
+  checkouts?: string[]
 }
 
 export interface ReapPlan {
@@ -302,7 +305,11 @@ function describe(cls: ReapClass, f: WorktreeFacts): string {
           ? 'Merged, but git could not say whether its submodules have commits that are on no remote — select it to remove it, with confirmation.'
           : f.submoduleCommits?.length
             ? `Merged, but it has ${submoduleCommitsText(f.submoduleCommits)}, and removing it deletes them — select it to remove it, with confirmation.`
-            : 'Merged and clean — safe to remove; the branch is kept.'
+            : f.inside?.kind === 'spare'
+              ? `Merged, but it contains ${checkoutsText(f.inside.paths)}, and removing it deletes ${f.inside.paths.length === 1 ? 'it' : 'them'} — select it to remove it, with confirmation.`
+              : f.inside?.kind === 'unknown'
+                ? 'Merged, but Operator could not check it for another checkout — select it to remove it, with confirmation.'
+                : 'Merged and clean — safe to remove; the branch is kept.'
     case 'merged-dirty': return f.dirtIsNonWork
       ? 'Merged; its only uncommitted files are copies of files that exist elsewhere, or a node_modules link — select it to remove it.'
       : 'Merged, with uncommitted changes — not removed automatically; select it to remove it, with confirmation.'
@@ -476,7 +483,7 @@ export function removalDecision(f: WorktreeFacts, unsavedConfirmed: boolean): Re
   return repo ? { kind: 'git', sourceRepo: repo } : { kind: 'plain' }
 }
 
-const entryNeedsConfirm = (f: WorktreeFacts): boolean => needsUnsavedConfirm(unsavedWorkOf(f)) || f.inside?.kind === 'unknown' || !gitRepoFor(f)
+const entryNeedsConfirm = (f: WorktreeFacts): boolean => needsUnsavedConfirm(unsavedWorkOf(f)) || f.inside?.kind === 'unknown' || f.inside?.kind === 'spare' || !gitRepoFor(f)
 
 // ── gathering the facts ──────────────────────────────────────────────────────────────────────
 
