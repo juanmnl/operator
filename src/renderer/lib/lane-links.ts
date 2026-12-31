@@ -208,14 +208,19 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
     if (pending !== null && listed !== null && !pendingExact && !CONTINUES_ADDRESS_RE.test(firstWord)) pending = null
     const joined = pending !== null
     const already = joined ? listed : null
-    const text = joined ? pending + (pendingSpace ? ' ' : '') + row.replace(/^\s+/, '') : row
-    const carried = joined ? text.length - row.replace(/^\s+/, '').length : 0
-    const rowAtEdge = atEdge(cellWidth(row)) && !/\s$/.test(row)
+    const rest = joined ? row.replace(/^\s+/, '') : row
+    const text = joined ? pending + (pendingSpace ? ' ' : '') + rest : row
+    const carried = text.length - rest.length
+    // Measured once for a row: a row with a character outside ASCII is walked to be measured.
+    const rowWidth = cols > 0 ? cellWidth(row) : 0
+    const endsInText = rowWidth > 0 && !/\s$/.test(row)
+    const rowAtEdge = endsInText && atEdge(rowWidth)
+    const links = findLaneLinksInText(text)
     // Reached the right edge: it began on the row before, or it ends this row at the edge.
-    const links = findLaneLinksInText(text).map((l) => ({ ...l, found: { ...l.found, frame, edge: l.start < carried || (rowAtEdge && l.end === text.length) } }))
+    for (const l of links) { l.found.frame = frame; l.found.edge = l.start < carried || (rowAtEdge && l.end === text.length) }
     // Does this row end inside an address that the next row may continue?
-    const width = mayContinue && cols > 0 ? cellWidth(row) : 0
-    const filled = width > 0 && width >= cols - WRAP_SLACK && width <= cols && !/\s$/.test(row)
+    const width = mayContinue ? rowWidth : 0
+    const filled = endsInText && width >= cols - WRAP_SLACK && width <= cols
     const last = links[links.length - 1]
     const dangling = filled && last && last.end === text.length ? last : null
     // An image path with no extension yet, at the end of a row that was cut at the width, or

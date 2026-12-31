@@ -440,20 +440,51 @@ describe('the store', () => {
 })
 
 describe('cost', () => {
-  // The collector spreads this over turns of a few milliseconds; the bound here only catches a
-  // rule that has become many times slower.
-  it('reads 2 MB of output with a link and an image on every line within four seconds', () => {
-    const line = (i: number) => `${ESC}[2K${ESC}[32m✓${ESC}[0m built step ${i} in 12ms, see https://example.com/build/${i} and /tmp/out/shot-${i}.png (12.5KB)${' '.repeat(90)}\r\n`
+  // The collector spreads this over turns of a few milliseconds; the bounds here only catch a
+  // rule that has become several times slower. They are on CPU TIME, not on the clock: on a
+  // busy machine the clock counts the time this process waited for a core, and the same test
+  // with a four second limit on the clock failed at 4.2 and 4.4 s with a load of 50 (Review
+  // #6460 S1). vitest runs each test file in a process of its own, so the process's CPU time
+  // is this test's. Two bounds, because each misses what the other catches:
+  //   - CPU time for 2 MB with an address and an image on every line. Measured here 0.18 to
+  //     0.38 s (5 to 11 MB/s), quiet and with 40 busy processes; the limit is 2 s.
+  //   - that time against the same lines without the address and the image, read the same way
+  //     in the same run, which does not depend on the machine's speed. Measured 10 to 18
+  //     times; the limit is 40. A rule for addresses that costs three times more fails here.
+  const cpuMs = (run: () => void): number => {
+    const proc = (globalThis as unknown as { process: { cpuUsage(from?: { user: number; system: number }): { user: number; system: number } } }).process
+    let best = Infinity
+    for (let i = 0; i < 3; i++) {
+      const from = proc.cpuUsage()
+      run()
+      const used = proc.cpuUsage(from)
+      best = Math.min(best, (used.user + used.system) / 1000)
+    }
+    return best
+  }
+  const twoMegabytes = (line: (i: number) => string) => {
     let text = ''
     for (let i = 0; text.length < 2 * 1024 * 1024; i++) text += line(i)
+    return text
+  }
+  const read = (text: string) => {
     const s = createOutputScanner(120)
-    const t0 = performance.now()
     let n = 0
     for (let i = 0; i < text.length; i += 4096) n += s.feed(text.slice(i, i + 4096)).length
-    const ms = performance.now() - t0
-    expect(n).toBeGreaterThan(20_000)
-    expect(ms).toBeLessThan(4000)
-  })
+    return n
+  }
+
+  it('reads 2 MB of output with a link and an image on every line in little CPU time', () => {
+    const start = (i: number) => `${ESC}[2K${ESC}[32m✓${ESC}[0m built step ${i} in 12ms, see `
+    const withLinks = twoMegabytes((i) => `${start(i)}https://example.com/build/${i} and /tmp/out/shot-${i}.png (12.5KB)${' '.repeat(90)}\r\n`)
+    const without = twoMegabytes((i) => `${start(i)}the build log of step ${i} and the shot of step ${i} (12.5KB)${' '.repeat(90)}\r\n`)
+    expect(read(withLinks)).toBeGreaterThan(20_000)
+    expect(read(without)).toBe(0)
+    const base = cpuMs(() => { read(without) })
+    const ms = cpuMs(() => { read(withLinks) })
+    expect(ms, 'CPU time, ms').toBeLessThan(2000)
+    expect(ms / Math.max(base, 1), 'against the same output without addresses').toBeLessThan(40)
+  }, 30_000)
 
   it('a long line with no link costs little', () => {
     const s = createOutputScanner()
