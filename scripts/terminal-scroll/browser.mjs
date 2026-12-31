@@ -25,6 +25,13 @@ export function findChromium() {
   return process.env.CI && existsSync(installed) ? installed : null
 }
 
+/** Without a browser: an error on CI, where a skipped test shows up nowhere, else null after one line. */
+export function noChromium() {
+  if (process.env.CI) return 'No Chromium for the terminal scroll cases. The runner should have Google Chrome in /Applications; else set CHROME to a Chromium.'
+  console.log('Skipped the terminal scroll cases: no Chromium found. Set CHROME, or run `npx playwright install chromium-headless-shell`.')
+  return null
+}
+
 /** Start the browser, for as long as this vitest worker lives. `close` ends it.
  *
  *  A run that is interrupted never gets to the test's teardown. Vitest in the worker then reports an error to

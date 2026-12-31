@@ -2,12 +2,12 @@
 //
 // A scrolled-up terminal stays where the user put it. In headless Chromium, because jsdom has no scroll
 // viewport: the real TerminalPane with the repo's xterm (scripts/terminal-scroll/harness.tsx). The cases are those of
-// dev/results/terminal-scroll-bounces-to-bottom-2026-12-30.md. Skipped where no Chromium is found
-// (scripts/terminal-scroll/browser.mjs says where it looks).
+// dev/results/terminal-scroll-bounces-to-bottom-2026-12-30.md. Where no Chromium is found they are skipped,
+// and on CI that is a failure (scripts/terminal-scroll/browser.mjs says where it looks).
 import { describe, it as base, expect, beforeAll, afterAll } from 'vitest'
 import type { Browser, Page } from 'playwright'
 // @ts-expect-error -- plain JS
-import { buildHarness, findChromium, launch } from '../../../../scripts/terminal-scroll/browser.mjs'
+import { buildHarness, findChromium, launch, noChromium } from '../../../../scripts/terminal-scroll/browser.mjs'
 import type { Lab } from '../../../../scripts/terminal-scroll/harness'
 
 declare const lab: Lab
@@ -39,6 +39,9 @@ const STEP = -5
 const inSync = async (page: Page) => { const s = await page.evaluate(() => [lab.scrollRow(), lab.view().row]); expect(s[0]).toBeCloseTo(s[1], 3) }
 /** Bytes sent to the lane since the pane was mounted. */
 const written = (page: Page) => page.evaluate(() => lab.written)
+
+const missing = findChromium() ? null : noChromium()
+if (missing) base('has a Chromium to run in', () => { expect.fail(missing) })
 
 describe.skipIf(!findChromium())('a scrolled-up terminal, in Chromium', { concurrent: true, timeout: 60_000 }, () => {
   let started: { browser: Promise<Browser>; close: () => Promise<void> }
