@@ -10,16 +10,22 @@ import { TERMINAL_FONT_SIZE } from './terminal-options'
 // xterm, where a new line cannot reset them, so a slow scroll leaves the bottom after one row's worth.
 // Not sooner: leaving it stops the lane from following its output, and a 1 px touch must not do that.
 
-export type WheelInput = Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'altKey'> & {
+export type WheelInput = Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'altKey' | 'timeStamp'> & {
   /** Not in the standard, and what xterm reads: 120 for a mouse wheel's notch, 3 per trackpad pixel. */
   wheelDeltaY?: number
 }
+
+/** A gesture is over after this many ms without an event. One gesture, momentum included, sends them a few
+ *  frames apart. */
+export const GESTURE_GAP_MS = 300
 
 export interface WheelView {
   /** Height of one row, CSS px. */
   rowPx: number
   /** Rows on screen: what a page delta scrolls, less one. */
   rows: number
+  /** The view is on the last row, where it follows the lane. */
+  atBottom: boolean
   /** Factor while Option is held. */
   fast: number
 }
@@ -33,9 +39,17 @@ function pixels(e: WheelInput, factor: number): number {
 
 /** One pane's wheel. Each call gives the rows to scroll for one event, negative for up. */
 export function createWheelRows(): (e: WheelInput, view: WheelView) => number {
-  /** Pixels scrolled that do not make a row yet. */
+  /** Pixels scrolled that do not make a row yet. Of one gesture only: kept any longer, they could turn a
+   *  later 1 px touch into a row, and the lane would no longer be followed. */
   let rest = 0
+  let lastAt = -Infinity
+  /** The wheel took the view up. Seeing it at the bottom after that means that typing, or returning to the
+   *  lane, brought it back (or the wheel did, and then nothing is lost). */
+  let up = false
   return (e, view) => {
+    if (e.timeStamp - lastAt > GESTURE_GAP_MS || (up && view.atBottom)) rest = 0
+    lastAt = e.timeStamp
+    if (view.atBottom) up = false
     // Mostly sideways is not a scroll of the terminal.
     if (!e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return 0
     const factor = e.altKey ? view.fast : 1
@@ -46,6 +60,7 @@ export function createWheelRows(): (e: WheelInput, view: WheelView) => number {
     rest += px
     const rows = Math.trunc(rest / view.rowPx)
     rest -= rows * view.rowPx
+    if (rows < 0) up = true
     return rows || 0 // never -0
   }
 }
@@ -59,6 +74,7 @@ export function scrollByWheel(term: Terminal, e: WheelInput, wheelRows: ReturnTy
   const rows = wheelRows(e, {
     rowPx: cell?.height || TERMINAL_FONT_SIZE * 1.2,
     rows: term.rows,
+    atBottom: b.viewportY === b.baseY,
     fast: term.options.fastScrollSensitivity ?? 5,
   })
   if (rows) term.scrollLines(rows)

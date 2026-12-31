@@ -6434,6 +6434,10 @@ export function DashboardView() {
         pushToast({ about, text: 'Nothing to capture', kind: 'error', detail: 'This lane has had no terminal since Operator started, so there is no output to read.' })
         return
       }
+      if (captured === 'closed') {
+        pushToast({ about, text: 'The lane was closed during the capture', kind: 'error', detail: 'Its output went with it, so nothing was written.' })
+        return
+      }
       const { dir, rawOutputGone, unparsed } = captured
       pushToast({ about, text: rawOutputGone ? 'Only the terminal buffers were captured' : 'Lane output captured', kind: 'success',
         detail: `${rawOutputGone ? 'The raw output is gone, because the lane was suspended or closed. ' : unparsed ? 'The lane was still printing, so its newest rows are only in history.bin. ' : ''}It holds what this lane printed, so treat it as private. Only your user account can read it, and it was not sent anywhere. ${dir}` })

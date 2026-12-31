@@ -56,10 +56,13 @@ const scrollRow = () => {
   const core = (term() as unknown as { _core: { _viewport: { _scrollableElement: { getScrollPosition(): { scrollTop: number } } }; _renderService: { dimensions: { css: { cell: { height: number } } } } } })._core
   return core._viewport._scrollableElement.getScrollPosition().scrollTop / core._renderService.dimensions.css.cell.height
 }
-const wheel = (px: number, init: WheelEventInit = {}) => document.querySelector('.xterm-screen')!.dispatchEvent(
+let clock = performance.now()
+/** `after`: ms since the event before it, on a simulated clock, so that results do not depend on the machine. */
+const wheel = (px: number, init: WheelEventInit = {}, after = 16) => document.querySelector('.xterm-screen')!.dispatchEvent(Object.defineProperty(
   // `wheelDeltaY`, which TypeScript does not know, as Chromium sends it for a trackpad on macOS.
   new WheelEvent('wheel', { deltaY: px, bubbles: true, cancelable: true, wheelDeltaY: -3 * px, ...init } as WheelEventInit),
-)
+  'timeStamp', { value: clock += after },
+))
 
 /** A trackpad gesture on a simulated clock: `count` events of `px`, 16 ms apart, with a new line every
  *  `every` ms (0 for none). `left` is the event that took the view off the bottom, `returned` counts

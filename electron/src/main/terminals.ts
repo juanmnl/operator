@@ -117,8 +117,9 @@ interface Managed {
   /** All output so far: received from the pty, and sent on (the rest waits in `out`). */
   receivedBytes: number
   sentBytes: number
-  /** Each size the pty was given and how much output had arrived by then, for a capture. Only as far
-   *  back as the kept output. */
+  /** Each size the pty printed at and how much output had arrived when it was set, for a capture. One entry
+   *  for any number of sizes with no output between them. `pruneSizes` drops those older than the kept
+   *  output: at the next size, and when a capture reads them. */
   sizes: Array<{ at: number; cols: number; rows: number; received: number }>
   devPort?: number
   /** Chrome DevTools Protocol port for an Electron project's app (preview-cdp-port.ts). */
@@ -771,6 +772,7 @@ export class TerminalManager {
   keptOutput(id: string): KeptOutput {
     const t = this.terminals.get(id)
     const start = t ? this.keptFrom(t) : 0
+    if (t) this.pruneSizes(t)
     return t
       ? { bytes: Buffer.concat([...t.older, ...t.history]), sizes: t.sizes.map((s) => ({ at: new Date(s.at).toISOString(), cols: s.cols, rows: s.rows, fromByte: Math.max(0, s.received - start) })), trimmed: t.olderDropped, lastOutputAt: t.lastActivityAt ? new Date(t.lastActivityAt).toISOString() : null, claudeVersion: t.claudeVersion }
       : { bytes: null, sizes: [], trimmed: false, lastOutputAt: null, claudeVersion: null }
@@ -1037,10 +1039,16 @@ export class TerminalManager {
   }
 
   private noteSize(t: Managed, cols: number, rows: number): void {
+    // Nothing was printed at the last size, so it is replaced: also back to the one before it.
+    if (t.sizes.length && t.sizes[t.sizes.length - 1].received === t.receivedBytes) t.sizes.pop()
     const last = t.sizes[t.sizes.length - 1]
     if (last?.cols === cols && last.rows === rows) return
     t.sizes.push({ at: Date.now(), cols, rows, received: t.receivedBytes })
-    // The size at the oldest kept byte is still needed, those before it are not.
+    this.pruneSizes(t)
+  }
+
+  /** The size at the oldest kept byte is still needed, those before it are not. */
+  private pruneSizes(t: Managed): void {
     while (t.sizes.length > 1 && t.sizes[1].received <= this.keptFrom(t)) t.sizes.shift()
   }
 

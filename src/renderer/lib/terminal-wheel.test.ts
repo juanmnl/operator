@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { createWheelRows, type WheelInput, type WheelView } from './terminal-wheel'
+import { createWheelRows, GESTURE_GAP_MS, type WheelInput, type WheelView } from './terminal-wheel'
 
-const view: WheelView = { rowPx: 18, rows: 30, fast: 5 }
+const view: WheelView = { rowPx: 18, rows: 30, atBottom: false, fast: 5 }
 /** A trackpad event: `px` down, with the `wheelDeltaY` Chromium adds. */
-const pad = (px: number, extra: Partial<WheelInput> = {}): WheelInput => ({ deltaX: 0, deltaY: px, deltaMode: 0, altKey: false, wheelDeltaY: -3 * px, ...extra })
-const run = (events: WheelInput[]) => {
+const pad = (px: number, extra: Partial<WheelInput> = {}): WheelInput => ({ deltaX: 0, deltaY: px, deltaMode: 0, altKey: false, timeStamp: 0, wheelDeltaY: -3 * px, ...extra })
+/** `gap` ms between the events. */
+const run = (events: WheelInput[], gap = 16) => {
   const rows = createWheelRows()
-  return events.map((e) => rows(e, view))
+  return events.map((e, i) => rows({ ...e, timeStamp: 1000 + i * gap }, view))
 }
 const sum = (n: number[]) => n.reduce((a, b) => a + b, 0)
 
@@ -20,6 +21,21 @@ describe('createWheelRows', () => {
   it('a 1 px touch is not a row, also right after a scroll the other way', () => {
     expect(run([pad(-1)])).toEqual([0])
     expect(run([pad(40), pad(-1)])).toEqual([2, 0])
+  })
+
+  it('a pause starts from zero, and events closer together still add up', () => {
+    expect(sum(run(Array(12).fill(pad(-2)), GESTURE_GAP_MS))).toBe(-2)
+    expect(sum(run(Array(12).fill(pad(-2)), GESTURE_GAP_MS + 1))).toBe(0)
+  })
+
+  it('starts from zero when something else brought the view back to the bottom, and only then', () => {
+    const rows = createWheelRows()
+    // 28 px is 35: one row and 17 px.
+    expect(rows(pad(-28), { ...view, atBottom: true })).toBe(-1)
+    expect(rows(pad(-1), { ...view, atBottom: true })).toBe(0)
+    // Without that, the same touch completes the row. Being at the bottom before the scroll is not it.
+    expect(rows(pad(-10), { ...view, atBottom: true })).toBe(0) // 2 + 13 px
+    expect(rows(pad(-2), { ...view, atBottom: true })).toBe(-1)
   })
 
   it('a change of direction starts from zero', () => {

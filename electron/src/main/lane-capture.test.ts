@@ -229,14 +229,33 @@ describe('what main keeps for a lane', () => {
     const { bytes, sizes } = tm.keptOutput(id)
     expect(sizes).toMatchObject([{ cols: first[0].cols }, { cols: 72, rows: 30 }])
     expect(bytes!.subarray(sizes[1].fromByte).toString()).toBe('narrow')
-    // Once the older output is dropped, only the sizes of what is kept are left.
+    // Once the older output is dropped, only the sizes of what is kept are left, also without a new size.
     for (let i = 0; i < 80; i++) { pty.data('x'.repeat(64 * 1024)); vi.advanceTimersByTime(FLUSH_MS) }
+    expect(tm.keptOutput(id).sizes).toMatchObject([{ cols: 72, fromByte: 0 }])
     tm.resize(id, 130, 30)
     pty.data('wide'); vi.advanceTimersByTime(FLUSH_MS)
     const late = tm.keptOutput(id)
     expect(late.trimmed).toBe(true)
     expect(late.sizes).toMatchObject([{ cols: 72, fromByte: 0 }, { cols: 130 }])
     expect(late.bytes!.subarray(late.sizes[1].fromByte).toString()).toBe('wide')
+  })
+
+  it('keeps one size for any number of resizes with no output between them', async () => {
+    vi.useFakeTimers()
+    const { tm, id, pty } = await manager()
+    mayResize = true
+    const [{ cols, rows }] = tm.keptOutput(id).sizes
+    for (let i = 0; i < 5000; i++) tm.resize(id, 40 + (i % 100), 30)
+    expect(tm.keptOutput(id).sizes).toMatchObject([{ cols: 139, rows: 30, fromByte: 0 }])
+    pty.data('abc'); vi.advanceTimersByTime(FLUSH_MS)
+    for (let i = 0; i < 5000; i++) tm.resize(id, 40 + (i % 60), 30)
+    expect(tm.keptOutput(id).sizes).toMatchObject([{ cols: 139, fromByte: 0 }, { cols: 59, fromByte: 3 }])
+    // Back to the size the last output was printed at: no change to record.
+    tm.resize(id, 139, 30)
+    expect(tm.keptOutput(id).sizes).toMatchObject([{ cols: 139, fromByte: 0 }])
+    pty.data('def'); vi.advanceTimersByTime(FLUSH_MS)
+    tm.resize(id, cols, rows)
+    expect(tm.keptOutput(id).sizes).toMatchObject([{ cols: 139, fromByte: 0 }, { cols, rows, fromByte: 6 }])
   })
 
   it('is still there after the process exits, and is nothing for a terminal it does not know', async () => {
