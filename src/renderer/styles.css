@@ -759,3 +759,14 @@ input[data-launch-brief]::placeholder {
    bounce: motion means BUSY in this app, and a dialog is not busy. The orbs inside it animate,
    and that is the one movement in there. */
 @keyframes quit-guard-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* THE PREVIEW BAR'S CONTROLS (AppPreviewPanel, PreviewElectron, PreviewMenu). Their colours are set
+   inline, by state; these add the two states an inline style cannot: the pointer over a control, and
+   the focus arriving from the keyboard. The focus edge is the path field's own. A control that is
+   disabled by ink (`aria-disabled`) gets neither. */
+.preview-ctl:not([aria-disabled="true"]):hover,
+.preview-menu-item:not([aria-disabled="true"]):hover { background-color: var(--overlay-subtle) !important; }
+/* An inset edge, so it shows on a control with no border of its own and moves nothing. */
+.preview-ctl:focus-visible,
+.preview-menu-item:focus-visible { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.preview-menu-item:not([aria-disabled="true"]):focus { background-color: var(--overlay-subtle) !important; }

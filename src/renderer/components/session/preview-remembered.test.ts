@@ -16,7 +16,8 @@ const LANES = { a: { reserved: 1423 }, b: { reserved: 1424 } }
 const lit = (label: string) => [...panel.host.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)?.style.color === 'var(--accent)'
 const width = () => ['Fit', '375', '768', '1280'].filter(lit)
 const mode = () => ['Interact', 'Annotate', 'Inspect'].filter(lit)
-const source = () => ['Web', 'Electron app'].filter(lit)
+// The test panel is narrow, where the second source reads `App` (`Electron app` on a wide bar).
+const source = () => ['Web', 'App'].filter(lit)
 const frame = () => panel.host.querySelector('iframe')
 const mount = async (first = 'a') => { panel = await mountPanel(LANES, first) }
 /** The window reloads: the page's state is gone and localStorage is not. */
@@ -50,10 +51,10 @@ describe('D8: width, mode and source are remembered per lane', () => {
     await click(panel.button('Inspect'))
     await reload()
     expect(mode()).toEqual(['Inspect'])
-    await click(panel.button('Electron app'))
+    await click(panel.button('App'))
     await settle()
     await reload()
-    expect(source()).toEqual(['Electron app'])
+    expect(source()).toEqual(['App'])
     expect(frame()).toBeNull()
   })
 
@@ -75,13 +76,15 @@ describe('D8: width, mode and source are remembered per lane', () => {
     await mount()
     await click(panel.button('768'))
     await click(panel.button('Annotate'))
-    await click(panel.button('Electron app'))
+    await click(panel.button('App'))
     await panel.setLane('b')
     expect([width(), mode(), source()]).toEqual([['375'], ['Inspect'], ['Web']])
     expect(frame()!.style.width).toBe('375px')
     await click(panel.button('Interact'))
     await panel.setLane('a')
-    expect([width(), source()]).toEqual([['768'], ['Electron app']])
+    // The widths are not drawn on the Electron source, where the app window sets its own size; the
+    // lane's width is kept all the same (checked below) and is back with the web source.
+    expect([width(), source()]).toEqual([[], ['App']])
     expect(storedView('a')).toEqual({ width: 768, mode: 'annotate', source: 'electron' })
     expect(storedView('b')).toEqual({ width: 375, mode: 'interact', source: 'web' })
   })
@@ -92,7 +95,7 @@ describe('D8: the remembered Electron source', () => {
     apps['t-a'] = []
     storeView('a', { source: 'electron' })
     await mount()
-    expect(source()).toEqual(['Electron app'])
+    expect(source()).toEqual(['App'])
     delete apps['t-a']
     await reload()
     expect(frame()?.getAttribute('src')).toBe('http://localhost:1423')
@@ -120,7 +123,7 @@ describe('D8: the remembered Electron source', () => {
     expect(panel.frameSrc()).toBe('http://localhost:4000/x')
     expect(storedView('a')!.source).toBe('electron')
     await reload()
-    expect(source()).toEqual(['Electron app'])
+    expect(source()).toEqual(['App'])
   })
 
   it('gives way to the web page when the link\'s address is kept', async () => {

@@ -25,8 +25,9 @@ import { ToolbarIcon, StatusDot } from '../ToolbarIcon'
 import { MediaButton, ZoomableImage } from '../ZoomableImage'
 import { useOverlayTokens } from '../../lib/overlay-tokens'
 import { PREVIEW_FRAME_NAME, PREVIEW_MESSAGE_TAG, previewFrameMessage } from '../../../shared/preview-frame'
-import { ElectronEmptyState, ElectronSourceControls, PreviewElectronCanvas, usePreviewElectron } from './PreviewElectron'
-import { fitFrame } from '../../lib/preview-electron'
+import { ElectronEmptyState, ElectronSourceControls, ElectronWindowChip, PreviewElectronCanvas, electronWindowItems, usePreviewElectron } from './PreviewElectron'
+import { PreviewMenu } from './PreviewMenu'
+import { electronPhase, fitFrame } from '../../lib/preview-electron'
 
 // Live preview of the session's running app. The reserved/detected port is only a
 // HINT — projects often ignore the injected PORT and bind their own default (Vite
@@ -208,6 +209,11 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
     if (!pickerOpen) return
     return holdEscape(() => { setPickerOpen(false); chipRef.current?.focus() })
   }, [pickerOpen])
+  // THE BAR'S OTHER MENUS (PreviewMenu): the Electron source's window picker and More. One at a time,
+  // and never carried into the next lane: the panel is not mounted again when the lane changes.
+  const [menu, setMenu] = useState<'windows' | 'more' | null>(null)
+  useEffect(() => { setMenu(null) }, [storageKey])
+  const windowChipRef = useRef<HTMLButtonElement>(null)
   /** Per session + port, so dismissing one stranger does not silence the next. */
   const [dismissedWarn, setDismissedWarn] = useState<number | null>(null)
   useEffect(() => { setDismissedWarn(null) }, [storageKey])
@@ -557,7 +563,13 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   const host = display ? addressText(display) : null
   // Best-effort route (the iframe is cross-origin — this is the URL WE loaded, not any
   // in-app navigation the user did afterwards).
-  const route = useMemo(() => { try { return display ? new URL(display).pathname : '/' } catch { return '/' } }, [display])
+  // A note made on an Electron window carries the window's name: the web address is not what it is about.
+  const electronWindow = electronLive ? electronPhase(electron) : null
+  const windowLabel = electronWindow?.kind === 'attached' ? electronWindow.name : null
+  const route = useMemo(() => {
+    if (windowLabel) return windowLabel
+    try { return display ? new URL(display).pathname : '/' } catch { return '/' }
+  }, [display, windowLabel])
 
   /** The notes whose pins belong on this page, and how many were made on other pages. */
   const notesHere = useMemo(() => notesOnRoute(annotations, route), [annotations, route])
@@ -590,7 +602,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // quit dialog). The iframe underneath keeps the page on screen meanwhile, and on close the view
   // is re-placed at the stage's CURRENT rect before it shows. `tier` is a dependency because a
   // change of rows moves the stage down or up.
-  const hideInspect = inspectHidden || pickerOpen || editing
+  const hideInspect = inspectHidden || pickerOpen || editing || menu !== null
   useEffect(() => {
     if (!nativeHost) return
     if (hideInspect) { window.operator.previewInspectSetVisible?.(false); return }
@@ -1023,7 +1035,9 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
             The preview is cross-origin so the iframe's history is unreadable, and the tooltip
             says so rather than looking like a browser control that silently behaves differently.
             They disable by ABSENCE OF INK, never by grey chrome or a `disabled` attribute. */}
-        <span style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+        {/* None of the three on the Electron source: the arrows walk web addresses, and Reload would
+            reload the web page that is not shown (audit D7). */}
+        {source === 'web' && <span style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
           <button
             onClick={() => {
               // From a visit, back is the lane's own address: nothing is loaded from the history.
@@ -1039,10 +1053,21 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
             style={{ ...navBtn, color: canGoForward(history) ? 'var(--fg-muted)' : 'var(--border)' }}
            aria-label="Forward"><ToolbarIcon name="forward" /></button>
           <button onClick={() => setNonce((n) => n + 1)} title="Reload" aria-label="Reload" style={navBtn}><ToolbarIcon name="reload" /></button>
-        </span>
+        </span>}
 
         {/* Web server or Electron app: only for a lane whose project is an Electron app. */}
-        <ElectronSourceControls state={electron} source={source} onSource={chooseSource} />
+        <ElectronSourceControls state={electron} source={source} onSource={chooseSource} short={tier === 'narrow'} />
+
+        {/* THE ELECTRON SOURCE'S OWN ROW: the window, in the place of the server chip and the path. */}
+        {source === 'electron' && (
+          <ElectronWindowChip
+            state={electron}
+            chipRef={windowChipRef}
+            pickerOpen={menu === 'windows'}
+            onPicker={() => setMenu((m) => (m === 'windows' ? null : 'windows'))}
+          />
+        )}
+        {source === 'web' && (<>
 
         {/* THE ORIGIN CHIP. Opens the picker; never editable inline. That split is what makes
             "changing the server never touches the path" structural. */}
@@ -1096,6 +1121,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
         {pathInput && !liveVisit && (
           <button onClick={() => { commitPath(''); setNonce((n) => n + 1) }} title="Back to /" aria-label="Back to /" style={navBtn}><ToolbarIcon name="root" /></button>
         )}
+        </>)}
         {/* THE SCREENSHOT. Disabled by ink, like back and forward, while there is no page. */}
         <button
           onClick={() => { void takeScreenshot() }}
@@ -1106,8 +1132,18 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           aria-disabled={!pageUp || shooting}
           style={{ ...previewBtn, color: pageUp && !shooting ? 'var(--fg-muted)' : 'var(--border)', cursor: pageUp && !shooting ? 'pointer' : 'default' }}
         ><ToolbarIcon name="camera" /></button>
-        <button onClick={() => display && window.operator.openExternal?.(display)} title="Open in browser" aria-label="Open in browser" style={previewBtn}><ToolbarIcon name="external" /></button>
+        {source === 'web' && <button onClick={() => display && window.operator.openExternal?.(display)} title="Open in browser" aria-label="Open in browser" style={previewBtn}><ToolbarIcon name="external" /></button>}
       </div>
+
+        {menu === 'windows' && source === 'electron' && electron.targets.length > 1 && (
+          <PreviewMenu
+            name="Windows"
+            items={electronWindowItems(electron)}
+            anchor={windowChipRef}
+            onClose={() => setMenu(null)}
+            style={{ top: PANEL_SUBHEAD_H + 2, left: 'var(--sp-4)' }}
+          />
+        )}
 
         {pickerOpen && (
           <>
@@ -1219,7 +1255,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           {/* Device-width presets, then the scale when a preset is wider than the stage. The
               readout is text in both slots: the panel's width belongs to the user, and the
               preview never changes it. */}
-          <span style={toolGroup}>
+          {source === 'web' && <span style={toolGroup}>
             {PRESETS.map((p) => (
               <button
                 key={p.id}
@@ -1239,7 +1275,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                 style={{ marginLeft: 6, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
               >{readout}</span>
             )}
-          </span>
+          </span>}
           {onDispatch && pageUp && (
             // POINTER MODE — exactly one. Inspect used to be a separate toggle, so Annotate and
             // Inspect could both be on: two click-capturing layers, the native one covering the

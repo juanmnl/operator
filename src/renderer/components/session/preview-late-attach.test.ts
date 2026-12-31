@@ -88,12 +88,12 @@ describe('L2: an attach that finishes after its lane was left', () => {
   it('shows no error for a window that another choice in the same lane replaced', async () => {
     apps = ['t-a']; windows = 2
     panel = await mountPanel(LANES, 'a')
+    // In the page area while none is attached or being attached; after that in the bar's picker.
     const choose = async (id: string) => {
-      const select = [...panel.host.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === id))!
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, id)
-        select.dispatchEvent(new Event('change', { bubbles: true }))
-      })
+      const inPage = panel.host.querySelector<HTMLButtonElement>(`[data-electron-window="${id}"]`)
+      if (inPage) { await act(async () => { inPage.click() }); return }
+      await act(async () => { panel.host.querySelector<HTMLButtonElement>('button[data-electron-chip]')!.click() })
+      await act(async () => { panel.host.querySelector<HTMLButtonElement>(`[data-menu-item="${id}"]`)!.click() })
     }
     await choose('w0-t-a'); await choose('w1-t-a')
     await main.finish['w0-t-a']()
