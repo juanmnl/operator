@@ -877,9 +877,9 @@ async function unsavedLeft(path: string, admin: string, savedElsewhere?: () => P
   return subs.length ? { what: `it has ${submoduleCommitsText(subs)}` } : null
 }
 
-/** Every submodule repository below `<admin>/modules`. A submodule's name can have slashes, and its
- *  own submodules are in a `modules` folder inside its repository. One the worktree no longer checks
- *  out is still there. */
+/** Every submodule repository in `modules`, not the ones inside those: a submodule keeps its own in a
+ *  `modules` folder in its repository. A submodule's name can have slashes. One the worktree no longer
+ *  checks out is still there. */
 async function submoduleRepos(modules: string): Promise<string[]> {
   let entries
   try { entries = await readdir(modules, { withFileTypes: true }) } catch (e) {
@@ -890,26 +890,44 @@ async function submoduleRepos(modules: string): Promise<string[]> {
   for (const e of entries) {
     if (!e.isDirectory()) continue
     const dir = join(modules, e.name)
-    if (existsSync(join(dir, 'HEAD'))) found.push(dir, ...await submoduleRepos(join(dir, 'modules')))
+    if (existsSync(join(dir, 'HEAD'))) found.push(dir)
     else found.push(...await submoduleRepos(dir))
   }
   return found
 }
 
-/** What a submodule's repository had when git had just checked it out, besides its remote's branches:
- *  the tags, and the commit the project points at. All of it came from the remote, and both can be on no
- *  branch there (Review #6533 V1). `git submodule update` clones, which writes the tags to `packed-refs`,
- *  and then checks the commit out, which is the second line of HEAD's log. A file written after that can
- *  hold a tag made here, and is not used. Nothing is answered when the log does not start that way. */
-async function hadAtCheckout(repo: string): Promise<string[]> {
-  const log = await readFile(join(repo, 'logs', 'HEAD'), 'utf8').catch(() => '')
-  const [cloned, checkedOut] = log.split('\n', 2)
-  const at = /^[0-9a-f]+ ([0-9a-f]+) .*> (\d+) [-+]\d+\tcheckout: /.exec(checkedOut ?? '')
-  if (!at || !/^0+ .*\tclone: /.test(cloned)) return []
+/** The first two lines of HEAD's log in a repository or in git's record of a worktree. */
+const firstMoves = async (repo: string): Promise<string[]> =>
+  (await readFile(join(repo, 'logs', 'HEAD'), 'utf8').catch(() => '')).split('\n', 2)
+
+/** The commits that `commit` has its submodules at. */
+async function pinnedIn(repo: string, commit: string | undefined): Promise<Set<string>> {
+  const tree = commit && await diffGitOk(repo, ['--git-dir=.', 'ls-tree', '-r', commit])
+  return new Set([...(tree || '').matchAll(/^160000 commit ([0-9a-f]+)/gm)].map((m) => m[1]))
+}
+
+/** What a submodule's repository has from its remote besides the remote's branches: the tags, and the
+ *  commit the project points at. Both can be on no branch there (Review #6533 V1).
+ *
+ *  `pin`: `git submodule update` clones and then checks the commit out by its full id, which is the second
+ *  line of HEAD's log. After `git submodule add` that line is the first checkout the lane makes, which can
+ *  be a commit of its own, so the id must also be in `pinned`: what the project pointed at before the lane
+ *  did anything (Review #6544 W1). The time between the lines says nothing, because git clones every
+ *  submodule before it checks out the first. */
+async function cameFromRemote(repo: string, pinned: ReadonlySet<string>): Promise<{ pin?: string; tags: string[] }> {
+  const [cloned, moved] = await firstMoves(repo)
+  if (!/^0+ .*\tclone: /.test(cloned)) return { tags: [] }
+  const at = /^[0-9a-f]+ ([0-9a-f]+) .*\tcheckout: moving from .* to ([0-9a-f]+)$/.exec(moved ?? '')
+  return { pin: at && at[1] === at[2] && pinned.has(at[1]) ? at[1] : undefined, tags: await tagsOfClone(repo) }
+}
+
+/** The commits of the tags in `packed-refs`, when it was written no later than the clone. */
+async function tagsOfClone(repo: string): Promise<string[]> {
   const packed = join(repo, 'packed-refs')
+  const cloned = / (\d+) [-+]\d+\tclone: /.exec((await firstMoves(repo))[0])
   const written = await stat(packed).then((s) => Math.floor(s.mtimeMs / 1000), () => Infinity)
-  const tags = written <= Number(at[2]) ? (await readFile(packed, 'utf8')).matchAll(/^([0-9a-f]+) refs\/tags\//gm) : []
-  return [...new Set([at[1], ...[...tags].map((m) => m[1])])]
+  if (!cloned || written > Number(cloned[1])) return []
+  return [...(await readFile(packed, 'utf8')).matchAll(/^([0-9a-f]+) refs\/tags\//gm)].map((m) => m[1])
 }
 
 /** HEAD names a branch that does not exist yet, so there is no commit to ask about: a submodule whose
@@ -924,20 +942,37 @@ async function noCommitYet(repo: string): Promise<boolean> {
 /** The submodules of a worktree with commits that none of their remotes has. Removing the worktree
  *  deletes git's record of it, `admin`, and the submodules' repositories are in there: the branch
  *  would then name a submodule commit that no longer exists (Review #6517 U2). Decided without the
- *  network, from the remote-tracking refs and from what was there at the checkout (`hadAtCheckout`), so a
+ *  network, from the remote-tracking refs and from what the clone brought (`cameFromRemote`), so a
  *  commit fetched later that is on no branch of the remote counts too. Rejects when git cannot say for
  *  one of them. */
 export async function unpushedInSubmodules(admin: string): Promise<SubmoduleCommits[]> {
-  const modules = join(admin, 'modules')
+  // The first line of a worktree's log is the commit it was made at.
+  const made = /^0+ ([0-9a-f]+) /.exec((await firstMoves(admin))[0])?.[1]
   const found: SubmoduleCommits[] = []
-  for (const repo of await submoduleRepos(modules)) {
-    // `--all` includes the stash; HEAD is named because it is usually detached.
-    const from = await noCommitYet(repo) ? ['--all'] : ['HEAD', '--all']
-    const count = (await diffGit(repo, ['--git-dir=.', 'rev-list', '--count', ...from, '--not', '--remotes', ...await hadAtCheckout(repo)])).trim()
-    if (!/^\d+$/.test(count)) throw new Error(`git gave no number of commits for ${repo}`)
-    if (count !== '0') found.push({ name: relative(modules, repo), commits: Number(count) })
-  }
+  await collectUnpushed(admin, join(admin, 'modules'), made, found)
   return found
+}
+
+/** Add the submodules of `holder`, which had them as they are in its commit `at`, and theirs. */
+async function collectUnpushed(holder: string, top: string, at: string | undefined, found: SubmoduleCommits[]): Promise<void> {
+  const repos = await submoduleRepos(join(holder, 'modules'))
+  if (!repos.length) return
+  const pinned = await pinnedIn(holder, at)
+  for (const repo of repos) {
+    const { pin, tags } = await cameFromRemote(repo, pinned)
+    const commits = await ownCommits(repo, pin ? [pin, ...tags] : tags)
+    if (commits) found.push({ name: relative(top, repo), commits })
+    await collectUnpushed(repo, top, pin, found)
+  }
+}
+
+/** How many commits a repository has that no remote branch and none of `fromRemote` contains. */
+async function ownCommits(repo: string, fromRemote: readonly string[]): Promise<number> {
+  // `--all` includes the stash; HEAD is named because it is usually detached.
+  const from = await noCommitYet(repo) ? ['--all'] : ['HEAD', '--all']
+  const count = (await diffGit(repo, ['--git-dir=.', 'rev-list', '--count', ...from, '--not', '--remotes', ...new Set(fromRemote)])).trim()
+  if (!/^\d+$/.test(count)) throw new Error(`git gave no number of commits for ${repo}`)
+  return Number(count)
 }
 
 /** Git's record of a worktree that can be removed. Throws when it is not one, or holds another checkout. */

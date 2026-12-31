@@ -246,13 +246,83 @@ describe('a submodule whose remote has a release tag on no branch', () => {
 
   it('counts the lane\'s tag also after git packed the tags, and then the remote\'s as well', async () => {
     await newLane()
-    // The checkout's time is kept in whole seconds.
+    // The clone's time is kept in whole seconds.
     await new Promise((r) => setTimeout(r, 1100))
     commitInSub('mine\n')
     git(sub, 'tag', 'mine')
     git(sub, 'checkout', '-q', 'main')
     git(sub, 'pack-refs', '--all')
     expect((await counted())![0].commits).toBe(2)
+  })
+
+  it('does not count the release tag in a submodule of the submodule either', async () => {
+    const outer = mkdtempSync(join(SANDBOX, 'outer-'))
+    git(outer, 'init', '-q')
+    git(outer, 'submodule', '--quiet', 'add', lib, 'inner')
+    git(join(outer, 'inner'), 'checkout', '-q', 'v1')
+    git(outer, 'add', '-A')
+    git(outer, 'commit', '-qm', 'outer')
+    git(repo, 'submodule', '--quiet', 'add', outer, 'vendor/outer')
+    git(repo, 'commit', '-qam', 'outer')
+    git(lib, 'tag', '-d', 'v1') // only the pin names it, in the project of the submodule
+    git(repo, 'config', '--global', 'uploadpack.allowAnySHA1InWant', 'true')
+    ;({ path: lane, branch } = await wt.createWorktree(repo))
+    git(lane, 'submodule', '--quiet', 'update', '--init', '--recursive')
+    sub = join(lane, 'vendor', 'outer', 'inner')
+    expect(git(sub, 'rev-parse', 'HEAD')).toBe(release)
+    expect(await counted()).toEqual([])
+    commitInSub('mine\n')
+    expect(await counted()).toEqual([{ name: 'vendor/outer/modules/inner', commits: 1 }])
+  })
+})
+
+// `git submodule add` writes no checkout line, so the first one in the log is the lane's own (Review #6544 W1).
+describe('a submodule that the lane added itself', () => {
+  let url: string
+  /** A commit on the new branch `feat`, made in a linked worktree of the submodule that is gone again. */
+  const commitOnFeat = () => {
+    const linked = join(SANDBOX, 'linked')
+    git(sub, 'worktree', 'add', '-q', '-b', 'feat', linked)
+    writeFileSync(join(linked, 's.txt'), 'mine\n')
+    git(linked, 'commit', '-qam', 'mine')
+    git(sub, 'worktree', 'remove', linked)
+    return git(sub, 'rev-parse', 'feat')
+  }
+  beforeEach(() => {
+    url = git(sub, 'remote', 'get-url', 'origin')
+    git(url, 'tag', 'v0')
+    git(lane, 'submodule', '--quiet', 'add', url, 'added')
+    sub = join(lane, 'added')
+    expect(readFileSync(join(git(sub, 'rev-parse', '--absolute-git-dir'), 'logs', 'HEAD'), 'utf8').trim().split('\n')).toHaveLength(1)
+  })
+  const counted = async () => (await facts()).submoduleCommits
+
+  it('keeps the folder for a commit of the lane, checked out by its branch or by its full id', async () => {
+    for (const by of ['branch', 'id']) {
+      const mine = by === 'branch' ? commitOnFeat() : git(sub, 'rev-parse', 'feat')
+      if (by === 'id') {
+        // As if this checkout were the first one after the add.
+        const log = join(git(sub, 'rev-parse', '--absolute-git-dir'), 'logs', 'HEAD')
+        git(sub, 'checkout', '-q', 'elsewhere')
+        writeFileSync(log, readFileSync(log, 'utf8').split('\n')[0] + '\n')
+      }
+      git(sub, 'checkout', '-q', by === 'branch' ? 'feat' : mine)
+      git(lane, 'add', '-A')
+      git(lane, 'commit', '-q', '--allow-empty', '-m', 'add it')
+      if (by === 'id') git(sub, 'branch', '-D', 'feat')
+      expect(await counted(), by).toEqual([{ name: 'added', commits: 1 }])
+      await expect(reap.removeWorktreeDurably(lane, repo)).rejects.toMatchObject({ left: 'it has 1 commit in the submodule added that is on no remote' })
+      expect(git(sub, 'rev-parse', 'HEAD')).toBe(mine)
+    }
+  })
+
+  it('closes when the lane made no commit in it', async () => {
+    git(lane, 'commit', '-qam', 'add it')
+    expect(await counted()).toEqual([])
+    git(sub, 'checkout', '-q', 'v0')
+    expect(await counted()).toEqual([])
+    await reap.removeWorktreeDurably(lane, repo)
+    expect(existsSync(lane)).toBe(false)
   })
 })
 
