@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { installMockBridge } from '../../dev/mock-bridge'
@@ -6,6 +6,11 @@ import type { LaneCaptureRequest, LaneCaptureResult } from '../shared/types'
 import App from './App'
 import { PARSE_WAIT_MS } from './lib/lane-capture'
 import { getPane, getTerminal, registerTerminal, unregisterTerminal } from './lib/terminal-registry'
+import { settleFor } from '../test-settle'
+
+// Read once per Preview and passed to an Electron app's page, which no test here has. In jsdom the read matches
+// every rule of every terminal's stylesheet, a second or more each time.
+vi.mock('./lib/overlay-tokens', () => { const tokens = {}; return { useOverlayTokens: () => tokens } })
 
 // "Capture lane output" in the whole app, over the mock bridge: the command must read the focused
 // lane and change nothing about it. Every bridge call made meanwhile is recorded.
@@ -17,7 +22,7 @@ let data: (id: string, d: string) => void
 let calls: Array<[string, unknown[]]>
 let result: () => Promise<LaneCaptureResult | null>
 const saved: Record<string, unknown> = {}
-const settle = (ms = 100) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
+const settle = (ms = 100) => settleFor(ms)
 const named = (...fns: string[]) => calls.filter(([fn]) => fns.includes(fn))
 const captures = () => named('captureLaneOutput').map(([, a]) => a[0] as LaneCaptureRequest)
 const openLane = async (n: number) => { await act(async () => { host.querySelectorAll<HTMLElement>('[data-rail-session]')[n].click() }); await settle(200) }

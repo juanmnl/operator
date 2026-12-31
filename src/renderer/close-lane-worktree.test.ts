@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { installMockBridge } from '../../dev/mock-bridge'
 import type { SavedSession } from '../shared/types'
 import App from './App'
+import { settleFor } from '../test-settle'
 
 // Closing a lane with a worktree, in the whole app: its unsaved work is committed before the folder is
 // removed, and a git that does not say whether there is any keeps the folder.
@@ -13,7 +14,7 @@ let root: Root
 let calls: string[]
 let status: () => Promise<unknown>
 const saved: Record<string, unknown> = {}
-const settle = (ms = 100) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
+const settle = (ms = 100) => settleFor(ms)
 const click = async (el: Element) => { await act(async () => { (el as HTMLElement).click() }); await settle() }
 
 beforeEach(async () => {

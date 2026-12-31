@@ -1,10 +1,15 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MOCK_SESSIONS, installMockBridge } from '../../dev/mock-bridge'
 import type { SavedSession } from '../shared/types'
 import App from './App'
 import { deriveProjectId } from './lib/project-id'
+import { settleFor } from '../test-settle'
+
+// Read once per Preview and passed to an Electron app's page, which no test here has. In jsdom the read matches
+// every rule of every terminal's stylesheet, a second or more each time.
+vi.mock('./lib/overlay-tokens', () => { const tokens = {}; return { useOverlayTokens: () => tokens } })
 
 // ⌘K "Preview: Edit layout grid…" in the whole app: DashboardView turns the grid on for the lane and
 // asks the Preview, which may be in the main view or in the side panel, for its View band. The band's
@@ -17,7 +22,7 @@ let root: Root
 /** Puts back a session of the mock bridge that a test changed. */
 let restore = () => {}
 const saved: Record<string, unknown> = {}
-const settle = (ms = 100) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
+const settle = (ms = 100) => settleFor(ms)
 const click = async (el: Element) => { await act(async () => { (el as HTMLElement).click() }); await settle() }
 const one = (sel: string) => host.querySelector<HTMLElement>(sel)
 const showLane = (id: string) => click(one(`[data-rail-session="${id}"]`)!)

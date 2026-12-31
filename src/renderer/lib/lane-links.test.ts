@@ -1,3 +1,5 @@
+// @vitest-environment node
+// Nothing here uses a DOM, and jsdom's `URL` is JavaScript: most of the time went there.
 import { describe, it, expect } from 'vitest'
 import {
   createLaneLinkStore, createOutputScanner, findLaneLinksInText, laneLinkOf, mayPreviewUnasked, resolveAgainst, LANE_LINKS_MAX, type FoundLink,
@@ -351,10 +353,13 @@ describe('contrived output (Review #6449 K3)', () => {
   it('a long chain of ../ that ends in an image name is read in time that grows with its length', () => {
     // Timed on the rule itself, since the scanner now cuts a line at LINE_MAX before reading it.
     // The second ending cannot be an image name, which sends the rule back over the chain.
+    // CPU time, as in `cost` below: on the clock this failed when other runs held the cores.
+    const { process: proc } = globalThis as unknown as { process: { cpuUsage(): { user: number; system: number } } }
+    const cpu = () => { const u = proc.cpuUsage(); return (u.user + u.system) / 1000 }
     const time = (n: number) => {
-      const t0 = performance.now()
+      const t0 = cpu()
       for (const end of ['a.png', 'a.png/', 'a.pngx']) findLaneLinksInText(`see ${'../'.repeat(n / 3)}${end}`)
-      return performance.now() - t0
+      return cpu() - t0
     }
     time(3000)
     const small = Math.max(time(6000), 0.5)
