@@ -243,6 +243,7 @@ function rowToReport(r: Record<string, unknown>): ArtifactReport {
     deliveredAt: (r.delivered_at as string) ?? undefined,
     ackedAt: (r.acked_at as string) ?? undefined,
     branch: (r.branch as string) ?? undefined, head: (r.head as string) ?? undefined,
+    verdict: r.verdict === 'pass' || r.verdict === 'changes' ? r.verdict : undefined,
   }
 }
 
@@ -398,16 +399,16 @@ export class ArtifactStore {
    *  `IF NOT EXISTS` for columns, and this database has 298 rows of real history that a
    *  drop-and-recreate would throw away. */
   private migrateReports(): void {
-    for (const col of ['to_role TEXT', 'delivered_at TEXT', 'acked_at TEXT', 'branch TEXT', 'head TEXT']) {
+    for (const col of ['to_role TEXT', 'delivered_at TEXT', 'acked_at TEXT', 'branch TEXT', 'head TEXT', 'verdict TEXT']) {
       try { this.db.exec(`ALTER TABLE reports ADD COLUMN ${col}`) } catch { /* already present */ }
     }
   }
 
-  insertReport(at: string, terminalId: string, projectId: string | null, roleId: string | null, taskId: string | null, summary: string, artifactsJson: string, toRole: string | null = null, git: { branch: string | null; head: string | null } = { branch: null, head: null }): number {
+  insertReport(at: string, terminalId: string, projectId: string | null, roleId: string | null, taskId: string | null, summary: string, artifactsJson: string, toRole: string | null = null, git: { branch: string | null; head: string | null } = { branch: null, head: null }, verdict: ArtifactReport['verdict'] = null): number {
     const r = this.db.prepare(
-      `INSERT INTO reports (at, terminal_id, project_id, role_id, task_id, summary, artifacts, to_role, branch, head)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(at, terminalId, projectId, roleId, taskId, summary, artifactsJson, toRole, git.branch, git.head)
+      `INSERT INTO reports (at, terminal_id, project_id, role_id, task_id, summary, artifacts, to_role, branch, head, verdict)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(at, terminalId, projectId, roleId, taskId, summary, artifactsJson, toRole, git.branch, git.head, verdict ?? null)
     return Number(r.lastInsertRowid)
   }
 
@@ -470,7 +471,7 @@ export class ArtifactStore {
     if (!projectId) return []
     const roles = addresseesOf(role)
     const rows = this.db.prepare(
-      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head
+      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head, verdict
          FROM reports WHERE delivered_at IS NULL AND (to_role IN (${roles.map(() => '?').join(', ')}) OR to_role IS NULL)
           AND (project_id = ? OR project_id IS NULL)
         ORDER BY id ASC LIMIT ?`,
@@ -493,7 +494,7 @@ export class ArtifactStore {
     if (!projectId) return []
     const roles = addresseesOf(role)
     const rows = this.db.prepare(
-      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head
+      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head, verdict
          FROM reports WHERE delivered_at IS NULL AND (to_role IN (${roles.map(() => '?').join(', ')}) OR to_role IS NULL) AND at < ?
           AND (project_id = ? OR project_id IS NULL)
         ORDER BY id ASC`,
@@ -614,7 +615,7 @@ export class ArtifactStore {
 
   listReports(limit: number): ArtifactReport[] {
     const rows = this.db.prepare(
-      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head
+      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head, verdict
          FROM reports ORDER BY id DESC LIMIT ?`,
     ).all(limit) as Array<Record<string, unknown>>
     return rows.map(rowToReport)
@@ -623,7 +624,7 @@ export class ArtifactStore {
   /** One report by id, from any project — the caller decides whether it may see it. */
   getReport(id: number): ArtifactReport | undefined {
     const row = this.db.prepare(
-      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head
+      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head, verdict
          FROM reports WHERE id = ?`,
     ).get(id) as Record<string, unknown> | undefined
     return row ? rowToReport(row) : undefined
@@ -632,7 +633,7 @@ export class ArtifactStore {
   /** The latest `limit` reports of one project, newest first. */
   listProjectReports(projectId: string, limit: number): ArtifactReport[] {
     const rows = this.db.prepare(
-      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head
+      `SELECT id, at, terminal_id, project_id, role_id, ${REPORT_TASK}, summary, artifacts, to_role, delivered_at, acked_at, branch, head, verdict
          FROM reports WHERE project_id = ? ORDER BY id DESC LIMIT ?`,
     ).all(projectId, limit) as Array<Record<string, unknown>>
     return rows.map(rowToReport)

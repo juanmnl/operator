@@ -1422,6 +1422,8 @@ export interface ArtifactReport {
    *  worked in another folder than its own is stamped with its own. */
   branch?: string | null
   head?: string | null
+  /** The result of a review, when the lane gave one. */
+  verdict?: 'pass' | 'changes' | null
 }
 
 export interface ArtifactStatusEvent {

@@ -183,6 +183,7 @@ export function formatReport(report: ArtifactReport, previouslyReadAt?: string |
     `Report #${report.id} from ${from} (terminal ${report.terminalId}), filed ${report.at}`
       + (report.taskId ? `, for task ${report.taskId}` : ', for no task') + '.',
     ...(report.head ? [`The lane's folder was ${report.branch ? `on branch ${report.branch}` : 'on no branch'} at commit ${report.head}.`] : []),
+    ...(report.verdict ? [`Verdict: ${report.verdict}.`] : []),
     previouslyReadAt ? `Already read at ${previouslyReadAt}.` : 'Marked as read now.',
     '',
     'Summary:',
@@ -234,6 +235,10 @@ const TOOLS = [
       properties: {
         summary: { type: 'string', description: 'What you did and what came of it, in prose.' },
         taskId: { type: 'string', description: `The task this answers: ${WHERE_THE_REF_IS} Leave it out if the message has none.` },
+        verdict: {
+          type: 'string', enum: ['pass', 'changes'],
+          description: 'Only for a review or a check of other work: `pass` when it can go ahead as it is, `changes` when something has to change first. Leave it out of any other report.',
+        },
         artifacts: {
           type: 'array',
           description: 'Named blobs of CONTENT (not paths).',
@@ -388,11 +393,12 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
       // link, so the report is filed without one and the lane is told.
       const given = typeof args.taskId === 'string' ? args.taskId.trim() : ''
       const taskId = given ? store.resolveTask(caller.projectId, given) : null
+      const verdict = args.verdict === 'pass' || args.verdict === 'changes' ? args.verdict : null
       const artifactsJson = Array.isArray(args.artifacts) ? JSON.stringify(args.artifacts) : '[]'
       // Addressed: a lane's report is for its project's coordinator. `to_role` was never written, so
       // a report had a project but no addressee (X3). The coordinator's own report names nobody.
       const toRole = caller.roleId && !COORDINATOR_ROLE_IDS.includes(caller.roleId) ? 'operator' : null
-      const id = store.insertReport(at, caller.terminalId, caller.projectId, caller.roleId, taskId, summary, artifactsJson, toRole, laneHead((process.env.OPERATOR_LANE_CWD ?? '').trim() || undefined))
+      const id = store.insertReport(at, caller.terminalId, caller.projectId, caller.roleId, taskId, summary, artifactsJson, toRole, laneHead((process.env.OPERATOR_LANE_CWD ?? '').trim() || undefined), verdict)
       // CLAIMS ONLY THE INSERT. The old wording — "you do not need to relay it" — asserted that
       // someone would read this, and for the whole life of the Electron shell nobody could: there
       // was no UI consumer at all, so a landed report was exactly as invisible as a lost one. A
@@ -402,7 +408,8 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
         `Saved as report #${id} in Operator's store. That is the write, not a read receipt — a line `
         + `announcing it is typed into the coordinator the next time it is between turns, and the report `
         + `is marked delivered once that line has gone in. The full text stays in the project Comms log.`
-        + (given && !taskId ? ` It is linked to no task: "${given.slice(0, 80)}" is not a task of this project.` : ''),
+        + (given && !taskId ? ` It is linked to no task: "${given.slice(0, 80)}" is not a task of this project.` : '')
+        + (args.verdict != null && !verdict ? ' No verdict was stored: it is either `pass` or `changes`.' : ''),
       )
     }
 

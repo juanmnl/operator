@@ -447,3 +447,17 @@ describe('the branch and commit of a report', () => {
     expect(stamped(undefined)).toEqual(none)
   })
 })
+
+describe('the verdict of a report', () => {
+  it('is stored when it is one of the two, and anything else is left out and said', () => {
+    const filed = (verdict?: unknown) => {
+      const { text, isError } = textOf(call('report', { summary: 'reviewed', ...(verdict === undefined ? {} : { verdict }) }))
+      const id = Number(/#(\d+)/.exec(text)![1])
+      return { isError, stored: store.getReport(id)!.verdict, told: text.includes('No verdict was stored'), read: textOf(call('read_report', { id })).text }
+    }
+    expect(filed('pass')).toMatchObject({ isError: false, stored: 'pass', told: false, read: expect.stringContaining('Verdict: pass.') })
+    expect(filed('changes')).toMatchObject({ stored: 'changes', told: false })
+    expect(filed()).toMatchObject({ isError: false, stored: undefined, told: false, read: expect.not.stringContaining('Verdict') })
+    for (const wrong of ['HOLD', '', 1]) expect(filed(wrong), String(wrong)).toMatchObject({ isError: false, stored: undefined, told: true })
+  })
+})
