@@ -62,17 +62,20 @@ const wheel = (px: number, init: WheelEventInit = {}) => document.querySelector(
 )
 
 /** A trackpad gesture on a simulated clock: `count` events of `px`, 16 ms apart, with a new line every
- *  `every` ms (0 for none). `returned` counts the events after which the view was back at the bottom. */
+ *  `every` ms (0 for none). `left` is the event that took the view off the bottom, `returned` counts
+ *  the later events after which it was back there. */
 const gesture = async (px: number, count: number, every: number) => {
   let printed = 0
+  let left = 0
   let returned = 0
   for (let i = 1; i <= count; i++) {
     wheel(px)
     for (; every && (printed + 1) * every <= i * 16; printed++) await feed(`new ${printed}\r\n`)
     await frames(1)
-    if (view().up === 0) returned++
+    if (view().up > 0) left ||= i
+    else if (left) returned++
   }
-  return { returned, ...view() }
+  return { left, returned, ...view() }
 }
 
 /** Resize the pane and wait for its fit, which holds off for a moment after output. */

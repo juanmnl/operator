@@ -53,10 +53,14 @@ describe.skipIf(!findChromium())('a scrolled-up terminal, in Chromium', { concur
           const from = lab.view().row
           return { from, ...(await lab.gesture(-px, 60, every)) }
         }, [px, every])
+        // One row's worth takes the view off the bottom, 18 px here at 3 px or 8 px an event, and it stays off.
+        expect(r.left).toBe(px === 2 ? 6 : 3)
         expect(r.returned).toBe(0)
-        // The view follows the finger, whatever is printed: 60 events of 3 px or 8 px, in rows of 18 px or so.
-        expect(r.from - r.row).toBeGreaterThanOrEqual(px === 2 ? 9 : 25)
-        expect(r.from - r.row).toBeLessThanOrEqual(px === 2 ? 12 : 31)
+        // From then on it follows the finger, whatever is printed. Until then it followed the lane.
+        const followed = every ? Math.floor((r.left * 16) / every) : 0
+        const rows = r.from - r.row + followed
+        expect(rows).toBeGreaterThanOrEqual(px === 2 ? 9 : 25)
+        expect(rows).toBeLessThanOrEqual(px === 2 ? 11 : 28)
         expect(await written(page)).toEqual([])
       })
     }
@@ -73,8 +77,23 @@ describe.skipIf(!findChromium())('a scrolled-up terminal, in Chromium', { concur
           return { ...g, moved: mark.line - g.row }
         }, already)
         expect(r.returned).toBe(0)
-        expect(r.moved).toBeGreaterThanOrEqual(9)
-        expect(r.moved).toBeLessThanOrEqual(12)
+        // From the bottom, two lines arrive before the view leaves it.
+        expect(r.moved).toBeGreaterThanOrEqual(already ? 9 : 7)
+        expect(r.moved).toBeLessThanOrEqual(11)
+      })
+    }
+
+    for (const [name, down] of [['at the bottom', false], ['after scrolling down to the bottom', true]] as const) {
+      it(`one event of 1 px up ${name}: the lane is still followed`, async ({ page }) => {
+        const r = await page.evaluate(async (down) => {
+          await lab.fill(500)
+          if (down) { await lab.gesture(-12, 20, 0); await lab.gesture(12, 40, 0) }
+          const before = lab.view().up
+          lab.wheel(-1)
+          await lab.feed('later\r\n'.repeat(30)); await lab.frames()
+          return [before, lab.view().up]
+        }, down)
+        expect(r).toEqual([0, 0])
       })
     }
 

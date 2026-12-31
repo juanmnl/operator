@@ -7,7 +7,8 @@ import { TERMINAL_FONT_SIZE } from './terminal-options'
 // moved half a row. Until then it writes the position back to the bottom on every new line, so a gentle
 // trackpad scroll in a printing lane never got anywhere
 // (dev/results/terminal-scroll-bounces-to-bottom-2026-12-30.md). Here the pixels are added up outside
-// xterm, where a new line cannot reset them, and the first upward event leaves the bottom.
+// xterm, where a new line cannot reset them, so a slow scroll leaves the bottom after one row's worth.
+// Not sooner: leaving it stops the lane from following its output, and a 1 px touch must not do that.
 
 export type WheelInput = Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'altKey'> & {
   /** Not in the standard, and what xterm reads: 120 for a mouse wheel's notch, 3 per trackpad pixel. */
@@ -19,8 +20,6 @@ export interface WheelView {
   rowPx: number
   /** Rows on screen: what a page delta scrolls, less one. */
   rows: number
-  /** The view is on the last row, with rows above it to scroll to. */
-  atBottom: boolean
   /** Factor while Option is held. */
   fast: number
 }
@@ -46,7 +45,6 @@ export function createWheelRows(): (e: WheelInput, view: WheelView) => number {
     if (px < 0 !== rest < 0) rest = 0
     rest += px
     const rows = Math.trunc(rest / view.rowPx)
-    if (!rows && px < 0 && view.atBottom) { rest = 0; return -1 }
     rest -= rows * view.rowPx
     return rows || 0 // never -0
   }
@@ -61,7 +59,6 @@ export function scrollByWheel(term: Terminal, e: WheelInput, wheelRows: ReturnTy
   const rows = wheelRows(e, {
     rowPx: cell?.height || TERMINAL_FONT_SIZE * 1.2,
     rows: term.rows,
-    atBottom: b.baseY > 0 && b.viewportY === b.baseY,
     fast: term.options.fastScrollSensitivity ?? 5,
   })
   if (rows) term.scrollLines(rows)
