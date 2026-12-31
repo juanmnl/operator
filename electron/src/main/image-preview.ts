@@ -23,10 +23,18 @@
 // it was opened. `imagePathForSystem` runs the same checks, but the system viewer then opens the
 // file by path: a swap after the checks cannot be excluded there.
 //
+// A CALLER MAY SAY WHERE THE FILE HAS TO BE (`within`, Review #6460 S2). The side panel's
+// Artifacts list reads a thumbnail without a click, and only for a file in the lane's folders or
+// a temporary folder; it checks the path's text, which a symlink in one of those folders gets
+// past. With `within`, what the path RESOLVES to must be inside one of those folders or a
+// temporary folder, or the answer is `outside` and the file is never opened. A click sends no
+// `within`.
+//
 // Nothing here fetches from the network, and a refusal is a value, never a throw.
 import { constants, type Stats } from 'node:fs'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
-import { basename, isAbsolute } from 'node:path'
+import { basename, isAbsolute, sep } from 'node:path'
+import { tmpdir } from 'node:os'
 import {
   IMAGE_MIME, IMAGE_PREVIEW_MAX_BYTES, IMAGE_PREVIEW_MAX_PIXELS, imageByteCap, imageExtensionOf,
   type ImageInfo, type ImagePreview, type ImageRefusal,
@@ -40,8 +48,26 @@ type Checked =
   | { ok: true; real: string; name: string }
   | { ok: false; reason: ImageRefusal; name: string }
 
-/** The path checks that need no file handle. */
-async function checkPath(path: unknown): Promise<Checked> {
+/** Folders any program may write to: reading there raises no privacy prompt. */
+const TEMP_FOLDERS = ['/tmp', '/var/tmp', '/var/folders', tmpdir()]
+/** The most folders a caller may name. */
+const WITHIN_MAX = 8
+
+/** `real` is in one of the caller's folders or a temporary folder. Each folder is resolved too:
+ *  `/tmp` is `/private/tmp` on macOS, and a lane's folder can be reached through a link. */
+async function isWithin(real: string, within: readonly string[]): Promise<boolean> {
+  const folders = [...within, ...(imagePreviewTestHooks.tempFolders ?? TEMP_FOLDERS)]
+  for (const folder of folders) {
+    if (typeof folder !== 'string' || !isAbsolute(folder) || folder.includes('\0')) continue
+    let root: string
+    try { root = await realpath(folder) } catch { continue }
+    if (root !== sep && real.startsWith(root.endsWith(sep) ? root : root + sep)) return true
+  }
+  return false
+}
+
+/** The path checks that need no file handle. `within`: see the head of this file. */
+async function checkPath(path: unknown, within?: unknown): Promise<Checked> {
   if (typeof path !== 'string' || !path || path.length > MAX_PATH_CHARS || path.includes('\0') || !isAbsolute(path)) {
     return { ok: false, reason: 'not-found', name: typeof path === 'string' ? basename(path) : '' }
   }
@@ -54,20 +80,25 @@ async function checkPath(path: unknown): Promise<Checked> {
     return { ok: false, reason: code === 'EACCES' || code === 'EPERM' ? 'no-permission' : 'not-found', name }
   }
   if (!imageExtensionOf(real)) return { ok: false, reason: 'not-image', name }
+  if (within !== undefined) {
+    // Anything but a short list of folders allows nothing.
+    const folders = Array.isArray(within) && within.length <= WITHIN_MAX ? within as string[] : []
+    if (!(await isWithin(real, folders))) return { ok: false, reason: 'outside', name }
+  }
   return { ok: true, real, name }
 }
 
 /** For the tests: runs after the path was resolved and before the file is opened, which is where
  *  another process would swap the path. Unset in the app. */
-export const imagePreviewTestHooks: { afterResolve?: () => Promise<void> } = {}
+export const imagePreviewTestHooks: { afterResolve?: () => Promise<void>; /** In place of the system's temporary folders. */ tempFolders?: string[] } = {}
 
 type Opened =
   | { ok: true; fh: FileHandle; st: Stats; real: string; name: string }
   | { ok: false; reason: ImageRefusal; name: string }
 
 /** Every check, ending with an open handle on a regular file. The caller closes `fh`. */
-async function openChecked(path: unknown): Promise<Opened> {
-  const checked = await checkPath(path)
+async function openChecked(path: unknown, within?: unknown): Promise<Opened> {
+  const checked = await checkPath(path, within)
   if (!checked.ok) return checked
   const { real, name } = checked
   await imagePreviewTestHooks.afterResolve?.()
@@ -104,8 +135,8 @@ async function openChecked(path: unknown): Promise<Opened> {
   }
 }
 
-async function read(path: unknown, withBytes: boolean, maxBytes: number, maxPixels = IMAGE_PREVIEW_MAX_PIXELS): Promise<ImagePreview | ImageInfo> {
-  const opened = await openChecked(path)
+async function read(path: unknown, withBytes: boolean, maxBytes: number, maxPixels = IMAGE_PREVIEW_MAX_PIXELS, within?: unknown): Promise<ImagePreview | ImageInfo> {
+  const opened = await openChecked(path, within)
   if (!opened.ok) return opened
   const { fh, st, real, name } = opened
   try {
@@ -143,14 +174,14 @@ async function read(path: unknown, withBytes: boolean, maxBytes: number, maxPixe
 }
 
 /** The file's name and size, with no bytes read. `too-large` is not reported here: the size is. */
-export function imageInfo(path: unknown): Promise<ImageInfo> {
-  return read(path, false, IMAGE_PREVIEW_MAX_BYTES) as Promise<ImageInfo>
+export function imageInfo(path: unknown, within?: unknown): Promise<ImageInfo> {
+  return read(path, false, IMAGE_PREVIEW_MAX_BYTES, IMAGE_PREVIEW_MAX_PIXELS, within) as Promise<ImageInfo>
 }
 
 /** The file as a data URL, when it passes every check above. The two limits are parameters for
  *  the tests; the app uses the defaults. */
-export function imagePreview(path: unknown, maxBytes = IMAGE_PREVIEW_MAX_BYTES, maxPixels = IMAGE_PREVIEW_MAX_PIXELS): Promise<ImagePreview> {
-  return read(path, true, maxBytes, maxPixels) as Promise<ImagePreview>
+export function imagePreview(path: unknown, maxBytes = IMAGE_PREVIEW_MAX_BYTES, maxPixels = IMAGE_PREVIEW_MAX_PIXELS, within?: unknown): Promise<ImagePreview> {
+  return read(path, true, maxBytes, maxPixels, within) as Promise<ImagePreview>
 }
 
 /** The resolved path to hand the system viewer, or null when the path fails the checks: the same

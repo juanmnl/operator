@@ -165,9 +165,9 @@ declare global {
       onNeedsYouOpen?: (callback: (laneKey: string) => void) => () => void
       /** A local image's name and size, for a terminal link (lib/terminal-links). Main answers only
        *  for a regular file with an image extension (src/shared/image-preview). Electron only. */
-      imageInfo?: (path: string) => Promise<import('../shared/image-preview').ImageInfo>
+      imageInfo?: (path: string, within?: readonly (string | null | undefined)[]) => Promise<import('../shared/image-preview').ImageInfo>
       /** The same file as a data URL, when it is at most IMAGE_PREVIEW_MAX_BYTES. Electron only. */
-      imagePreview?: (path: string) => Promise<import('../shared/image-preview').ImagePreview>
+      imagePreview?: (path: string, within?: readonly (string | null | undefined)[]) => Promise<import('../shared/image-preview').ImagePreview>
       /** Open a local image in the system's default viewer. False when main refused the path or
        *  the viewer could not open it. Electron only. */
       imageOpenSystem?: (path: string) => Promise<boolean>

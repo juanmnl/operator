@@ -488,8 +488,9 @@ export function registerIpc(d: Deps): void {
     revealPath: async (path) => { shell.showItemInFolder(path) },
     // Terminal link previews. The checks are in image-preview.ts: a regular file with an image
     // extension, and for the bytes at most IMAGE_PREVIEW_MAX_BYTES.
-    imageInfo: (path) => imageInfo(path),
-    imagePreview: (path) => imagePreview(path),
+    // `within`: the folders the file has to be in for a read nobody clicked for (image-preview.ts).
+    imageInfo: (path, within) => imageInfo(path, within),
+    imagePreview: (path, within) => imagePreview(path, undefined, undefined, within),
     imageOpenSystem: async (path) => {
       const real = await imagePathForSystem(path)
       // `openPath` resolves to '' when the system opened the file, and to an error text otherwise.
