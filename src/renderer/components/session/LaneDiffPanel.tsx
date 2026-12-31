@@ -11,7 +11,7 @@ import { DiffBody, type DiffView } from './DiffBody'
 //
 // WHEN IT READS THE DIFF: when the tab is shown, when the lane finishes a turn, on Refresh, and
 // POLL_MS after the last read while the window has focus. Never while the tab is hidden, and never
-// two reads at once. The tab it replaces polled every 3 s and compared with HEAD (7c92bf9).
+// two reads of one lane at once. The tab it replaces polled every 3 s and compared with HEAD (7c92bf9).
 //
 // The owner mounts one per lane, path and base (`key`), so a read never answers for another. What
 // must outlive the tab is in `store` (lib/lane-diff).
@@ -40,7 +40,8 @@ export function LaneDiffPanel({ lane, path, branch, base, phase, visible, store 
   shownRef.current = shown
   const lastRef = useRef(last)
   const busy = useRef(false)
-  /** A turn ended during a read, which may have missed its last edits. */
+  /** Read once more after this one, which may have missed the last edits: a turn ended during it, or
+   *  it had started before this panel was shown. */
   const again = useRef(false)
   const endedAt = useRef(0)
   const timer = useRef(0)
@@ -55,7 +56,9 @@ export function LaneDiffPanel({ lane, path, branch, base, phase, visible, store 
     slowTimer.current = window.setTimeout(() => setReading(true), SLOW_MS)
     let failed: string | null = null
     try {
-      const diff = await window.operator.worktreeDiff(path, base)
+      const read = store.read(lane, JSON.stringify([path, base]), () => window.operator.worktreeDiff(path, base))
+      if (read.joined) again.current = true
+      const diff = await read.diff
       if (diff.error) failed = diff.error
       else {
         const before = lastRef.current

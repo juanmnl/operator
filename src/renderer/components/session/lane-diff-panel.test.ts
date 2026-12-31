@@ -228,6 +228,34 @@ describe('each lane keeps its own place', () => {
     expect(host.querySelector('[data-file]')!.getAttribute('data-file')).toBe('src/b0.ts')
   })
 
+  it('quick switches leave one read running for a lane, and one more follows it (Review #6475 L1)', async () => {
+    const done: Array<{ path: string; end: (d: WorktreeDiff) => void }> = []
+    answer = (path) => new Promise((end) => { done.push({ path, end }) })
+    await render()
+    for (const l of ['b', 'a', 'b', 'c', 'a']) await render({ lane: l, path: `/w/${l}` })
+    expect(reads.sort()).toEqual(['/w/a', '/w/b', '/w/c'])
+    // The read that was running may have started before the lane's last edits.
+    await act(async () => { done.find((d) => d.path === '/w/a')!.end(diffOf(1, 1, 'early')) })
+    expect(host.querySelector('[data-file]')!.getAttribute('data-file')).toBe('src/early0.ts')
+    expect(reads.filter((r) => r === '/w/a')).toHaveLength(2)
+    await act(async () => { done[done.length - 1].end(diffOf(1, 1, 'late')) })
+    expect(host.querySelector('[data-file]')!.getAttribute('data-file')).toBe('src/late0.ts')
+    expect(reads.filter((r) => r === '/w/a')).toHaveLength(2)
+  })
+
+  it('a lane whose base changed waits for its running read before the new one starts', async () => {
+    const ends: Array<() => void> = []
+    answer = () => new Promise((r) => { ends.push(() => r(diffOf(1))) })
+    await render()
+    await render({ base: 'develop' })
+    expect(reads).toHaveLength(1)
+    await act(async () => { ends[0]() })
+    expect(reads).toHaveLength(2)
+    expect(host.textContent).toContain('Reading the changes…')
+    await act(async () => { ends[1]() })
+    expect(host.querySelectorAll('[data-file]')).toHaveLength(1)
+  })
+
   it('a refresh keeps what is open, also when the diff has become large', async () => {
     await render()
     expect(openFiles()).toEqual(['src/f0.ts'])
