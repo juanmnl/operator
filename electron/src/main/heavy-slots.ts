@@ -114,7 +114,11 @@ while :; do
   # Whole seconds. A clock that cannot be read or went backwards ends the wait.
   __op_now=$(/bin/date +%s) || __op_now=
   case "$__op_now" in ''|*[!0-9]*) __op_state=late; break ;; esac
-  [ -n "$__op_start" ] || __op_start=$__op_now
+  if [ -z "$__op_start" ]; then
+    __op_start=$__op_now
+    # Said once, for a person who looks at the lane: until the slot is free the command prints nothing.
+    echo "[Operator] Waiting for a test/build slot (limit $__op_n at once), up to ${waitMax}s." >&2 || :
+  fi
   __op_waited=$((__op_now - __op_start))
   { [ "$__op_waited" -ge 0 ] && [ "$__op_waited" -lt ${waitMax} ]; } 2>/dev/null || { __op_state=late; break; }
   /bin/sleep ${pollSeconds} || { __op_state=late; break; }

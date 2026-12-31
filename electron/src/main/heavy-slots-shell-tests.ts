@@ -121,7 +121,7 @@ const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in $
       stub(`echo x >> ${shellQuote(join(root, 'attempts'))}; exit 75`, 1)
       const r = runSync('echo ran; exit 4', { ...opts, timeout: 30_000 })
       expect([r.status, r.stdout]).toEqual([4, 'ran\n'])
-      expect(r.stderr).toMatch(/^\[Operator\] No test\/build slot was free after \S+ \(limit 2 at once\); running anyway\.\n$/)
+      expect(r.stderr).toMatch(/^\[Operator\] Waiting for a test\/build slot \(limit \d at once\), up to \d+s\.\n\[Operator\] No test\/build slot was free after \S+ \(limit 2 at once\); running anyway\.\n$/)
       const attempts = readFileSync(join(root, 'attempts'), 'utf8').length / 2
       // `force_float` makes the comparison fail, which ends the wait at once instead of never.
       if (text.includes('force_float')) expect(attempts).toBe(1)
@@ -157,7 +157,7 @@ const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in $
       stub('exit 75', 1)
       const r = runSync('echo ran; exit 4', { ...startup(text), timeout: 30_000 })
       expect([r.status, r.stdout]).toEqual([4, 'ran\n'])
-      expect(r.stderr).toMatch(/^\[Operator\] No test\/build slot was free after \d+s .*running anyway\.\n$/)
+      expect(r.stderr).toMatch(/^\[Operator\] Waiting for a test\/build slot \(limit \d at once\), up to \d+s\.\n\[Operator\] No test\/build slot was free after \d+s .*running anyway\.\n$/)
     }, 60_000)
     it('really makes a failed special builtin end the shell', () => {
       for (const text of posix) {
@@ -178,7 +178,19 @@ const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in $
       const third = start('echo HELD third')
       await new Promise((r) => setTimeout(r, 1300))
       process.kill(-a.pid!, 'SIGKILL')
-      expect((await third).text()).toMatch(/^\[Operator\] Waited \d+s for a test\/build slot \(limit 2 at once\)\.\nHELD third/)
+      expect((await third).text()).toMatch(/^\[Operator\] Waiting for a test\/build slot \(limit 2 at once\), up to 300s\.\n\[Operator\] Waited \d+s for a test\/build slot \(limit 2 at once\)\.\nHELD third/)
+    })
+
+    it('says that it waits as soon as it does, and only once', async () => {
+      writeHeavyRunLimit(1, dir)
+      await hold()
+      const c = spawn(shell, argv('echo RAN'), { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      children.push(c)
+      let said = ''
+      c.stdout!.on('data', (d: Buffer) => { said += d }); c.stderr!.on('data', (d: Buffer) => { said += d })
+      await until(() => said.includes('\n'))
+      await new Promise((r) => setTimeout(r, 600)) // several more rounds
+      expect(said).toBe('[Operator] Waiting for a test/build slot (limit 1 at once), up to 300s.\n')
     })
 
     it('gives one slot to one of several that start together', async () => {
@@ -231,10 +243,10 @@ const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in $
       await hold()
       const r = runSync('echo ran; exit 4')
       expect([r.status, r.stdout]).toEqual([4, 'ran\n'])
-      expect(r.stderr).toMatch(/^\[Operator\] No test\/build slot was free after \d+s \(limit 1 at once\); running anyway\.\n$/)
+      expect(r.stderr).toMatch(/^\[Operator\] Waiting for a test\/build slot \(limit \d at once\), up to \d+s\.\n\[Operator\] No test\/build slot was free after \d+s \(limit 1 at once\); running anyway\.\n$/)
     })
 
-    it.each([[0, /^\[Operator\] Waited \d+s for a test\/build slot; the limit is now off\.\nHELD/], [2, /^\[Operator\] Waited \d+s for a test\/build slot \(limit 2 at once\)\.\nHELD/]])('lets a waiting command go when the setting changes to %d', async (next, said) => {
+    it.each([[0, /\n\[Operator\] Waited \d+s for a test\/build slot; the limit is now off\.\nHELD/], [2, /\n\[Operator\] Waited \d+s for a test\/build slot \(limit 2 at once\)\.\nHELD/]])('lets a waiting command go when the setting changes to %d', async (next, said) => {
       writeHeavyRunLimit(1, dir)
       await hold()
       let done = false
