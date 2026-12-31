@@ -457,3 +457,77 @@ Not seen running: this needs a working Operator lane that ends a turn on a quest
 
   Each was opened twice, 40 to 56 frames a time. Four tabs; six tabs are in the Chromium test
   only. I did not measure the old code in the app, so the figures before the fix are Review's.
+
+## Data wiring
+
+Date: 2026-12-31. Main (`c4e9611`) merged into the branch as `40531d2`; the wiring is `f79a8ad`.
+Not pushed. This follows Review #6540 of the process graph data.
+
+### What changed
+
+1. **Headline read** (`chat-store.ts` `listReportHeadlines`): returns the task through its ref
+   (`REPORT_TASK`), `branch`, `head` and `verdict`. The cut summary's alias was `head`, which is
+   now a column, so it is `lead`. Branch, commit and verdict are present only when recorded, and
+   a verdict only when it is `pass` or `changes`.
+2. **Type**: `ReportHeadline.verdict`.
+3. **Commit check** (`WorkPanel.tsx`): after each read of the reports the panel asks
+   `workMergedHeads` for the reports' commits, 1,000 a call (`MERGED_STEP`), and not while the
+   window is hidden; a check that falls due then runs when the window is shown. The panel is
+   mounted only while the tab is shown. A commit left out of the answer, an answer with `error`
+   and a failed call add nothing.
+4. **Review G2, wording.** The check is no longer a state: the `merged` state, its word
+   ("Merged") and its mark are removed, so a report filed after the last look always reads
+   "Report, not seen". On the card, beside the branch:
+
+   | Answer | Report's branch | Card |
+   |---|---|---|
+   | true | a branch that is not the base | "commit in local main" |
+   | true | the base, or none | nothing |
+   | false | any | "commit not in local main", title "A squash or rebase merge also reads this way" |
+   | missing, error | any | nothing |
+
+   The base name is the one main answers with; one that starts with `origin/` is shown without
+   "local".
+5. **Review G3**: a task with several reports opens the newest one from the task's own role;
+   with none from its own role, the newest of the others.
+6. **Card of a report**:
+   - "Report for" row with a chip to the task the report names, for every report of a task and
+     not only the one the task opens. The "Cited by" row and its wording for a report that no
+     task cites are unchanged, and a report with no task has no "Report for" row.
+   - "Verdict: pass" or "Verdict: changes" when recorded.
+   - The branch row reads "lane folder's branch `<branch>` · `<7 characters of the commit>`";
+     with a commit and no branch (detached), "lane folder's commit".
+
+### Tests
+
+- `electron/src/main/work-data.test.ts` (new, 7): the real store and a real repository. Seven
+  reports are written (by task id and by ref, with and without branch, commit and verdict),
+  read with `listReportHeadlines`, checked with `mergedHeads`, and the graph is built from that.
+  It covers points 1, 2, 4 and 5: a merged branch, the main checkout, a squash merge, an open
+  branch, a detached commit, a report with nothing recorded, a commit the repository does not
+  have, and a folder that is not a repository. With G2's branch condition and G3's own-role rule
+  removed, 2 of the 7 fail.
+- `chat-store.test.ts`: the key list, with and without the new fields.
+- `work-panel.test.ts` (point 3 and the card): 2,300 commits go out as 1,000, 1,000 and 300;
+  an answer with `error` and a call that throws say nothing; nothing is asked while the window
+  is hidden; the card's words for each row of the table; "Report for"; the verdict.
+- `work-graph.test.ts`: the table above, and the report a task opens.
+
+### Checks
+
+- The three typechecks pass.
+- Touched tests pass: renderer `work-graph` and `work-panel` (97); Electron `work-data`,
+  `chat-store`, `merged-heads` (65).
+- Full renderer suite, once, on the merged tree: 211 files, 3,600 tests, all pass. The Electron
+  suite was not run in full.
+- **Not seen running.** The data wiring was not opened in a running instance, in any theme. The
+  card's new rows are checked in the mounted tests only.
+
+### Open points
+
+- The spec on `operator/process-graph-spec` still describes a "Merged" state and mark. It should
+  be changed to the table above. I did not edit it.
+- Review G1 (any lane can file under another lane's task ref) is not fixed here. The tab limits
+  its effect: a task opens a report of its own role first.
+- The card says "local main" from the base name alone. It does not say when the local branch is
+  behind the remote (Review G6).
