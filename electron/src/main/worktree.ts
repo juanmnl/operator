@@ -840,8 +840,9 @@ async function nestedRegisteredWorktree(worktreePath: string, repo: string): Pro
   return { kind: 'clean' }
 }
 
-/** A walk of every folder for a `.git` that is not ours. `node_modules` and `target` are left out by
- *  name; other ignored folders are not, because a clone can be in one. There is no limit on how many
+/** A walk of every folder for a `.git` that is not ours, ignored folders too, because a clone can be in one.
+ *  Only `target` is left out by name. A clone in `node_modules` is part of the installed dependencies, so it
+ *  counts only when it holds something of its own: it went without a word (Review #6544 W7). There is no limit on how many
  *  entries it reads: with one, a worktree of more than 4,000 files could never be removed (Review #6533
  *  V2). It stops after the time a git command gets, and then the answer is unknown. */
 async function nestedCheckout(root: string): Promise<Nesting> {
@@ -859,16 +860,20 @@ async function nestedCheckout(root: string): Promise<Nesting> {
       for (const e of r.entries) {
         if (!e.isDirectory()) continue
         if (e.name === '.git') { if (r.dir !== root) checkouts.push(r.dir) }
-        else if (e.name !== 'node_modules' && e.name !== 'target') folders.push(join(r.dir, e.name))
+        else if (e.name !== 'target') folders.push(join(r.dir, e.name))
       }
     }
   }
-  const paths = checkouts.map((dir) => relative(root, dir)).sort()
+  const installed = (path: string) => path.split(sep).includes('node_modules')
+  const all = checkouts.map((dir) => relative(root, dir)).sort()
+  const paths = all.filter((path) => !installed(path))
   // Fails when it ignores none of them, and when it cannot say. Not `diffGit`, whose literal paths it rejects.
   const ignored = paths.length ? (await gitOk(root, ['-c', 'core.quotePath=false', 'check-ignore', '--', ...paths]) ?? '').split('\n') : []
-  for (let i = 0; i < paths.length; i += 8) {
-    const kept = await Promise.all(paths.slice(i, i + 8).map(async (path) => {
-      const why = ignored.includes(path) ? await keepsCheckout(join(root, path)) : 'that git does not ignore'
+  for (let i = 0; i < all.length; i += 8) {
+    const kept = await Promise.all(all.slice(i, i + 8).map(async (path) => {
+      // A published package can contain a `.git` folder that is not a repository.
+      if (installed(path) && !existsSync(join(root, path, '.git', 'HEAD'))) return null
+      const why = installed(path) || ignored.includes(path) ? await keepsCheckout(join(root, path)) : 'that git does not ignore'
       return why && `a nested checkout (${join(root, path, '.git')}) ${why}`
     }))
     const what = kept.find(Boolean)

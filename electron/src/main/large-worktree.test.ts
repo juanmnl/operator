@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll, afterEach, beforeAll } from 'vitest'
+import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -33,7 +33,7 @@ const seed = (files: number): string => {
     mkdirSync(at, { recursive: true })
     for (let f = 0; f < files / folders; f++) writeFileSync(join(at, `${f}.txt`), 'x')
   }
-  writeFileSync(join(dir, '.gitignore'), 'out/\n')
+  writeFileSync(join(dir, '.gitignore'), 'out/\nnode_modules/\n')
   git(dir, 'add', '-A')
   git(dir, 'commit', '-qm', 'seed')
   return dir
@@ -202,6 +202,30 @@ describe('a folder with another repository that holds something of its own', () 
     let stopped = 0
     await expect(wt.discardBranch(lane, repo, branch, NO_LANES, { stopLane: async () => { stopped++ } })).rejects.toThrow(/it contains a nested checkout/)
     expect([stopped, existsSync(lane), hasBranch()]).toEqual([0, true, true])
+  })
+})
+
+// Review #6544 W7.
+describe('a clone in node_modules', () => {
+  const at = join('node_modules', '@scope', 'patched')
+  beforeEach(newLane)
+
+  it('goes without a question when it holds nothing of its own, or is not a repository', async () => {
+    cloneInside(at)
+    mkdirSync(join(lane, 'node_modules', 'published', '.git'), { recursive: true })
+    expect(await entry()).toMatchObject({ auto: true, needsUnsavedConfirm: false })
+    await reap.removeWorktreeDurably(lane, repo)
+    expect(existsSync(lane)).toBe(false)
+  })
+
+  it('keeps the folder when it has a commit that is on no remote, or a change', async () => {
+    const clone = cloneInside(at)
+    writeFileSync(join(clone, 's.txt'), 'patched\n')
+    expect((await entry()).blocked).toContain(`${join(lane, at, '.git')}) with 1 uncommitted change`)
+    git(clone, 'commit', '-qam', 'patch')
+    expect(await entry()).toMatchObject({ auto: false, blocked: expect.stringContaining('with 1 commit that is on no remote') })
+    await expect(reap.removeWorktreeDurably(lane, repo)).rejects.toThrow(/with 1 commit that is on no remote/)
+    expect(git(clone, 'log', '-1', '--format=%s')).toBe('patch')
   })
 })
 
