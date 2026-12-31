@@ -901,6 +901,15 @@ async function hadAtCheckout(repo: string): Promise<string[]> {
   return [...new Set([at[1], ...[...tags].map((m) => m[1])])]
 }
 
+/** HEAD names a branch that does not exist yet, so there is no commit to ask about: a submodule whose
+ *  download was interrupted. A branch git has a record of but cannot read is not that. */
+async function noCommitYet(repo: string): Promise<boolean> {
+  if (await diffGitOk(repo, ['--git-dir=.', 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) != null) return false
+  const branch = await diffGitOk(repo, ['--git-dir=.', 'symbolic-ref', '--quiet', 'HEAD'])
+  if (!branch || existsSync(join(repo, branch))) return false
+  return !(await readFile(join(repo, 'packed-refs'), 'utf8').catch(() => '')).includes(` ${branch}\n`)
+}
+
 /** The submodules of a worktree with commits that none of their remotes has. Removing the worktree
  *  deletes git's record of it, `admin`, and the submodules' repositories are in there: the branch
  *  would then name a submodule commit that no longer exists (Review #6517 U2). Decided without the
@@ -912,7 +921,8 @@ export async function unpushedInSubmodules(admin: string): Promise<SubmoduleComm
   const found: SubmoduleCommits[] = []
   for (const repo of await submoduleRepos(modules)) {
     // `--all` includes the stash; HEAD is named because it is usually detached.
-    const count = (await diffGit(repo, ['--git-dir=.', 'rev-list', '--count', 'HEAD', '--all', '--not', '--remotes', ...await hadAtCheckout(repo)])).trim()
+    const from = await noCommitYet(repo) ? ['--all'] : ['HEAD', '--all']
+    const count = (await diffGit(repo, ['--git-dir=.', 'rev-list', '--count', ...from, '--not', '--remotes', ...await hadAtCheckout(repo)])).trim()
     if (!/^\d+$/.test(count)) throw new Error(`git gave no number of commits for ${repo}`)
     if (count !== '0') found.push({ name: relative(modules, repo), commits: Number(count) })
   }

@@ -255,3 +255,26 @@ describe('a submodule whose remote has a release tag on no branch', () => {
     expect((await counted())![0].commits).toBe(2)
   })
 })
+
+describe('a submodule repository without a commit (V3)', () => {
+  // `lane` has a second submodule repository in its record, as an interrupted download leaves it.
+  let other: string
+  beforeEach(() => {
+    other = join(git(lane, 'rev-parse', '--absolute-git-dir'), 'modules', 'other')
+    git(lane, 'init', '-q', '--bare', other)
+  })
+
+  it('needs no confirmation when it holds nothing', async () => {
+    expect((await entry()).needsUnsavedConfirm).toBe(false)
+    await reap.removeWorktreeDurably(lane, repo)
+    expect(existsSync(lane)).toBe(false)
+  })
+
+  it('counts commits it has on another branch, and is not taken for empty when its branch cannot be read', async () => {
+    const tree = git(other, 'hash-object', '-t', 'tree', '-w', '/dev/null')
+    git(other, 'update-ref', 'refs/heads/kept', git(other, 'commit-tree', tree, '-m', 'kept'))
+    expect((await facts()).submoduleCommits).toEqual([{ name: 'other', commits: 1 }])
+    writeFileSync(join(other, 'refs', 'heads', 'main'), 'broken\n')
+    expect((await facts()).submoduleCommits).toBeNull()
+  })
+})
