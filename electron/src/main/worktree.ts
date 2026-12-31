@@ -466,7 +466,7 @@ const diffGitOk = (cwd: string, args: string[], fetch = false): Promise<string |
 
 /** Settings that a download does not use, or that `readOnly` turns off. The files that an `include` names are
  *  listed with the rest, so they are looked at too. */
-const NOT_FOR_FETCH = /^((filter|diff|merge|lfs|alias|include|includeif)\..*|core\.(fsmonitor|untrackedcache|sparsecheckout|sparsecheckoutcone)|extensions\.(partialclone|worktreeconfig)|remote\..*\.(promisor|partialclonefilter))$/s
+const NOT_FOR_FETCH = /^((filter|diff|merge|lfs|alias|include|includeif)\..*|core\.fsmonitor|extensions\.(partialclone|worktreeconfig)|remote\..*\.(promisor|partialclonefilter))$/s
 
 /** Whether git may download the objects that a partial clone left out: only the Diff tab needs them, for the
  *  files as they were at the base. `false` when the repository is not a partial clone, `true` when it may, and
@@ -981,10 +981,15 @@ const askRepo = (repo: string, args: string[]): Promise<string> => diffGit(repo,
 const askRepoOk = (repo: string, args: string[]): Promise<string | null> => answerOrNull(askRepo(repo, args))
 
 /** Settings that name no program and no other file with settings: what `git clone`, `git submodule`,
- *  SwiftPM and common editors write. The part between the dots can be anything. */
+ *  SwiftPM and common editors write, and the ones that hold only a number, yes or no (Review of
+ *  worktree-loss-followups, Y1). The part between the dots can be anything. */
 const PLAIN_SETTING = new RegExp(`^(${[
   'core\\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|eol|longpaths|worktree)',
   'extensions\\.objectformat', 'user\\.(name|email|signingkey)', 'commit\\.gpgsign', 'pull\\.(rebase|ff)', 'push\\.(default|autosetupremote)',
+  'advice\\..*', 'gc\\.(auto|autodetach|autopacklimit)', 'fetch\\.(prune|prunetags|parallel|recursesubmodules|writecommitgraph)', 'tag\\.gpgsign',
+  'core\\.(abbrev|bigfilethreshold|commitgraph|compression|fscache|loosecompression|multipackindex|preloadindex|protecthfs|protectntfs|quotepath|sparsecheckout|sparsecheckoutcone|untrackedcache)',
+  'index\\.(skiphash|sparse|threads|version)', 'pack\\.(compression|threads)', 'rebase\\.(autosquash|autostash)', 'submodule\\.(fetchjobs|recurse)',
+  'lfs\\.repositoryformatversion', 'http\\.(.*\\.)?(sslverify|postbuffer|lowspeedlimit|lowspeedtime|maxrequests)',
   'remote\\.(pushdefault|.*\\.(url|pushurl|fetch|tagopt|prune|mirror|gh-resolved))', 'branch\\..*', 'submodule\\.(active|.*\\.(url|active))',
 ].join('|')})$`, 's')
 
@@ -1005,10 +1010,17 @@ async function plainSettings(cwd: string, where: string[]): Promise<Array<[strin
  *  `.git` that git itself would follow; and those of the repositories in its `.git/modules`. */
 async function onlyPlainSettings(dir: string, depth = 0): Promise<void> {
   if (depth > 10) throw new Error('it has more than 10 levels of submodules')
-  await plainSettings(dir, IN_CHECKOUT)
+  const settings = await plainSettings(dir, IN_CHECKOUT)
+  // Git reads the files of a submodule where its settings say they are. `IN_CHECKOUT` decides that only for
+  // the repository it is used in, so another place would be read here, a home folder too (the same review, Y2).
+  if (depth && settings.some(([name, value]) => name === 'core.worktree' && !samePath(resolvePath(repositoryOf(dir), value), dir))) {
+    throw new Error('its git settings have "core.worktree" for another folder than its own')
+  }
   await plainLinks(dir, IN_CHECKOUT, depth)
   if (depth === 0) await plainModules(join(dir, '.git'))
 }
+/** The repository of the checkout in `dir`: its `.git`, or the folder that a `.git` file names. */
+const repositoryOf = (dir: string): string => gitdirFromGitFile(regularFile(join(dir, '.git')) ?? '', dir) ?? join(dir, '.git')
 async function plainLinks(top: string, where: string[], depth: number): Promise<void> {
   for (const sub of await gitlinks(top, where)) {
     await onlyPlainSettings(join(top, sub), depth + 1).catch((e) => {

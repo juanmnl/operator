@@ -352,6 +352,30 @@ describe('a folder with another repository that holds something of its own', () 
       runsIt()
     })
 
+    // Review of worktree-loss-followups, Y1.
+    it('goes with the confirmation when its other settings hold only a number, yes or no', async () => {
+      const clone = cloneInside()
+      for (const [k, v] of [
+        ['advice.detachedHead', 'false'], ['gc.auto', '0'], ['fetch.prune', 'true'], ['fetch.recurseSubmodules', 'false'], ['core.abbrev', '12'], ['core.sparseCheckout', 'false'],
+        ['lfs.repositoryformatversion', '0'], ['http.sslVerify', 'false'], ['http.https://example.com/.sslVerify', 'false'],
+      ]) git(clone, 'config', k, v)
+      expect(await entry()).toMatchObject({ needsUnsavedConfirm: true, checkouts: ['out/clone'] })
+      expect((await reap.removeSelected([lane], [lane])).removed).toEqual([lane])
+    })
+
+    // The same review, Y2.
+    it('is refused when a submodule in it names another folder for its files', async () => {
+      const clone = cloneInside()
+      git(clone, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib!, 'sub')
+      git(clone, 'commit', '-qm', 'sub')
+      git(clone, 'push', '-q', 'origin', 'HEAD:refs/heads/with-other')
+      git(clone, 'fetch', '-q')
+      expect((await entry()).checkouts).toEqual(['out/clone'])
+      const elsewhere = mkdtempSync(join(SANDBOX, 'elsewhere-'))
+      git(join(clone, '.git', 'modules', 'sub'), 'config', '--file', 'config', 'core.worktree', elsewhere)
+      expect(await looked()).toContain('its git settings have "core.worktree" for another folder than its own')
+    })
+
     it.each([
       ['include.path', '../../more'], ['core.fsmonitor', './run.sh'], ['core.sshCommand', './run.sh'], ['core.hooksPath', 'hooks'], ['diff.x.textconv', './run.sh'],
       ['credential.helper', './run.sh'], ['url.ext::sh.insteadOf', 'https://'], ['remote.origin.uploadpack', './run.sh'], ['remote.origin.promisor', 'true'],
