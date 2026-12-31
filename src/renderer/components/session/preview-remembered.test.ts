@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
-import { click, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, storedView, storeView, type PanelHarness } from './preview-panel-harness'
+import { click, shownSource, sourceButton, installPanelGlobals, layOut, mountPanel, removePanelGlobals, settle, storedView, storeView, type PanelHarness } from './preview-panel-harness'
 
 // D8 of the Preview audit (2026-12-29): the device width, the pointer mode and the source went back to
 // Fit, Interact and Web after a window reload, and when the Preview moved to the other slot.
@@ -16,8 +16,7 @@ const LANES = { a: { reserved: 1423 }, b: { reserved: 1424 } }
 const lit = (label: string) => [...panel.host.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)?.style.color === 'var(--accent)'
 const width = () => ['Fit', '375', '768', '1280'].filter(lit)
 const mode = () => ['Interact', 'Annotate', 'Inspect'].filter(lit)
-// The test panel is narrow, where the second source reads `App` (`Electron app` on a wide bar).
-const source = () => ['Web', 'App'].filter(lit)
+const source = () => { const on = shownSource(panel.host); return on === 'electron' ? ['App'] : on === 'web' ? ['Web'] : [] }
 const frame = () => panel.host.querySelector('iframe')
 const mount = async (first = 'a') => { panel = await mountPanel(LANES, first) }
 /** The window reloads: the page's state is gone and localStorage is not. */
@@ -51,7 +50,7 @@ describe('D8: width, mode and source are remembered per lane', () => {
     await click(panel.button('Inspect'))
     await reload()
     expect(mode()).toEqual(['Inspect'])
-    await click(panel.button('App'))
+    await click(sourceButton(panel.host, 'electron'))
     await settle()
     await reload()
     expect(source()).toEqual(['App'])
@@ -76,7 +75,7 @@ describe('D8: width, mode and source are remembered per lane', () => {
     await mount()
     await click(panel.button('768'))
     await click(panel.button('Annotate'))
-    await click(panel.button('App'))
+    await click(sourceButton(panel.host, 'electron'))
     await panel.setLane('b')
     expect([width(), mode(), source()]).toEqual([['375'], ['Inspect'], ['Web']])
     expect(frame()!.style.width).toBe('375px')

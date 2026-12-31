@@ -16,7 +16,7 @@ import { hideLayersOver, runTileLoop, swallowWheel, withTimeout } from '../../li
 import type { ToastMessage } from '../Toast'
 import { PANEL_SUBHEAD_H } from '../../lib/chrome'
 import { formatPick, acceptPick } from '../../lib/preview-pick'
-import { toolbarTier, originChipLabel, addressText, scaleReadout, pointerMode, CONTROL_OFF_INK as OFF_INK, type ToolbarTier, type PointerMode } from '../../lib/preview-toolbar'
+import { fitBar, originChipLabel, addressText, scaleReadout, pointerMode, CONTROL_OFF_INK as OFF_INK, PATH_MIN_W, type BarControl, type PointerMode } from '../../lib/preview-toolbar'
 import { layoutGrid, gridInk, type GridSpec } from '../../../shared/layout-grid'
 import { GridSettingsBand } from './GridSettingsBand'
 import { PreviewEditPanel } from './PreviewEditPanel'
@@ -26,7 +26,7 @@ import { MediaButton, ZoomableImage } from '../ZoomableImage'
 import { useOverlayTokens } from '../../lib/overlay-tokens'
 import { PREVIEW_FRAME_NAME, PREVIEW_MESSAGE_TAG, previewFrameMessage } from '../../../shared/preview-frame'
 import { ElectronEmptyState, ElectronSourceControls, ElectronWindowChip, PreviewElectronCanvas, electronWindowItems, usePreviewElectron } from './PreviewElectron'
-import { PreviewMenu } from './PreviewMenu'
+import { PreviewMenu, type PreviewMenuItem } from './PreviewMenu'
 import { electronPhase, fitFrame } from '../../lib/preview-electron'
 
 // Live preview of the session's running app. The reserved/detected port is only a
@@ -213,6 +213,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // and never carried into the next lane: the panel is not mounted again when the lane changes.
   const [menu, setMenu] = useState<'windows' | 'more' | null>(null)
   useEffect(() => { setMenu(null) }, [storageKey])
+  const moreRef = useRef<HTMLButtonElement>(null)
   const windowChipRef = useRef<HTMLButtonElement>(null)
   /** Per session + port, so dismissing one stranger does not silence the next. */
   const [dismissedWarn, setDismissedWarn] = useState<number | null>(null)
@@ -292,7 +293,8 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   keepWebRef.current = keepWeb
   /** The component's own root, measured for the bar's layout (see lib/preview-toolbar). */
   const rootRef = useRef<HTMLDivElement>(null)
-  const [tier, setTier] = useState<ToolbarTier>('one')
+  // The Preview's own measured width: what `fitBar` decides the rows and the More menu from.
+  const [barW, setBarW] = useState(0)
 
   // --- Annotations: pin/box feedback over the preview, dispatched to the agent -----------
   const annKey = storageKey ? `main-${storageKey}` : null
@@ -461,15 +463,14 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
     measure()
     return () => ro.disconnect()
   }, [reach, source, electron.attachedId])
-  // The bar's tier, from the ROOT's width (the frame wrapper only exists while a server is up).
-  // A layout effect so the first paint already has the right rows. Stores the tier, not the
-  // width, so a drag re-renders only when a threshold is crossed.
+  // The bar's width, from the ROOT (the frame wrapper only exists while a server is up). A layout
+  // effect so the first paint already has the right rows.
   useLayoutEffect(() => {
     const el = rootRef.current
     if (!el) return
     const measure = () => {
-      const t = toolbarTier(el.clientWidth)
-      setTier((prev) => (prev === t ? prev : t))
+      const w = el.clientWidth
+      setBarW((prev) => (prev === w ? prev : w))
     }
     const ro = new ResizeObserver(measure)
     ro.observe(el)
@@ -503,7 +504,6 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
 
   /** What the origin chip says. Narrow drops `localhost` but NEVER the port — the port is the
    *  identity. An external target shows its host. */
-  const originLabel = originChipLabel(target.url, pick.port, tier)
 
   /** The pin, when it answers and `servers` does not list it: that list holds only what is attributed
    *  to the lane, so a pin on another port left the menu saying nothing answers. Not during a
@@ -600,7 +600,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
   // this bar's server picker and port editor (both drop over the stage), and whatever the parent
   // reports (a panel drag, whose mousemove overlay the view would swallow; the ⌘K palette; the
   // quit dialog). The iframe underneath keeps the page on screen meanwhile, and on close the view
-  // is re-placed at the stage's CURRENT rect before it shows. `tier` is a dependency because a
+  // is re-placed at the stage's CURRENT rect before it shows. `barW` is a dependency because a
   // change of rows moves the stage down or up.
   const hideInspect = inspectHidden || pickerOpen || editing || menu !== null
   useEffect(() => {
@@ -614,7 +614,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
       window.operator.previewInspectSetVisible?.(true)
     })
     return () => cancelAnimationFrame(id)
-  }, [box, preset, nativeHost, panelW, hideInspect, tier])
+  }, [box, preset, nativeHost, panelW, hideInspect, barW])
   // The inspector's floating card composes the note itself and beacons preview:pick with the payload
   // (message + element). We format it and hold it for the user in the pending-note card; nothing is
   // sent from here. The page can post this message on its own, so it is only accepted while Inspect
@@ -979,8 +979,73 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
     setDraft(null)
   }
 
+
+  // WHAT FITS (lib/preview-toolbar `fitBar`): one row or two, what is drawn on each, and what is in
+  // the More menu instead. A control is in exactly one of those places.
+  const chipLabels = { short: originChipLabel(target.url, pick.port, 'narrow'), long: originChipLabel(target.url, pick.port, 'one') }
+  const notesText = `${notesHere.length > 0 ? ` ${notesHere.length}` : ''}${notesElsewhere > 0 ? ` +${notesElsewhere}` : ''}`
+  const gridOffered = !!(grid && onGridToggle)
+  const redlinesOffered = !!(redlines && onRedlinesToggle)
+  const fit = fitBar({
+    // Before the first measure: wide, so nothing is put in a menu for one frame.
+    width: barW || 4000, source, electronProject: electron.port != null, chip: chipLabels,
+    root: !!pathInput && !liveVisit, retry: false,
+    modes: onDispatch ? { notes: notesText } : null,
+    overlays: gridOffered || redlinesOffered ? { grid: gridOffered, redlines: redlinesOffered, paused: redlinesPaused } : null,
+    readout: readout || null,
+  })
+  const oneRow = fit.rows === 1
+  // A menu whose button is no longer on the bar (the panel was made wider, the app closed a window)
+  // is closed, so that it is not open again when the button comes back.
+  const menuGone = (menu === 'more' && fit.more.length === 0) || (menu === 'windows' && !(source === 'electron' && electron.targets.length > 1))
+  useEffect(() => { if (menuGone) setMenu(null) }, [menuGone])
+  const onBar = (c: BarControl) => fit.address.includes(c) || fit.tools.includes(c)
+  const originLabel = fit.chipLong ? chipLabels.long : chipLabels.short
+  // A control that has no page to act on keeps its place and loses its ink (`aria-disabled`); the
+  // bar's rows are the same with and without a page.
+  const canBack = !!liveVisit || canGoBack(history)
+  const back = () => {
+    // From a visit, back is the lane's own address: nothing is loaded from the history.
+    if (liveVisit) { leaveVisit(); return }
+    if (!canGoBack(history)) return
+    const h = goBack(history); setHistory(h); applyEntry(h)
+  }
+  const forward = () => { if (!canGoForward(history)) return; const h = goForward(history); setHistory(h); applyEntry(h) }
+  const openInBrowser = () => { if (display) window.operator.openExternal?.(display) }
+  const toRoot = () => { commitPath(''); setNonce((n) => n + 1) }
+  const shotTitle = pageUp
+    ? `Screenshot at ${electronLive ? 'the app window\u2019s size' : `${shotSize.w}×${shotSize.h}`}, saved to Downloads and copied`
+    : 'Screenshot (nothing is loaded)'
+  const moreItems: PreviewMenuItem[] = []
+  for (const c of fit.more) {
+    if (c === 'source') {
+      moreItems.push(
+        { kind: 'heading', label: 'Source' },
+        { kind: 'item', id: 'source-web', label: 'Web server', checked: source === 'web', onChoose: () => chooseSource('web') },
+        { kind: 'item', id: 'source-electron', label: 'Electron app', checked: source === 'electron', onChoose: () => chooseSource('electron') },
+        { kind: 'rule' },
+      )
+    } else if (c === 'back') moreItems.push({ kind: 'item', id: 'back', label: liveVisit ? 'Back to the lane\u2019s address' : 'Back', icon: 'back', disabled: !canBack, onChoose: back })
+    else if (c === 'forward') moreItems.push({ kind: 'item', id: 'forward', label: 'Forward', icon: 'forward', disabled: !canGoForward(history), onChoose: forward })
+    else if (c === 'shot') moreItems.push({ kind: 'item', id: 'shot', label: 'Screenshot', icon: 'camera', disabled: !pageUp || shooting, title: shotTitle, onChoose: () => { void takeScreenshot() } })
+    else if (c === 'open') moreItems.push({ kind: 'item', id: 'open', label: 'Open in browser', icon: 'external', disabled: !display, onChoose: openInBrowser })
+    else if (c === 'root') moreItems.push({ kind: 'item', id: 'root', label: 'Back to /', icon: 'root', onChoose: toRoot })
+    else if (c === 'widths') {
+      if (moreItems.length) moreItems.push({ kind: 'rule' })
+      moreItems.push({ kind: 'heading', label: 'Width' })
+      for (const w of PRESETS) moreItems.push({ kind: 'item', id: `width-${w.id}`, label: w.id === 'fit' ? 'Fit to panel' : `${w.id} px`, checked: preset === w.id, onChoose: () => changeView({ width: w.id }) })
+    } else if (c === 'overlays') {
+      if (moreItems.length) moreItems.push({ kind: 'rule' })
+      if (gridOffered) {
+        moreItems.push({ kind: 'item', id: 'grid', label: 'Grid', detail: '⌘\'', checked: !!grid?.on, disabled: !pageUp, onChoose: () => onGridToggle?.() })
+        moreItems.push({ kind: 'item', id: 'grid-settings', label: grid?.editing ? 'Close grid settings' : 'Grid settings', checked: false, disabled: !pageUp, onChoose: () => onGridEditingChange?.(!grid?.editing) })
+      }
+      if (redlinesOffered) moreItems.push({ kind: 'item', id: 'redlines', label: redlinesPaused ? 'Redlines (paused while annotating)' : 'Redlines', detail: '⌘⇧\'', checked: !!redlines?.on, disabled: !pageUp, onChoose: () => onRedlinesToggle?.() })
+    }
+  }
+
   return (
-    <div ref={rootRef} style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+    <div ref={rootRef} data-preview-panel style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
       {/* A note's screenshot at full size. Renderer DOM, so only while no native view is up: it is
           opened from the Annotate card, and Annotate always keeps the iframe. */}
       {enlarged && (
@@ -1023,14 +1088,14 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           </div>
         </div>
       )}
-      {/* THE BAR — an address group, then a tools group, in that order at every width. `tier`
-          decides only whether they share a row. `position: relative` so the picker and the port
+      {/* THE BAR — an address group, then a tools group, in that order at every width. `fitBar`
+          decides whether they share a row, and what each holds. `position: relative` so the picker and the port
           editor anchor to the bar and not to whichever slot holds it: in the side panel the
           nearest positioned box starts above the panel's own tab row. */}
       <div style={{ position: 'relative', flexShrink: 0, borderBottom: '1px solid var(--border)' }}>
-      <div style={{ display: 'flex', flexDirection: tier === 'one' ? 'row' : 'column' }}>
+      <div data-preview-bar={fit.rows} style={{ display: 'flex', flexDirection: oneRow ? 'row' : 'column' }}>
       {/* THE ADDRESS GROUP */}
-      <div style={{ ...barRow, flex: tier === 'one' ? 1 : undefined }}>
+      <div data-preview-row="address" style={{ ...barRow, flex: oneRow ? 1 : undefined }}>
         {/* Back, forward, reload — and the two arrows walk OPERATOR'S OWN address history, not the app's.
             The preview is cross-origin so the iframe's history is unreadable, and the tooltip
             says so rather than looking like a browser control that silently behaves differently.
@@ -1038,25 +1103,21 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
         {/* None of the three on the Electron source: the arrows walk web addresses, and Reload would
             reload the web page that is not shown (audit D7). */}
         {source === 'web' && <span style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
-          <button
-            onClick={() => {
-              // From a visit, back is the lane's own address: nothing is loaded from the history.
-              if (liveVisit) { leaveVisit(); return }
-              const h = goBack(history); setHistory(h); applyEntry(h)
-            }}
+          {onBar('back') && <button
+            className="preview-ctl" onClick={back} aria-disabled={!canBack}
             title={liveVisit ? 'Back to the lane’s address' : "Back to the last address you opened here (not the app's own history)"}
-            style={{ ...navBtn, color: liveVisit || canGoBack(history) ? 'var(--fg-muted)' : 'var(--border)' }}
-           aria-label="Back"><ToolbarIcon name="back" /></button>
-          <button
-            onClick={() => { const h = goForward(history); setHistory(h); applyEntry(h) }}
+            style={{ ...navBtn, color: canBack ? 'var(--fg-muted)' : 'var(--border)' }}
+           aria-label="Back"><ToolbarIcon name="back" /></button>}
+          {onBar('forward') && <button
+            className="preview-ctl" onClick={forward} aria-disabled={!canGoForward(history)}
             title="Forward to the next address you opened here (not the app's own history)"
             style={{ ...navBtn, color: canGoForward(history) ? 'var(--fg-muted)' : 'var(--border)' }}
-           aria-label="Forward"><ToolbarIcon name="forward" /></button>
-          <button onClick={() => setNonce((n) => n + 1)} title="Reload" aria-label="Reload" style={navBtn}><ToolbarIcon name="reload" /></button>
+           aria-label="Forward"><ToolbarIcon name="forward" /></button>}
+          <button className="preview-ctl" onClick={() => setNonce((n) => n + 1)} title="Reload" aria-label="Reload" style={navBtn}><ToolbarIcon name="reload" /></button>
         </span>}
 
         {/* Web server or Electron app: only for a lane whose project is an Electron app. */}
-        <ElectronSourceControls state={electron} source={source} onSource={chooseSource} short={tier === 'narrow'} />
+        {onBar('source') && <ElectronSourceControls state={electron} source={source} onSource={chooseSource} short={!fit.sourceLong} />}
 
         {/* THE ELECTRON SOURCE'S OWN ROW: the window, in the place of the server chip and the path. */}
         {source === 'electron' && (
@@ -1109,7 +1170,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           placeholder="/"
           spellCheck={false}
           style={{
-            flex: 1, minWidth: 40,
+            flex: 1, minWidth: PATH_MIN_W,
             fontFamily: "'SF Mono', 'Fira Code', Menlo, monospace", fontSize: 11,
             color: 'var(--fg)', background: 'var(--overlay-subtle)',
             border: '1px solid transparent', borderRadius: 4, padding: '2px 6px', outline: 'none',
@@ -1118,22 +1179,42 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
         />
         {/* Back to the site root, without clearing the field by hand. Only when there is
             somewhere to go back to. */}
-        {pathInput && !liveVisit && (
-          <button onClick={() => { commitPath(''); setNonce((n) => n + 1) }} title="Back to /" aria-label="Back to /" style={navBtn}><ToolbarIcon name="root" /></button>
+        {onBar('root') && (
+          <button className="preview-ctl" onClick={toRoot} title="Back to /" aria-label="Back to /" style={navBtn}><ToolbarIcon name="root" /></button>
         )}
         </>)}
         {/* THE SCREENSHOT. Disabled by ink, like back and forward, while there is no page. */}
-        <button
+        {onBar('shot') && <button
+          className="preview-ctl"
           onClick={() => { void takeScreenshot() }}
-          title={pageUp
-            ? `Screenshot at ${electronLive ? 'the app window\u2019s size' : `${shotSize.w}×${shotSize.h}`}, saved to Downloads and copied`
-            : 'Screenshot (nothing is loaded)'}
+          title={shotTitle}
           aria-label="Screenshot"
           aria-disabled={!pageUp || shooting}
           style={{ ...previewBtn, color: pageUp && !shooting ? 'var(--fg-muted)' : 'var(--border)', cursor: pageUp && !shooting ? 'pointer' : 'default' }}
-        ><ToolbarIcon name="camera" /></button>
-        {source === 'web' && <button onClick={() => display && window.operator.openExternal?.(display)} title="Open in browser" aria-label="Open in browser" style={previewBtn}><ToolbarIcon name="external" /></button>}
+        ><ToolbarIcon name="camera" /></button>}
+        {onBar('open') && <button className="preview-ctl" onClick={openInBrowser} title="Open in browser" aria-label="Open in browser" style={previewBtn}><ToolbarIcon name="external" /></button>}
+        {/* MORE: whatever `fitBar` left off the two rows at this width. Absent when all of it fits. */}
+        {fit.more.length > 0 && (
+          <button
+            ref={moreRef}
+            className="preview-ctl"
+            data-preview-more
+            onClick={() => setMenu((m) => (m === 'more' ? null : 'more'))}
+            title="More" aria-label="More" aria-haspopup="menu" aria-expanded={menu === 'more'}
+            style={{ ...previewBtn, color: menu === 'more' ? 'var(--accent)' : 'var(--fg-muted)' }}
+          ><ToolbarIcon name="more" /></button>
+        )}
       </div>
+
+        {menu === 'more' && fit.more.length > 0 && (
+          <PreviewMenu
+            name="More"
+            items={moreItems}
+            anchor={moreRef}
+            onClose={() => setMenu(null)}
+            style={{ top: PANEL_SUBHEAD_H + 2, right: 'var(--sp-4)' }}
+          />
+        )}
 
         {menu === 'windows' && source === 'electron' && electron.targets.length > 1 && (
           <PreviewMenu
@@ -1154,7 +1235,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               style={{ position: 'fixed', inset: 0, zIndex: 99 }}
             />
             <div data-no-drag data-preview-picker style={{
-              position: 'absolute', top: PANEL_SUBHEAD_H + 2, left: tier === 'narrow' ? 8 : 60, zIndex: 100,
+              position: 'absolute', top: PANEL_SUBHEAD_H + 2, left: fit.chipLong ? 60 : 8, zIndex: 100,
               width: 320, maxWidth: 'calc(100% - 16px)',
               background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 8,
               boxShadow: '0 8px 24px rgba(0,0,0,0.4)', overflow: 'hidden',
@@ -1172,7 +1253,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                 <button data-preview-pin-row onClick={() => { commitOverride(''); setPickerOpen(false) }} style={pickerRow}>
                   <StatusDot color="var(--color-success)" />
                   <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {storedTarget.url ? originChipLabel(storedTarget.url, null, tier) : `:${storedTarget.port}`}
+                    {storedTarget.url ? originChipLabel(storedTarget.url, null, fit.chipLong ? 'one' : 'narrow') : `:${storedTarget.port}`}
                   </span>
                   <span style={{ marginLeft: 'auto', flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--fg-muted)' }}>pinned</span>
                 </button>
@@ -1222,7 +1303,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
 
         {editing && (
         <div data-no-drag style={{
-          position: 'absolute', top: PANEL_SUBHEAD_H + 2, left: tier === 'narrow' ? 8 : 60, zIndex: 101,
+          position: 'absolute', top: PANEL_SUBHEAD_H + 2, left: fit.chipLong ? 60 : 8, zIndex: 101,
           background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 6, padding: 6,
         }}>
           <input
@@ -1242,23 +1323,21 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
           />
         </div>
       )}
-        {/* THE TOOLS GROUP — beside the address from ONE_ROW_MIN_W, its own row below that, and
-            allowed to wrap to a third line below TWO_ROW_MIN_W. Nothing collapses into a menu: a
-            menu drops over the stage, where the native inspect view would cover it, and it would
-            hide the toggles you flip while looking at the page. The reload lives once, in the
-            address group. */}
-        <div style={{
+        {/* THE TOOLS GROUP — beside the address group when all of both fits, under it otherwise.
+            Never a third line: what does not fit is in More (`fitBar`). The pointer modes and the
+            overlays keep their place when there is no page, without ink. */}
+        <div data-preview-row="tools" style={{
           ...barRow,
-          padding: tier === 'one' ? '0 8px 0 0' : '0 8px 0 12px',
-          ...(tier === 'narrow' ? { height: 'auto', flexWrap: 'wrap', rowGap: 0 } as const : {}),
+          padding: oneRow ? '0 8px 0 0' : '0 8px 0 12px',
         }}>
           {/* Device-width presets, then the scale when a preset is wider than the stage. The
               readout is text in both slots: the panel's width belongs to the user, and the
               preview never changes it. */}
-          {source === 'web' && <span style={toolGroup}>
-            {PRESETS.map((p) => (
+          {(onBar('widths') || onBar('readout')) && <span style={toolGroup}>
+            {onBar('widths') && PRESETS.map((p) => (
               <button
                 key={p.id}
+                className="preview-ctl" aria-pressed={preset === p.id}
                 onClick={() => changeView({ width: p.id })}
                 title={p.id === 'fit' ? 'Fit to panel' : `${p.id}px wide`}
                 style={{
@@ -1269,39 +1348,42 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
                 }}
               >{p.label}</button>
             ))}
-            {readout && (
+            {readout && onBar('readout') && (
               <span
+                data-preview-readout
                 title="Device width · scaled down to fit"
-                style={{ marginLeft: 6, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+                style={{ marginLeft: onBar('widths') ? 6 : 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--fg-muted)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
               >{readout}</span>
             )}
           </span>}
-          {onDispatch && pageUp && (
+          {onBar('modes') && (
             // POINTER MODE — exactly one. Inspect used to be a separate toggle, so Annotate and
             // Inspect could both be on: two click-capturing layers, the native one covering the
             // pins. Inspect embeds an Operator-owned webview with a DOM inspector (cross-origin
             // blocks this in the iframe), so its segment exists only while there is a page.
             <span style={{ ...toolGroup, marginLeft: 'auto' }}>
               <span style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 6, padding: 1 }}>
-                {POINTER_MODES.filter((m) => m.id !== 'inspect' || pageKey).map((m) => {
-                  const on = mode === m.id
+                {POINTER_MODES.map((m) => {
+                  const on = pageUp && mode === m.id
+                  const off = !pageUp || (m.id === 'inspect' && !pageKey)
                   return (
                     <button
                       key={m.id}
-                      onClick={() => setPointerMode(m.id)}
-                      title={m.id === 'annotate' && annotations.length > 0
+                      className="preview-ctl" aria-pressed={on} aria-disabled={off}
+                      onClick={() => { if (!off) setPointerMode(m.id) }}
+                      title={off ? `${m.label} (nothing is loaded)` : m.id === 'annotate' && annotations.length > 0
                         ? `${m.title}. ${notesHere.length} ${notesHere.length === 1 ? 'note' : 'notes'} on this page, ${notesElsewhere} on other pages`
                         : m.title}
                       style={{
                         height: 20, padding: '0 8px', border: 'none', borderRadius: 5,
                         background: on ? 'var(--overlay-subtle)' : 'transparent',
-                        cursor: 'pointer', outline: 'none', fontFamily: 'var(--font-body)', fontSize: 10, fontWeight: 600,
-                        color: on ? 'var(--accent)' : OFF_INK,
+                        cursor: off ? 'default' : 'pointer', outline: 'none', fontFamily: 'var(--font-body)', fontSize: 10, fontWeight: 600,
+                        color: off ? 'var(--border)' : on ? 'var(--accent)' : OFF_INK,
                       }}
                     >
                       {m.label}{m.id === 'annotate' && notesHere.length > 0 ? ` ${notesHere.length}` : ''}
                       {m.id === 'annotate' && notesElsewhere > 0 && (
-                        <span data-notes-elsewhere style={{ color: OFF_INK }}> +{notesElsewhere}</span>
+                        <span data-notes-elsewhere style={{ color: off ? 'var(--border)' : OFF_INK }}> +{notesElsewhere}</span>
                       )}
                     </button>
                   )
@@ -1309,34 +1391,37 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, onV
               </span>
             </span>
           )}
-          {((grid && onGridToggle) || (redlines && onRedlinesToggle)) && pageUp && (
+          {onBar('overlays') && (
             // OVERLAYS, after a hairline: any combination, in any pointer mode, and never a
             // click-catcher. `Grid` shows or hides it and the caret opens its settings band under this
             // row; `Redlines` measures the live page (hover, or ⌥-click an element to measure from).
-            <span style={{ ...toolGroup, marginLeft: onDispatch ? undefined : 'auto' }}>
+            <span style={{ ...toolGroup, marginLeft: onBar('modes') ? undefined : 'auto' }}>
               <span style={{ width: 1, height: 14, background: 'var(--border)', margin: '0 8px' }} />
               {grid && onGridToggle && (
                 <>
                   <button
-                    onClick={onGridToggle}
-                    title={`${grid.on ? 'Hide' : 'Show'} the layout grid (⌘')`}
-                    style={{ ...overlayBtn, color: grid.on ? 'var(--accent)' : OFF_INK }}
+                    className="preview-ctl" aria-pressed={pageUp && grid.on} aria-disabled={!pageUp}
+                    onClick={() => { if (pageUp) onGridToggle() }}
+                    title={pageUp ? `${grid.on ? 'Hide' : 'Show'} the layout grid (⌘')` : 'Grid (nothing is loaded)'}
+                    style={{ ...overlayBtn, cursor: pageUp ? 'pointer' : 'default', color: !pageUp ? 'var(--border)' : grid.on ? 'var(--accent)' : OFF_INK }}
                   >Grid</button>
                   <button
-                    onClick={() => onGridEditingChange?.(!grid.editing)}
+                    className="preview-ctl" aria-disabled={!pageUp}
+                    onClick={() => { if (pageUp) onGridEditingChange?.(!grid.editing) }}
                     title={grid.editing ? 'Close grid settings' : 'Grid settings'}
                     aria-label={grid.editing ? 'Close grid settings' : 'Grid settings'}
-                    style={{ ...overlayBtn, padding: '2px 4px', display: 'flex', alignItems: 'center', alignSelf: 'center', height: 18, color: grid.on ? 'var(--accent)' : OFF_INK }}
+                    style={{ ...overlayBtn, padding: '2px 4px', display: 'flex', alignItems: 'center', alignSelf: 'center', height: 18, cursor: pageUp ? 'pointer' : 'default', color: !pageUp ? 'var(--border)' : grid.on ? 'var(--accent)' : OFF_INK }}
                   ><ToolbarIcon name={grid.editing ? 'caret-up' : 'caret-down'} /></button>
                 </>
               )}
               {redlines && onRedlinesToggle && (
                 <button
-                  onClick={onRedlinesToggle}
-                  title={redlinesPaused
+                  className="preview-ctl" aria-pressed={pageUp && redlines.on} aria-disabled={!pageUp}
+                  onClick={() => { if (pageUp) onRedlinesToggle() }}
+                  title={!pageUp ? 'Redlines (nothing is loaded)' : redlinesPaused
                     ? 'Redlines pause while annotating. Switch to Interact or Inspect to measure.'
                     : `${redlines.on ? 'Hide' : 'Show'} redlines — hover to measure, ⌥-click an element to measure from it (⌘⇧')`}
-                  style={{ ...overlayBtn, color: redlines.on ? 'var(--accent)' : OFF_INK }}
+                  style={{ ...overlayBtn, cursor: pageUp ? 'pointer' : 'default', color: !pageUp ? 'var(--border)' : redlines.on ? 'var(--accent)' : OFF_INK }}
                 >
                   Redlines
                   {redlinesPaused && (

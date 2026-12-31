@@ -223,8 +223,7 @@ describe('L1: nothing from a visit is stored except through Keep', () => {
 })
 
 describe('L2: the Electron source and a visit', () => {
-  // The test panel is narrow, where the second source reads `App`.
-  const sourceButton = (label: string) => [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!
+  const sourceButton = (label: 'Web' | 'App') => host.querySelectorAll<HTMLButtonElement>('[data-preview-source] button')[label === 'Web' ? 0 : 1]
   /** The web source draws the frame; the Electron source, with no window attached, does not. */
   const onWeb = () => host.querySelector('iframe') !== null
   const twoLanes = () => {

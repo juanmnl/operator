@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
-import { click, installPanelGlobals, layOut, mountPanel, press, removePanelGlobals, settle, storeView, wait, type PanelHarness } from './preview-panel-harness'
+import { click, installPanelGlobals, layOut, mountPanel, press, removePanelGlobals, resizePanel, settle, sourceButton, storeView, wait, type PanelHarness } from './preview-panel-harness'
 import { electronTiming } from './PreviewElectron'
 
 // THE ELECTRON SOURCE'S ROW AND STATES, in the real panel held as DashboardView holds it (one panel,
@@ -114,6 +114,8 @@ describe('the row of the Electron source', () => {
     main.windows = { 't-a': [win('w1')] }
     storeView('a', { source: 'web' })
     panel = await mountPanel(LANES, 'a')
+    // Wide enough for all of them to be on the bar.
+    await resizePanel(603)
     for (const label of ['Back', 'Forward', 'Reload', 'Open in browser']) expect(q(`button[aria-label="${label}"]`), label).not.toBeNull()
     expect(q('[data-electron-chip]')).toBeNull()
     expect(panel.host.innerHTML).not.toMatch(/\bsession\b/i)
@@ -143,10 +145,10 @@ describe('N1: an attach under way is said to be that', () => {
   it('after a while it offers Retry, which asks for the window again', async () => {
     main.windows = { 't-a': [win('w1', 'Grid app')] }
     main.held = true
-    electronTiming.slowMs = 80
+    electronTiming.slowMs = 600
     panel = await mountPanel(LANES, 'a')
     expect(q('[data-electron-retry]')).toBeNull()
-    await wait(140)
+    await wait(700)
     expect(text()).toContain('This is taking longer than')
     expect(q('[data-electron-retry="bar"]')).not.toBeNull()
     await click(q('[data-electron-retry="page"]')!)
@@ -325,14 +327,14 @@ describe('leaving while a window is being attached', () => {
     main.windows = { 't-a': [win('w1', 'Grid app')] }
     main.held = true
     panel = await mountPanel(LANES, 'a')
-    await click(panel.button('Web'))
+    await click(sourceButton(panel.host, 'web'))
     await settle()
     expect(panel.frameSrc()).toBe('http://localhost:1423')
     expect(q('[data-electron-chip]')).toBeNull()
     await main.finish.w1()
     expect(main.attached).toBeNull()
     main.held = false
-    await click(panel.button('App'))
+    await click(sourceButton(panel.host, 'electron'))
     await settle()
     expect(main.asked).toEqual(['w1', 'w1'])
     expect(chip().dataset.electronChip).toBe('attached')

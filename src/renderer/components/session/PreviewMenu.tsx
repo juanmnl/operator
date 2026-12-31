@@ -60,7 +60,7 @@ export function PreviewMenu({ name, items, onClose, anchor, style }: {
   return (
     <>
       {/* Click-away. Marked no-drag: it sits inside the panel's DragRegion band. */}
-      <div data-no-drag onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 99 }} />
+      <div data-no-drag data-preview-menu-away onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 99 }} />
       <div
         ref={box}
         role="menu"
