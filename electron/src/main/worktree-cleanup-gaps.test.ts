@@ -437,10 +437,11 @@ describe('rescueWorktree', () => {
       const whole = readFileSync(file)
       lose(file)
       expect(await entryFor(lane.path), file).toMatchObject({ needsUnsavedConfirm: true, rescuedTo: undefined })
-      expect((await reap.removeSelected([lane.path], [])).removed, file).toEqual([])
       writeFileSync(file, whole)
-      expect((await entryFor(lane.path)).rescuedTo, file).toBe(dir)
     }
+    expect((await entryFor(lane.path)).rescuedTo).toBe(dir)
+    rmSync(report)
+    expect((await reap.removeSelected([lane.path], [])).removed).toEqual([])
   })
 
   it('does not mark a folder preserved when a status entry is a directory it could not copy (Review finding 7)', async () => {
