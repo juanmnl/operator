@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FILES_WITHOUT_SLOT, HEAVY_SCRIPT, HEAVY_TOOLS, heavyKind, isHeavyCommand, PREFILTER, type HeavyDeps, type PackageInfo } from './heavy-run'
+import { FILES_WITHOUT_SLOT, HEAVY_SCRIPT, HEAVY_TOOLS, heavyKind, isHeavyCommand, MATCH_MAX_MS, PREFILTER, type HeavyDeps, type PackageInfo } from './heavy-run'
 
 // Scripts copied from the projects the lanes work in, plus the shapes that must never match.
 const PACKAGES: Record<string, PackageInfo> = {
@@ -265,6 +265,42 @@ it('has a prefilter word in every pattern, so the shell stage never drops a matc
   for (const n of names) expect(has(n), n).toBe(true)
   // `npm t` is the one spelling without a word of its own.
   expect(has('npm t')).toBe(false)
+})
+
+// Review #6546, L1. Claude Code drops the hook after 10 s.
+describe('a line made of something unusual', () => {
+  const long = `/app/${'suite'.repeat(6)}.sh`
+  const read: HeavyDeps = { ...deps, readScript: () => 'npx vitest run\n' }
+  it('compares a pattern with many wildcards without trying every split', () => {
+    for (const [pattern, changed] of [['*'.repeat(40) + 'q', false], ['*s'.repeat(50_000) + 'q', false], ['*'.repeat(40) + '.sh', true], ['*u*t*s*t*e*.s?', true], ['s*suitesuite[a-z]*{.sh,.bash}', true], ['*suite.sh*x', false], [`suites*${'suite'.repeat(5)}.sh`, false], [`suite*${'suite'.repeat(5)}.sh`, true]] as const) {
+      expect([pattern.slice(0, 50), isHeavyCommand(`node -e '${pattern}'; bash ${long}`, '/app', read)]).toEqual([pattern.slice(0, 50), !changed])
+    }
+  })
+  it.each([
+    ['functions that repeat their arguments', Array.from({ length: 5 }, (_, i) => `f${i}() { f${i + 1} ${'"$@" '.repeat(200)}; }; `).join('') + 'f5() { echo; }; f0 a b; npm test'],
+    ['a value that doubles', `x=aaaaaaaaaaaaaaaa; ${'x=$x$x; '.repeat(40)}npm run $x`],
+  ])('gives up on %s', (_n, cmd) => { expect(isHeavyCommand(cmd, '/app', read)).toBe(false) })
+  it('stops in the middle of one long word', () => {
+    for (const word of [`"${'\\\\'.repeat(200_000)}"`, `a${'\\\\'.repeat(200_000)}`, `$(echo "${'\\\\'.repeat(200_000)}")`]) {
+      let n = 0
+      isHeavyCommand(`echo ${word}; npm test`, '/app', { ...read, now: () => n++ })
+      expect(n).toBeGreaterThan(100)
+      expect(n).toBeLessThan(MATCH_MAX_MS + 10)
+    }
+    expect(isHeavyCommand(`npm test #${'x'.repeat(1024 * 1024)}`, '/app', read)).toBe(false)
+  })
+  it('takes no slot when the time is up, wherever that happens', () => {
+    const cmd = `cd /app && node -e 'x'; bash -c 'npm test'; echo "$(ls "$(pwd)")"; f() { npx tsc -b; }; f; bash ${long}`
+    let calls = 0
+    expect(isHeavyCommand(cmd, '/app', { ...read, now: () => { calls++; return 0 } })).toBe(true)
+    expect(calls).toBeGreaterThan(10)
+    for (let late = 1; late < calls; late++) {
+      let n = 0
+      expect([late, isHeavyCommand(cmd, '/app', { ...read, now: () => (n++ < late ? 0 : MATCH_MAX_MS + 1) })]).toEqual([late, false])
+    }
+    // The next line starts with its own time.
+    expect(isHeavyCommand(cmd, '/app', read)).toBe(true)
+  })
 })
 
 it('names what runs with its own words only', () => {
