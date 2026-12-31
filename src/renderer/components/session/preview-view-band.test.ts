@@ -60,6 +60,30 @@ describe('opening and closing', () => {
     expect(document.activeElement).toBe(viewBtn())
   })
 
+  // Review #6494 P2: closing moves the focus to the View button, and the width field applied its
+  // text when it lost the focus.
+  it('Escape drops a width that was typed, or that Custom started from, and applies nothing', async () => {
+    storeView('b', { width: 900 })
+    panel = await mountPanel(LANES, 'a')
+    for (const typed of ['500', null]) {
+      await click(viewBtn())
+      await click(seg('Width', 'Custom'))
+      field()!.focus()
+      if (typed) await type(field()!, typed)
+      await press(field()!, 'Escape')
+      expect([band(), document.activeElement === viewBtn(), storedView('a')?.width ?? 'fit', frameW()], String(typed)).toEqual([null, true, 'fit', '100%'])
+    }
+    // On a stored custom width the first Escape puts the number back, and the second closes.
+    await panel.setLane('b')
+    await click(viewBtn())
+    field()!.focus()
+    await type(field()!, '500')
+    await press(field()!, 'Escape')
+    expect([band() !== null, field()!.value, storedView('b')!.width]).toEqual([true, '900', 900])
+    await press(field()!, 'Escape')
+    expect([band(), storedView('b')!.width]).toEqual([null, 900])
+  })
+
   it('a click in the page leaves it open', async () => {
     panel = await mountPanel(LANES, 'a')
     await click(viewBtn())

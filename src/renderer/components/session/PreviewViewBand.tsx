@@ -77,8 +77,11 @@ export function PreviewViewBand(props: ViewBandProps) {
     p.onViewChange({ width: id, rotated: false })
   }
   const fieldText = typing ?? (choice === 'custom' ? String(p.view.width) : '')
+  // Escape drops what was typed. Closing moves the focus to the View button, and the field applies
+  // its text when it loses the focus: this is set first, so that blur applies nothing.
+  const dropped = useRef(false)
   const apply = () => {
-    if (typing === null) return
+    if (typing === null || dropped.current) return
     const n = parseCustomWidth(typing)
     if (n === null) {
       // Put back, and marked until the next edit.
@@ -100,6 +103,8 @@ export function PreviewViewBand(props: ViewBandProps) {
         // In the width field Escape first abandons what was typed.
         if (e.target === fieldRef.current && typing !== null && choice === 'custom') { setTyping(null); setBad(false); e.stopPropagation(); return }
         e.stopPropagation()
+        dropped.current = true
+        setTyping(null); setBad(false)
         p.onClose()
       }}
       style={{
