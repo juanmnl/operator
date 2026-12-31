@@ -774,10 +774,8 @@ input[data-launch-brief]::placeholder {
 /* The Work tab: the running mark's centre dot is the only thing that moves. */
 @keyframes work-run-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 .work-run-dot { animation: work-run-pulse 2.4s ease-in-out infinite; }
-.work-scroll { scroll-behavior: smooth; }
 .work-node:focus { outline: none; }
 .work-btn:focus-visible, .work-chip:focus-visible, .work-row:focus-visible { outline: 1px solid var(--fg); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
   .work-run-dot { animation: none; }
-  .work-scroll { scroll-behavior: auto; }
 }

@@ -278,6 +278,10 @@ export class ArtifactStore {
         seen        INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS reports_seen ON reports (seen, id);
+      -- One project's reports, newest first (listReportHeadlines, the Work tab). Without it a
+      -- project with few reports scans the whole table. Created here, which runs at every open,
+      -- so a store made before the index gets it the next time the app starts.
+      CREATE INDEX IF NOT EXISTS reports_by_project ON reports (project_id, id);
       -- WORKTREE RELEASE ON EXIT: a lane called worktree_done while it was still running in the
       -- directory, so the removal waits for its pty to end. Main reads open rows when that pty
       -- exits, re-checks the directory, and writes the outcome. app_pid scopes a row to the run

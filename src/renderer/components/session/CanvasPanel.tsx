@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { ToolbarTabs } from '../ToolbarTabs'
 import { DragRegion } from '../DragRegion'
 import { TOOLBAR_BAND_H } from '../../lib/chrome'
@@ -36,6 +36,11 @@ export function CanvasPanel({ tabs, mode, onSelectMode, work, preview, design, a
   image?: ReactNode
 }) {
   const select = onSelectMode
+  const tabRow = useRef<HTMLDivElement>(null)
+  const shownTabs = tabs.join(' ')
+  useEffect(() => {
+    tabRow.current?.querySelector<HTMLElement>('[data-panel-tab-active="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [mode, shownTabs])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, background: 'var(--bg-terminal)' }}>
@@ -46,12 +51,17 @@ export function CanvasPanel({ tabs, mode, onSelectMode, work, preview, design, a
           the comment was never updated, so the file asserted an agreement that had stopped
           holding — which is why nobody caught two rules 8px apart by reading. */}
       <DragRegion data-toolbar-header="panel" style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 2, height: TOOLBAR_BAND_H, padding: '0 10px', boxSizing: 'border-box', borderBottom: '1px solid var(--border)' }}>
-        <ToolbarTabs
-          tabs={tabs.map((id) => ({ id, label: LABELS[id] }))}
-          active={mode}
-          onSelect={select}
-          dataAttr="data-panel-tab"
-        />
+        {/* The tabs can be wider than a narrow panel: six of them (Work, Design, Preview,
+            Artifacts, Diff, Image) need 392 px and the panel can be 360. The row then scrolls
+            sideways with no scrollbar, and the selected tab is brought into it. */}
+        <div ref={tabRow} data-panel-tab-row style={{ minWidth: 0, flex: '0 1 auto', overflowX: 'auto', scrollbarWidth: 'none' }}>
+          <ToolbarTabs
+            tabs={tabs.map((id) => ({ id, label: LABELS[id] }))}
+            active={mode}
+            onSelect={select}
+            dataAttr="data-panel-tab"
+          />
+        </div>
       </DragRegion>
       {/* A FLEX COLUMN, not a plain block. Every tab below asks for its height with `flex: 1`,
           which means nothing to a block parent — the tab then sizes to its CONTENT, grows past

@@ -612,6 +612,24 @@ describe('ArtifactStore — expiring unanswered dispatch requests', () => {
 
 // The Work tab's reads (dev/results/process-graph-spec-2026-12-30.md, build commit 2).
 describe('ArtifactStore — report headlines for the Work tab', () => {
+  it('a store made before the index on (project_id, id) gets it when it is opened, and the headline read uses it', () => {
+    const file = join(SANDBOX, 'artifacts-index.db')
+    // A store as an earlier release left it: the table and no index on the project.
+    const old = new Database(file)
+    old.exec(`CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, terminal_id TEXT NOT NULL, project_id TEXT, role_id TEXT, task_id TEXT, summary TEXT NOT NULL, artifacts TEXT NOT NULL DEFAULT '[]', seen INTEGER NOT NULL DEFAULT 0)`)
+    old.prepare('INSERT INTO reports (at, terminal_id, project_id, role_id, summary) VALUES (?, ?, ?, ?, ?)').run('2026-12-30T09:00:00.000Z', 't1', 'p1', 'code', 'kept')
+    old.close()
+    const s = new ArtifactStore(file)
+    expect(s.listReportHeadlines('p1', 10).map((r) => r.headline)).toEqual(['kept'])
+    s.close()
+    const db = new Database(file, { readonly: true })
+    expect((db.prepare(`PRAGMA index_list('reports')`).all() as Array<{ name: string }>).map((i) => i.name)).toContain('reports_by_project')
+    const plan = (db.prepare('EXPLAIN QUERY PLAN SELECT id, at, role_id, task_id, substr(summary, 1, 600) AS head FROM reports WHERE project_id = ? ORDER BY id DESC LIMIT ?').all('p1', 10) as Array<{ detail: string }>).map((r) => r.detail).join(' ')
+    expect(plan).toContain('reports_by_project')
+    expect(plan).not.toContain('TEMP B-TREE')
+    db.close()
+  })
+
   it('one project only, newest first, the first line of the summary and no artifact text', () => {
     const s = new ArtifactStore(join(SANDBOX, 'artifacts-headlines.db'))
     s.insertReport('2026-12-30T09:00:00.000Z', 't1', 'p1', 'research', null, '\n  The cause is in the collector  \nsecond line', JSON.stringify([{ name: 'a.md', content: 'ARTIFACT-TEXT' }]))
