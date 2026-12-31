@@ -202,7 +202,15 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
   const reveal = useCallback((key: string) => {
     const el = scroller.current
     if (!el) return
-    if (prefs.view === 'list') { find('data-work-row', key)?.scrollIntoView?.({ block: 'nearest' }); return }
+    if (prefs.view === 'list') {
+      // The scroller's own scrollTop, never `scrollIntoView`: that scrolls every ancestor as well.
+      const row = find('data-work-row', key)
+      if (!row) return
+      const v = el.getBoundingClientRect(), r = row.getBoundingClientRect()
+      if (r.top < v.top) el.scrollTop -= v.top - r.top
+      else if (r.bottom > v.bottom) el.scrollTop += r.bottom - v.bottom
+      return
+    }
     const r = layout.byKey.get(key)
     if (!r) return
     const top = WORK_HEAD_H + r.top, bottom = top + r.h
@@ -283,7 +291,7 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
   }, [])
   // After a selection made by keyboard or by a chip: the node, or the card, has the focus.
   useEffect(() => {
-    if (focusCard.current && cardOpen) { focusCard.current = false; focusNode.current = false; card.current?.focus(); return }
+    if (focusCard.current && cardOpen) { focusCard.current = false; focusNode.current = false; card.current?.focus({ preventScroll: true }); return }
     if (focusNode.current && selected) {
       focusNode.current = false
       reveal(selected)

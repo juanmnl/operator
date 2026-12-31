@@ -33,7 +33,7 @@ export function WorkReportView({ id, laneName, read, onBack }: {
     read(id).then((r) => { if (alive) setState(r ? { status: 'ok', report: r } : { status: 'missing' }) }, () => { if (alive) setState({ status: 'failed' }) })
     return () => { alive = false }
   }, [id, read, again])
-  useEffect(() => { back.current?.focus() }, [id])
+  useEffect(() => { back.current?.focus({ preventScroll: true }) }, [id])
   // "Read it again" removes itself when the read answers. The focus then falls to the page, and
   // Escape reaches nothing here: the view takes it. A click on the text leaves the focus on the
   // view for the same reason (it is focusable, and the nearest thing to the text that is).

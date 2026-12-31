@@ -38,8 +38,21 @@ export function CanvasPanel({ tabs, mode, onSelectMode, work, preview, design, a
   const select = onSelectMode
   const tabRow = useRef<HTMLDivElement>(null)
   const shownTabs = tabs.join(' ')
+  // The selected tab is brought into the row, and so is a tab that takes the keyboard focus.
+  // ONLY THE ROW'S OWN scrollLeft IS SET. `scrollIntoView` (and a `focus()` without
+  // `preventScroll`) scrolls every ancestor too, also one with `overflow: hidden`, and this runs
+  // while the panel is still outside the window on its way in: the whole app moved left for the
+  // length of the slide (Review #6538, V1).
+  const bringIntoRow = (tab: Element | null | undefined) => {
+    const row = tabRow.current
+    if (!row || !tab || row.scrollWidth <= row.clientWidth) return
+    const r = row.getBoundingClientRect(), t = tab.getBoundingClientRect()
+    if (t.left < r.left) row.scrollLeft -= r.left - t.left
+    else if (t.right > r.right) row.scrollLeft += t.right - r.right
+  }
   useEffect(() => {
-    tabRow.current?.querySelector<HTMLElement>('[data-panel-tab-active="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    bringIntoRow(tabRow.current?.querySelector('[data-panel-tab-active="true"]'))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, shownTabs])
 
   return (
@@ -53,8 +66,8 @@ export function CanvasPanel({ tabs, mode, onSelectMode, work, preview, design, a
       <DragRegion data-toolbar-header="panel" style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 2, height: TOOLBAR_BAND_H, padding: '0 10px', boxSizing: 'border-box', borderBottom: '1px solid var(--border)' }}>
         {/* The tabs can be wider than a narrow panel: six of them (Work, Design, Preview,
             Artifacts, Diff, Image) need 392 px and the panel can be 360. The row then scrolls
-            sideways with no scrollbar, and the selected tab is brought into it. */}
-        <div ref={tabRow} data-panel-tab-row style={{ minWidth: 0, flex: '0 1 auto', overflowX: 'auto', scrollbarWidth: 'none' }}>
+            sideways with no scrollbar, and the selected or focused tab is brought into it. */}
+        <div ref={tabRow} data-panel-tab-row onFocusCapture={(e) => bringIntoRow((e.target as Element).closest('[data-panel-tab]'))} style={{ minWidth: 0, flex: '0 1 auto', overflowX: 'auto', scrollbarWidth: 'none' }}>
           <ToolbarTabs
             tabs={tabs.map((id) => ({ id, label: LABELS[id] }))}
             active={mode}
