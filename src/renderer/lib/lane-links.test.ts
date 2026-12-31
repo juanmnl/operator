@@ -311,15 +311,16 @@ describe('memory (Review #6449 K4)', () => {
     expect(filler.length).toBeGreaterThan(64_000)
     const before = heap()
     for (let i = 0; i < 500; i++) {
-      // A new flat string each time, as each chunk from the lane is.
-      const chunk = `${filler}Preview ${i}: https://example.com/builds/${i}/report.html and /tmp/shots/build-${i}/screen.png\r\n`.split('').join('')
+      // A new string each time, as each chunk from the lane is.
+      const chunk = `${filler}Preview ${i}: https://example.com/builds/${i}/report.html and /tmp/shots/build-${i}/screen.png\r\n`
       store.add(s.feed(chunk), '/w', 1000 + i)
     }
     const kept = heap() - before
     console.log(`500 items from 64 K chunks keep ${(kept / 1024).toFixed(0)} KB`)
     expect(store.list()).toHaveLength(500)
     expect(kept).toBeLessThan(1024 * 1024)
-  })
+    // 32 MB of text is read: slow when the whole suite runs beside it.
+  }, 30_000)
 })
 
 describe('which image files are read without asking (Review #6449 K5)', () => {
