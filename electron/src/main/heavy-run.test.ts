@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FILES_WITHOUT_SLOT, HEAVY_SCRIPT, HEAVY_TOOLS, isHeavyCommand, PREFILTER, type HeavyDeps, type PackageInfo } from './heavy-run'
+import { FILES_WITHOUT_SLOT, HEAVY_SCRIPT, HEAVY_TOOLS, heavyKind, isHeavyCommand, PREFILTER, type HeavyDeps, type PackageInfo } from './heavy-run'
 
 // Scripts copied from the projects the lanes work in, plus the shapes that must never match.
 const PACKAGES: Record<string, PackageInfo> = {
@@ -265,4 +265,17 @@ it('has a prefilter word in every pattern, so the shell stage never drops a matc
   for (const n of names) expect(has(n), n).toBe(true)
   // `npm t` is the one spelling without a word of its own.
   expect(has('npm t')).toBe(false)
+})
+
+it('names what runs with its own words only', () => {
+  const kind = (cmd: string) => heavyKind(cmd, '/app', deps)
+  expect(kind('npx vitest run')).toBe('vitest')
+  expect(kind('npm run typecheck && npx vite build')).toBe('tsc+vite')
+  expect(kind('bash suite.sh /app')).toBe('vitest')
+  expect(kind('npm run test:node')).toBe('test')
+  expect(kind('npm run check:types')).toBeNull() // no such script here
+  expect(kind('npm test -- src/a.test.ts; npx tsc -b')).toBe('tsc')
+  expect(kind('ls')).toBeNull()
+  expect(kind('npm run e2e')).toBe('playwright')
+  for (const w of [...Object.keys(HEAVY_TOOLS), ...['type-check', 'check-types']]) expect(w).toMatch(/^[a-z0-9-]+$/)
 })

@@ -33,7 +33,7 @@ export function heavyHookProblem(exe, script, timeout = 30_000) {
     if (error) return `The heavy-run hook ended with an error. Look in ${ENTRY}. ${error.message}`
     let command
     try { command = JSON.parse(out).hookSpecificOutput.updatedInput.command } catch { /* not the answer */ }
-    if (command === `. '${dir}/wait.sh'\nnpx tsc --noEmit`) return null
+    if (command === `. '${dir}/wait.sh' tsc\nnpx tsc --noEmit`) return null
     return `The heavy-run hook gave a wrong answer to a sample typecheck: ${JSON.stringify(out)}. Look in ${ENTRY}, and in hookOutput in electron/src/main/heavy-slots.ts.`
   } finally {
     rmSync(dir, { recursive: true, force: true })

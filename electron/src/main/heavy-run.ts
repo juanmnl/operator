@@ -301,6 +301,8 @@ interface Context {
   inFile: boolean
   /** Commands that may still be judged, so that functions calling functions cannot take long. */
   budget: { left: number }
+  /** The heavy runs met so far, by the tool's name. */
+  found: string[]
 }
 
 /** The shell a piece of text runs in, as far as it is known. Changes while the text is read. */
@@ -316,11 +318,17 @@ interface Shell {
 /** A file that was written, with its text when that is known, or a test for the files a command may have changed. */
 type Change = { path: string; text: string | null } | { mayChange: (path: string) => boolean }
 
-/** Does this Bash command contain a full test, typecheck, build or Playwright run, and nothing that may
- *  keep running? Never throws. */
-export function isHeavyCommand(command: string, cwd: string, deps: HeavyDeps, background = false): boolean {
-  try { return classify(command, cwd, new Map(), { deps, depth: 0, named: false, background, inFile: false, budget: { left: 2000 } }) === 'heavy' } catch { return false }
+/** Which full test, typecheck, build or Playwright run this Bash command contains (`vitest`, `tsc+vite`), or
+ *  null when it has none or may keep running. The names are those in `HEAVY_TOOLS` and the first words in
+ *  `HEAVY_SCRIPT`, never text from the command. Never throws. */
+export function heavyKind(command: string, cwd: string, deps: HeavyDeps, background = false): string | null {
+  const found: string[] = []
+  try {
+    if (classify(command, cwd, new Map(), { deps, depth: 0, named: false, background, inFile: false, budget: { left: 2000 }, found }) !== 'heavy') return null
+    return [...new Set(found)].sort().join('+') || 'other'
+  } catch { return null }
 }
+export const isHeavyCommand = (command: string, cwd: string, deps: HeavyDeps, background = false): boolean => heavyKind(command, cwd, deps, background) !== null
 
 function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, ctx: Context, args: Shell['args'] = null, changes: Change[] = [], file: string | null = null): Verdict {
   const tokens = tokenize(src)
@@ -608,7 +616,9 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     if (!hasSub && !t.sub.includes('')) return 'other'
     // Without `run`, a project's own configuration can make Vitest watch.
     if (ctx.background && base === 'vitest' && !hasSub) return 'other'
-    return narrowed(hasSub ? args.slice(1) : args, t, PER_FILE_PROCESS.has(base))
+    const verdict = narrowed(hasSub ? args.slice(1) : args, t, PER_FILE_PROCESS.has(base))
+    if (verdict === 'heavy') ctx.found.push(base)
+    return verdict
   }
   /** The run's own arguments: is it still the full run? A run over some files ends soon, so it neither
    *  matches nor stops the rest of the line from matching. */
@@ -675,14 +685,20 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
       if (v !== 'heavy' && v !== 'quick') return 'stays'
       if (v === 'heavy') around = 'heavy'
     }
+    const before = ctx.found.length
     let inner = judge(body)
     // Everything in it ends by itself, and its name says that it is a full run (`build: node scripts/build.mjs`).
-    if (inner === 'quick' && HEAVY_SCRIPT.test(script)) inner = 'heavy'
+    if (inner === 'quick' && HEAVY_SCRIPT.test(script)) {
+      inner = 'heavy'
+      ctx.found.push(HEAVY_SCRIPT.exec(script)![1].replace(':', '-'))
+    }
     if (inner !== 'heavy') return inner === 'quick' ? around : 'stays'
     if (rest.some((a) => a !== null && stays(a))) return 'stays'
     // Arguments passed on to it can narrow it, or turn it into a watcher.
     const own = narrowed(rest, { not: /^(--debug|--help|-h|--list|--changed)$/, filesNarrow: true }, true)
-    return own === 'quick' ? around : own
+    if (own !== 'quick') return own
+    ctx.found.length = before
+    return around
   }
 
   /** `tokens[k]` is where the body of a function should start. Returns where it ends, or -1. */

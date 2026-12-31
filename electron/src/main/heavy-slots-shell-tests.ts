@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { MAX_SLOTS, prepareHeavySlots, readHeavyRunLimit, WAIT_MAX_SECONDS, waitScript, writeHeavyRunLimit } from './heavy-slots'
+import { heavyRunLog, MAX_SLOTS, prepareHeavySlots, readHeavyRunLimit, WAIT_MAX_SECONDS, waitScript, writeHeavyRunLimit } from './heavy-slots'
 import { shellQuote } from './shell-quote'
 
 /** Why the real locks cannot be tested here, or null. */
@@ -22,7 +22,8 @@ const noLock = ((): string | null => {
 
 const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in ${shell}`, () => {
   const wait = (waitMax: number, lockf?: string) => writeFileSync(join(dir, 'wait.sh'), waitScript(dir, { waitMax, pollSeconds: 0.1, lockf }))
-  const prefix = () => `. ${shellQuote(join(dir, 'wait.sh'))}\n`
+  const prefix = () => `. ${shellQuote(join(dir, 'wait.sh'))} tsc+vite\n`
+  const logged = () => readFileSync(heavyRunLog(dir), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>)
   let root: string
   let dir: string
   const children: ChildProcess[] = []
@@ -66,13 +67,37 @@ const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in $
       `(cd / && pwd) && cat <<'EOF' | head -2\nit's $x "q"\n  two\nthree\nEOF`,
       `echo "$# [$1] $0"; set -- a b; echo $#`,
       `true && { echo x; } || echo y; exit 3`,
-      `echo "\${__op_dir-unset} \${__op_n-unset} \${__op_state-unset} \${__op_i-unset} \${__op_start-unset} \${__op_parent-unset} \${__op_waited-unset}"`,
+      `echo "\${__op_dir-unset} \${__op_n-unset} \${__op_state-unset} \${__op_i-unset} \${__op_start-unset} \${__op_parent-unset} \${__op_waited-unset} \${__op_log-unset} \${__op_kind-unset} \${__op_bg-unset} \${__op_asked-unset}"`,
     ]
     for (const command of cases) {
       const plain = spawnSync(shell, ['-c', `eval ${shellQuote(command)}`], { encoding: 'utf8', cwd: root })
       const got = runSync(command)
       expect([got.status, got.stdout, got.stderr], command).toEqual([plain.status, plain.stdout, plain.stderr])
     }
+  })
+
+  it('logs a run that did not wait, and nothing of its command', () => {
+    stub('exit 0')
+    const before = Math.floor(Date.now() / 1000)
+    runSync('echo secret')
+    expect(logged()).toEqual([{ start: expect.any(Number), end: expect.any(Number), kind: 'tsc+vite', bg: 0, limit: 2, got: 'slot' }])
+    const [l] = logged()
+    expect(l.end).toBe(l.start)
+    expect(l.start).toBeGreaterThanOrEqual(before)
+    // Not one of the hook's words, and no word at all, which an older hook sends.
+    const at = shellQuote(join(dir, 'wait.sh'))
+    for (const args of [`'a"b' bg`, '']) spawnSync(shell, ['-c', `eval ${shellQuote(`. ${at} ${args}\necho ran`)}`], { cwd: root })
+    expect(logged().slice(1).map((x) => [x.kind, x.bg])).toEqual([['other', 1], ['other', 0]])
+    spawnSync(shell, ['-c', `eval ${shellQuote(`. ${at} e2e\necho ran`)}`], { cwd: root })
+    expect(logged().at(-1)!.kind).toBe('e2e')
+  })
+  it('runs the command when the log is missing or cannot be written, and does not make it', () => {
+    stub('exit 0')
+    chmodSync(heavyRunLog(dir), 0o400)
+    expect(runSync('echo ran; exit 5')).toMatchObject({ status: 5, stdout: 'ran\n', stderr: '' })
+    rmSync(join(root, 'logs'), { recursive: true, force: true })
+    expect(runSync('echo ran; exit 5')).toMatchObject({ status: 5, stdout: 'ran\n', stderr: '' })
+    expect(existsSync(join(root, 'logs'))).toBe(false)
   })
 
   it('does not claim a wait when only the clock moved', () => {
@@ -124,6 +149,7 @@ const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in $
       expect(r.stderr).toMatch(/^\[Operator\] Waiting for a test\/build slot \(limit \d at once\), up to \d+s\.\n\[Operator\] No test\/build slot was free after \S+ \(limit 2 at once\); running anyway\.\n$/)
       const attempts = readFileSync(join(root, 'attempts'), 'utf8').length / 2
       // `force_float` makes the comparison fail, which ends the wait at once instead of never.
+      expect(logged().at(-1)).toMatchObject({ got: 'late', limit: 2 })
       if (text.includes('force_float')) expect(attempts).toBe(1)
       else expect(attempts).toBeGreaterThan(1)
     }, 60_000)
@@ -139,6 +165,8 @@ const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in $
       ['a deleted limit file', () => rmSync(join(dir, 'limit'))],
       ['an unreadable limit file', () => chmodSync(join(dir, 'limit'), 0)],
       ['an empty limit file', () => writeFileSync(join(dir, 'limit'), '')],
+      ['no log', () => rmSync(join(root, 'logs'), { recursive: true, force: true })],
+      ['a log that cannot be written', () => chmodSync(heavyRunLog(dir), 0o400)],
       ['an odd limit file', () => writeFileSync(join(dir, 'limit'), 'x y\n')],
     ]
     const slots = (f: (path: string) => void) => { for (let i = 1; i <= MAX_SLOTS; i++) f(join(dir, `slot-${i}`)) }
@@ -179,6 +207,9 @@ const suite = (shell: string) => describe.runIf(existsSync(shell))(`wait.sh in $
       await new Promise((r) => setTimeout(r, 1300))
       process.kill(-a.pid!, 'SIGKILL')
       expect((await third).text()).toMatch(/^\[Operator\] Waiting for a test\/build slot \(limit 2 at once\), up to 300s\.\n\[Operator\] Waited \d+s for a test\/build slot \(limit 2 at once\)\.\nHELD third/)
+      const last = logged().at(-1)!
+      expect(last).toMatchObject({ got: 'slot', limit: 2 })
+      expect(Number(last.end) - Number(last.start)).toBeGreaterThan(0)
     })
 
     it('says that it waits as soon as it does, and only once', async () => {
