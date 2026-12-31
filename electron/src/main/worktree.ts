@@ -38,11 +38,12 @@ export function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
  *  lock that could make a lane's own commit fail, and downloads nothing: an older git does not know
  *  `GIT_NO_LAZY_FETCH`, and `GIT_ALLOW_PROTOCOL` stops it there. The settings are given with `-c`, which also
  *  reaches the git that `git status` starts in a submodule. `fetch` allows the download, for the Diff tab
- *  (`blockedFetch`). */
+ *  (`blockedFetch`), by the ways that git has itself: any other name in an address starts a program
+ *  `git-remote-<name>`. */
 export function readOnly(args: readonly string[], opts: { env?: Record<string, string>; fetch?: boolean } = {}): { args: string[]; env: NodeJS.ProcessEnv } {
   return {
     args: ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never', ...args],
-    env: gitEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...(opts.fetch ? {} : { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none' }), ...opts.env }),
+    env: gitEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...(opts.fetch ? { GIT_ALLOW_PROTOCOL: process.env.GIT_ALLOW_PROTOCOL ?? 'file:git:http:https:ssh' } : { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none' }), ...opts.env }),
   }
 }
 
@@ -481,8 +482,11 @@ async function blockedFetch(top: string, depth = 0): Promise<string | boolean> {
     if (fields[i] === 'local' || fields[i] === 'worktree') own.push([name, value.join('\n')])
   }
   if (!depth && !own.some(([name]) => /^(extensions\.partialclone|remote\..*\.promisor)$/s.test(name))) return false
-  // `<helper>::<address>` runs the program `git-remote-<helper>`.
-  const other = own.find(([name, value]) => !(isPlain(name, value) || NOT_FOR_FETCH.test(name)) || /^remote\..*\.(push)?url$/s.test(name) && /^[^/]*::/.test(value))
+  // `<helper>::<address>` runs the program `git-remote-<helper>`. Git takes a remote's name as an address too
+  // (Review #6606 G3).
+  const helper = (name: string, value: string) => /^remote\..*::/s.test(name)
+    || (name === 'extensions.partialclone' || /^remote\..*\.(push)?url$/s.test(name)) && /^[^/]*::/.test(value)
+  const other = own.find(([name, value]) => !(isPlain(name, value) || NOT_FOR_FETCH.test(name)) || helper(name, value))
   if (other) return other[0]
   if (depth > 10) return 'submodules'
   for (const sub of await gitlinks(top)) {

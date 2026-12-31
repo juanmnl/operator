@@ -154,6 +154,31 @@ describe('the Diff tab of a real partial clone', () => {
     expect(left(at)).toBe(0)
   })
 
+  // Review #6606 G3: a helper that is installed, here one that makes the file `ran`.
+  it.each<[string, string, Array<[string, string]>]>([
+    ['an address', 'remote.origin.url', [['remote.origin.url', 'zzh::x']]],
+    ['the scheme of an address', "transport 'zzh' not allowed", [['remote.origin.url', 'zzh://x/y']]],
+    ['the name of the partial clone\'s remote', 'extensions.partialclone', [['core.repositoryformatversion', '1'], ['extensions.partialClone', 'zzh::x']]],
+    ['the name of a remote', 'remote.zzh::x.promisor', [['remote.zzh::x.promisor', 'true']]],
+  ])('starts no download helper that %s names', async (_, says, settings) => {
+    const at = clone()
+    for (const k of ['promisor', 'partialclonefilter']) git(at, 'config', '--unset', `remote.origin.${k}`)
+    for (const [k, v] of [...settings, ...(says.includes('origin') || says.includes('transport') ? [['remote.origin.promisor', 'true']] : [])]) git(at, 'config', k, v)
+    const bin = mkdtempSync(join(SANDBOX, 'bin-'))
+    writeFileSync(join(bin, 'git-remote-zzh'), `#!/bin/sh\ntouch ${ran}\nexit 1\n`)
+    chmodSync(join(bin, 'git-remote-zzh'), 0o755)
+    const { PATH } = process.env
+    process.env.PATH = `${bin}:${PATH}`
+    try {
+      plainGit(at, 'diff', 'origin/start')
+      expect(didRun()).toBe(true)
+      expect((await wt.worktreeDiff(at, 'origin/start')).error).toContain(says)
+      expect(didRun()).toBe(false)
+    } finally {
+      process.env.PATH = PATH
+    }
+  })
+
   it.each<[string, (at: string) => void]>([
     ['core.sshcommand', (at) => git(at, 'config', 'core.sshCommand', './run.sh')],
     ['core.gitproxy', (at) => { writeFileSync(join(at, '.git', 'more'), '[core]\n\tgitProxy = ./run.sh\n'); git(at, 'config', 'include.path', 'more') }],
