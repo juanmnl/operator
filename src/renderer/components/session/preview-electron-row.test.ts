@@ -194,6 +194,11 @@ describe('P1: a lost connection can be retried', () => {
     expect(empty()).toBe('error')
     expect(chip().textContent).toBe('Disconnected')
     expect(text()).toContain('Disconnected from Grid app')
+    // Retry takes room on the row: at 360 the source control is in More while it is there.
+    await resizePanel(360)
+    expect([q('[data-preview-source]'), q('[data-preview-more]') !== null]).toEqual([null, true])
+    await resizePanel(426)
+    expect(q('[data-preview-source]')).not.toBeNull()
     // It stays lost over the next reads of the windows: no attach is asked for behind the user's back.
     await wait(2300)
     expect(main.asked).toEqual(['w1'])

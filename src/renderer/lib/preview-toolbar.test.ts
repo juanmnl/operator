@@ -182,6 +182,13 @@ describe('fitBar', () => {
     expect([labels(499, e), labels(500, e), labels(559, e), labels(560, e)]).toEqual(['', 'S', 'S', 'SC'])
   })
 
+  it('Retry beside the window chip takes room: at 360 the source control goes to More, and the chip keeps its minimum', () => {
+    const e = { electronProject: true, source: 'electron' as const }
+    expect(at(360, { ...e, retry: true })).toEqual([2, 'reload window shot', 'modes view', 'source', 'overlays'])
+    expect(fitBar(input({ width: 360, ...e, retry: true })).flexW).toBeGreaterThanOrEqual(WINDOW_CHIP_MIN_W)
+    expect(at(426, { ...e, retry: true })[3]).toBe('')
+  })
+
   it('a chip that names another host has one form', () => {
     expect(fitBar(input({ width: 603, chip: { short: 'example.com', long: 'example.com' } })).chipLong).toBe(false)
   })

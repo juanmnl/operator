@@ -88,7 +88,7 @@ export function PreviewViewBand(p: ViewBandProps) {
         p.onClose()
       }}
       style={{
-        flexShrink: 0, maxHeight: '60%', overflowY: 'auto', boxSizing: 'border-box',
+        flexShrink: 0, maxHeight: '60%', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box',
         display: 'flex', flexDirection: 'column', gap: 'var(--sp-4)',
         padding: 'var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-5)',
         borderBottom: '1px solid var(--border)',

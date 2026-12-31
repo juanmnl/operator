@@ -1000,10 +1000,13 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
   const notesText = `${notesHere.length > 0 ? ` ${notesHere.length}` : ''}${notesElsewhere > 0 ? ` +${notesElsewhere}` : ''}`
   const gridOffered = !!(grid && onGridToggle)
   const redlinesOffered = !!(redlines && onRedlinesToggle)
+  // Retry is drawn beside the window chip after a lost connection or a slow attach, and takes room.
+  const barPhase = electronPhase(electron)
+  const barRetry = source === 'electron' && (barPhase.kind === 'error' || (barPhase.kind === 'attaching' && barPhase.slow))
   const fit = fitBar({
     // Before the first measure: wide, so nothing is put in a menu for one frame.
     width: barW || 4000, source, electronProject: electron.port != null, chip: chipLabels,
-    root: !!pathInput && !liveVisit, retry: false,
+    root: !!pathInput && !liveVisit, retry: barRetry,
     modes: onDispatch ? { notes: notesText } : null,
     overlays: gridOffered || redlinesOffered ? { grid: gridOffered, redlines: redlinesOffered, paused: redlinesPaused } : null,
     readout: readout || null,

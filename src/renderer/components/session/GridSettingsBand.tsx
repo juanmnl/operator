@@ -86,7 +86,7 @@ export function GridSettings({ spec, pageW, savedTo, pageUp = true, onChange }: 
       <ColorGroup spec={spec} onChange={onChange} />
 
       {/* The column width is the number people tune for, so it sits in this row. */}
-      <span style={{ ...group, gap: 6, fontFamily: 'var(--font-mono)', fontSize: 10, whiteSpace: 'nowrap' }}>
+      <span style={{ ...group, columnGap: 6, fontFamily: 'var(--font-mono)', fontSize: 10 }}>
         <span style={{ color: 'var(--fg)', fontVariantNumeric: 'tabular-nums' }}>
           {layout.cols.length > 0 ? `${formatColumnWidth(layout.colW)} columns` : 'Columns don’t fit at this width'}
         </span>
@@ -309,8 +309,10 @@ function HexField({ value, onCommit }: { value: string | null; onCommit: (color:
 /** Same focus edge as the Preview's path field: an edge change on a 4px radius, no ring. */
 const FOCUS_EDGE = 'color-mix(in srgb, var(--accent) 45%, var(--border))'
 
+/** One group of the settings. At least a band high; in a narrow band its own items wrap (the four
+ *  fields take two lines at 360 px) instead of running past the panel's edge. */
 const group: React.CSSProperties = {
-  display: 'flex', alignItems: 'center', height: PANEL_SUBHEAD_H, flexShrink: 0,
+  display: 'flex', alignItems: 'center', flexWrap: 'wrap', rowGap: 'var(--sp-2)', minHeight: PANEL_SUBHEAD_H, minWidth: 0, maxWidth: '100%',
 }
 
 const inputBox: React.CSSProperties = {
