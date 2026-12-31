@@ -94,10 +94,10 @@ export function isTooLarge(p: ImagePreview | ImageInfo | null): p is ImageRefuse
   return !!p && !p.ok && (p.reason === 'too-large' || p.reason === 'too-many-pixels')
 }
 
-/** The one line a card or the panel shows for a refusal. */
 /** A file that is read only when the user asks: it is outside the folders of the lane. */
 export const IMAGE_OUTSIDE_TEXT = 'Not read: outside this lane’s\u00a0folder'
 
+/** The one line a card or the panel shows for a refusal. */
 export function imageRefusalText(p: ImageRefused): string {
   switch (p.reason) {
     case 'too-large': return `Too large to preview (limit ${formatBytes(p.limit ?? IMAGE_PREVIEW_MAX_BYTES)})`

@@ -48,6 +48,24 @@
 // text before the two, which is blanks for both in a list, because Claude Code draws the list
 // marker one frame earlier and then skips it with a cursor move). The captures and the count are
 // in lane-links-captures.test.ts.
+//
+// AN ADDRESS BEING TYPED IS DRAWN HALF-WRITTEN TOO, and it fits on its row. While a lane works,
+// Claude Code redraws the prompt box as the person types, so `> see https://e`, then
+// `> see https://example.org/r40/rep`, are each read as an address (Review #6469 M1: 13 pieces from
+// one message at 100 ms a key). Claude Code writes the addresses of its replies as hyperlinks and
+// the prompt box as plain text, so for PLAIN TEXT ONLY the store also drops a new address when a
+// later frame brings a longer one with the SAME TEXT BEFORE IT on its row (`FoundLink.before`).
+// Blanks count as the same text: a message that wraps in the prompt box has its second row
+// indented, and most of the pieces were read there. A list marker alone does not count, since
+// every item of a list has the same one: `- http://localhost:5061` then
+// `- http://localhost:5061/admin` are both kept as plain text too.
+//
+// The cost, all of it in plain text and only when the longer address comes in a later frame
+// within STREAM_MS and the shorter one is not drawn again in that frame: a program that prints
+// `Local: http://localhost:5061` and then `Local: http://localhost:5061/admin` keeps only the
+// longer one, and so does a list whose markers were drawn a frame earlier and skipped with a
+// cursor move, which leaves blanks before each address. Claude Code draws its replies' addresses
+// as hyperlinks, so its own lists are not affected.
 import { classifyLink, findLinksInText, type LinkTarget } from './terminal-links'
 
 /** What the scanner found: where it points, and whether it is a relative path still to resolve. */
@@ -65,10 +83,18 @@ export type FoundLink = (
   /** It and the text before it reached the right edge of its row, so it may be one drawing of
    *  an address that was still being written. */
   edge?: boolean
+  /** The text before it on its row, for an address read as plain text. Not set for a hyperlink,
+   *  whose text is not read, nor for a reading of an unfinished line. */
+  before?: string
 }
 
 /** The longest unfinished line kept. A longer one is read as it stands and started again. */
 export const LINE_MAX = 8192
+/** How much of the text before a plain-text address is kept to tell its place. */
+const BEFORE_MAX = 64
+/** Text before an address that is a list marker alone, which every item of a list shares. */
+const LIST_MARKER_RE = /^\s*(?:[-*+•·]|\d{1,3}[.)])\s+$/
+
 /** The longest OSC or other string sequence followed before it is given up as not one. */
 const SEQUENCE_MAX = 8192
 /** Rows an OSC 8 hyperlink may span before it is taken as never closed. */
@@ -217,7 +243,11 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
     const rowAtEdge = endsInText && atEdge(rowWidth)
     const links = findLaneLinksInText(text)
     // Reached the right edge: it began on the row before, or it ends this row at the edge.
-    for (const l of links) { l.found.frame = frame; l.found.edge = l.start < carried || (rowAtEdge && l.end === text.length) }
+    for (const l of links) {
+      l.found.frame = frame
+      l.found.edge = l.start < carried || (rowAtEdge && l.end === text.length)
+      l.found.before = text.slice(Math.max(0, l.start - BEFORE_MAX), l.start)
+    }
     // Does this row end inside an address that the next row may continue?
     const width = mayContinue ? rowWidth : 0
     const filled = endsInText && width >= cols - WRAP_SLACK && width <= cols
@@ -230,7 +260,7 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
     const open = cut && !dangling ? OPEN_PATH_RE.exec(last ? text.slice(last.end) : text) : null
     for (const l of links) {
       const was = provisional.get(l.start)
-      const found: FoundLink = final ? l.found : { ...l.found, provisional: true }
+      const found: FoundLink = final ? l.found : { ...l.found, provisional: true, before: undefined }
       if (final && was !== undefined && was !== l.found.uri && l.found.uri.startsWith(was)) found.replaces = was
       // The joined text begins with the address already listed above: not listed twice.
       if (joined && already !== null && l.start === 0 && l.found.uri === already) continue
@@ -510,7 +540,7 @@ export function createLaneLinkStore(max = LANE_LINKS_MAX): LaneLinkStore {
   // to the end, and the item to drop is the first one. No sorting on the way in.
   let items = new Map<string, LaneLink>()
   /** Addresses first seen a moment ago: the candidates for having been read half-written. */
-  let fresh: { key: string; url: string; frame: number; at: number | null; edge: boolean }[] = []
+  let fresh: { key: string; url: string; frame: number; at: number | null; edge: boolean; before: string | null }[] = []
   let newest: string | null = null
   let droppedCount = 0
   let cache: LaneLink[] | null = null
@@ -535,16 +565,19 @@ export function createLaneLinkStore(max = LANE_LINKS_MAX): LaneLinkStore {
   }
 
   /** Drop the addresses that `l` completes: first seen a moment ago in an earlier frame, the
-   *  beginning of this one, and drawn to the right edge of their row. An address that fits on
-   *  its row is never one of them. One that is printed again later comes back. */
+   *  beginning of this one, and either drawn to the right edge of their row or, as plain text,
+   *  drawn after the same text on their row as this one. A hyperlink that fits on its row is never one of
+   *  them. One that is printed again later comes back. */
   const completes = (l: Pick<LaneLink, 'key' | 'target'>, f: FoundLink, now: number | null): boolean => {
     const { frame } = f
     if (l.target.kind === 'image' || frame === undefined) return false
     const url = l.target.url
     let any = false
+    const placed = f.before !== undefined && !LIST_MARKER_RE.test(f.before)
     fresh = fresh.filter((p) => {
       if (now !== null && p.at !== null ? now - p.at > STREAM_MS : frame - p.frame > STREAM_FRAMES) return false
-      if (!p.edge || p.frame >= frame || p.key === l.key || p.url.length >= url.length || !url.startsWith(p.url)) return true
+      const samePlace = placed && p.before === f.before
+      if (!(p.edge || samePlace) || p.frame >= frame || p.key === l.key || p.url.length >= url.length || !url.startsWith(p.url)) return true
       if (items.delete(p.key)) any = true
       return false
     })
@@ -557,7 +590,7 @@ export function createLaneLinkStore(max = LANE_LINKS_MAX): LaneLinkStore {
     // Printed again in this frame: it is still on the screen, so it is not a half-written one.
     if (was) { was.frame = f.frame; was.edge ||= !!f.edge; return }
     if (!isNew) return
-    fresh.push(own({ key: l.key, url: l.target.url, frame: f.frame, at: now, edge: !!f.edge }))
+    fresh.push(own({ key: l.key, url: l.target.url, frame: f.frame, at: now, edge: !!f.edge, before: f.before ?? null }))
     if (fresh.length > FRESH_MAX) fresh.shift()
   }
 
