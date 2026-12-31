@@ -50,7 +50,7 @@ describe.skipIf(!findChromium())('a scrolled-up terminal, in Chromium', { concur
   let started: { browser: Promise<Browser>; close: () => Promise<void> }
   beforeAll(async () => { started = launch(); [built, browser] = await Promise.all([buildHarness(), started.browser]) }, 120_000)
   // Also ends whatever still runs in a page after a case that timed out.
-  afterAll(() => started?.close())
+  afterAll(() => started?.close(), 120_000)
 
   describe('a gentle trackpad scroll while lines arrive', () => {
     // Research's table: px per event, ms between new lines.
