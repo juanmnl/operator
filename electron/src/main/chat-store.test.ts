@@ -609,3 +609,35 @@ describe('ArtifactStore — expiring unanswered dispatch requests', () => {
     expect(store.dispatchVerdict(id)?.address).toBe('uds:/tmp/a.sock')
   })
 })
+
+// The Work tab's reads (dev/results/process-graph-spec-2026-12-30.md, build commit 2).
+describe('ArtifactStore — report headlines for the Work tab', () => {
+  it('one project only, newest first, the first line of the summary and no artifact text', () => {
+    const s = new ArtifactStore(join(SANDBOX, 'artifacts-headlines.db'))
+    s.insertReport('2026-12-30T09:00:00.000Z', 't1', 'p1', 'research', null, '\n  The cause is in the collector  \nsecond line', JSON.stringify([{ name: 'a.md', content: 'ARTIFACT-TEXT' }]))
+    s.insertReport('2026-12-30T09:10:00.000Z', 't2', 'p2', 'code', null, 'another project', '[]')
+    s.insertReport('2026-12-30T09:20:00.000Z', 't3', 'p1', 'code', 'task-7', 'x'.repeat(900), '[]')
+    s.insertReport('2026-12-30T09:30:00.000Z', 't4', null, 'code', null, 'no project', '[]')
+    const rows = s.listReportHeadlines('p1', 10)
+    expect(rows.map((r) => [r.id, r.roleId, r.taskId])).toEqual([[3, 'code', 'task-7'], [1, 'research', undefined]])
+    expect(rows[1].headline).toBe('The cause is in the collector')
+    expect(rows[0].headline).toHaveLength(200)
+    expect(JSON.stringify(rows)).not.toContain('ARTIFACT-TEXT')
+    expect(Object.keys(rows[0]).sort()).toEqual(['at', 'headline', 'id', 'roleId', 'taskId'])
+    expect(s.listReportHeadlines('p1', 1).map((r) => r.id)).toEqual([3])
+    expect(s.listReportHeadlines('', 10)).toEqual([])
+    expect(s.listReportHeadlines('p9', 10)).toEqual([])
+    s.close()
+  })
+
+  it('the reading view gets one report of its own project and none of another', () => {
+    const s = new ArtifactStore(join(SANDBOX, 'artifacts-one-report.db'))
+    s.insertReport('2026-12-30T09:00:00.000Z', 't1', 'p1', 'code', null, 'ours', '[]')
+    s.insertReport('2026-12-30T09:10:00.000Z', 't2', 'p2', 'code', null, 'theirs', '[]')
+    expect(s.getProjectReport('p1', 1)?.summary).toBe('ours')
+    expect(s.getProjectReport('p1', 2)).toBeUndefined()
+    expect(s.getProjectReport('', 1)).toBeUndefined()
+    expect(s.getProjectReport('p1', 99)).toBeUndefined()
+    s.close()
+  })
+})

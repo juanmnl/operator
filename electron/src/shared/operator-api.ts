@@ -117,6 +117,8 @@ export const SPEC: Record<ApiMethod, MethodSpec> = {
   artifactStaleUndelivered: { delivery: 'invoke', impl: 'native' },
   announceLog:            { delivery: 'send',   impl: 'native' },
   artifactHasReportSince: { delivery: 'invoke', impl: 'native' },
+  workReportHeadlines:    { delivery: 'invoke', impl: 'native' },
+  workReport:             { delivery: 'invoke', impl: 'native' },
   artifactPendingStatus:  { delivery: 'invoke', impl: 'native', rust: 'artifacts.rs' },
   artifactAckStatus:      { delivery: 'invoke', impl: 'native', rust: 'artifacts.rs' },
   onQuitRequested:        { delivery: 'event',  impl: 'native', rust: 'quit.rs' },

@@ -12,7 +12,7 @@ import { operatorDir } from './store'
 import { percentile } from './usage'
 
 // The renderer's own types — see the note in transcript.ts.
-import type { NarrationEntry, ProjectReply, ArtifactReport, ArtifactStatusEvent, ToolOutputStats } from '../../../src/shared/types'
+import type { NarrationEntry, ProjectReply, ArtifactReport, ReportHeadline, ArtifactStatusEvent, ToolOutputStats } from '../../../src/shared/types'
 import { COORDINATOR_ROLE_IDS } from '../../../src/renderer/lib/dispatch'
 export type { NarrationEntry, ProjectReply, ArtifactReport, ArtifactStatusEvent }
 
@@ -242,6 +242,15 @@ function rowToReport(r: Record<string, unknown>): ArtifactReport {
     deliveredAt: (r.delivered_at as string) ?? undefined,
     ackedAt: (r.acked_at as string) ?? undefined,
   }
+}
+
+/** The first line that has text, cut at 200 characters. */
+export function headlineOf(text: string): string {
+  for (const line of text.split('\n')) {
+    const t = line.trim()
+    if (t) return t.length > 200 ? `${t.slice(0, 199).trimEnd()}…` : t
+  }
+  return ''
 }
 
 /** The `to_role` values a queue for `role` accepts. A coordinator answers to EVERY coordinator id: a
@@ -586,6 +595,29 @@ export class ArtifactStore {
          FROM reports WHERE project_id = ? ORDER BY id DESC LIMIT ?`,
     ).all(projectId, limit) as Array<Record<string, unknown>>
     return rows.map(rowToReport)
+  }
+
+  /** The newest `limit` reports of ONE project, newest first, without their text: the Work tab's
+   *  read. The summary is cut in SQL, so a long report costs what a short one does, and the
+   *  artifacts column is not read at all. No project, no rows: the store holds every project's. */
+  listReportHeadlines(projectId: string, limit: number): ReportHeadline[] {
+    if (!projectId) return []
+    const rows = this.db.prepare(
+      `SELECT id, at, role_id, task_id, substr(summary, 1, 600) AS head
+         FROM reports WHERE project_id = ? ORDER BY id DESC LIMIT ?`,
+    ).all(projectId, Math.max(1, Math.min(5000, Math.floor(limit) || 600))) as Array<Record<string, unknown>>
+    return rows.map((r) => ({
+      id: Number(r.id), at: String(r.at),
+      roleId: (r.role_id as string) ?? undefined, taskId: (r.task_id as string) ?? undefined,
+      headline: headlineOf(String(r.head ?? '')),
+    }))
+  }
+
+  /** One report of ONE project, with its text, for the Work tab's reading view. A report of
+   *  another project is not returned. */
+  getProjectReport(projectId: string, id: number): ArtifactReport | undefined {
+    const r = this.getReport(id)
+    return r && projectId && r.projectId === projectId ? r : undefined
   }
 
   /** Has a lane filed a report since `since`? One counts when it was filed under one of

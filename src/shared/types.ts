@@ -1409,6 +1409,20 @@ export interface ArtifactReport {
   ackedAt?: string | null
 }
 
+/** A report without its text, for the Work tab (lib/work-graph). `headline` is the first line of
+ *  the summary that has text, cut at 200 characters. No artifact text. `branch`, `head` and
+ *  `merged` are not recorded yet; they are here so that recording them changes no caller. */
+export interface ReportHeadline {
+  id: number
+  at: string
+  roleId?: string | null
+  taskId?: string | null
+  headline: string
+  branch?: string | null
+  head?: string | null
+  merged?: boolean | null
+}
+
 export interface ArtifactStatusEvent {
   id: number
   at: string
