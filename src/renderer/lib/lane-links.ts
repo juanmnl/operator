@@ -424,6 +424,23 @@ export function resolveAgainst(cwd: string, rel: string): string {
   return `/${parts.join('/')}`
 }
 
+/** Folders any program may write to, where reading a file raises no privacy prompt. */
+const TEMP_FOLDERS = ['/tmp', '/var/folders', '/var/tmp']
+/** `/private/tmp` and `/tmp` are one folder on macOS, and so are the two spellings of `/var`. */
+const plain = (path: string) => resolveAgainst('/', path).replace(/^\/private(?=\/(?:tmp|var)(?:\/|$))/, '')
+
+/** Whether an image file may be read for its thumbnail without the user asking (Review #6449
+ *  K5): only inside the lane's folders (its worktree, its project) or under the system's
+ *  temporary folders. A path the terminal printed can point anywhere, and a relative one can
+ *  climb out of the lane's folder with `..`; reading a file in a protected folder (Documents,
+ *  Desktop, another app's data) can raise a macOS privacy prompt that the user did not cause.
+ *  Any other file is read when the user asks for its preview or opens it. */
+export function mayPreviewUnasked(path: string, laneFolders: readonly (string | null | undefined)[]): boolean {
+  const p = plain(path)
+  const under = (folder: string) => folder !== '/' && (p === folder || p.startsWith(`${folder}/`))
+  return TEMP_FOLDERS.some(under) || laneFolders.some((f) => !!f && f.startsWith('/') && under(plain(f)))
+}
+
 /** The key and target of a found link, or null when a relative path has no folder to resolve
  *  against. */
 export function laneLinkOf(found: FoundLink, cwd: string | null): Pick<LaneLink, 'key' | 'kind' | 'target'> | null {

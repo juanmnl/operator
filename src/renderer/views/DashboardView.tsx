@@ -1312,7 +1312,10 @@ export function DashboardView() {
   useEffect(() => {
     laneLinks.setLanes(terminals.map((t) => ({ key: t.key, terminalId: t.id, cwd: t.cwd || null })))
   }, [terminals])
-  const activeLaneKey = terminals.find((t) => t.id === activeTerminalId)?.key ?? null
+  const activeLaneTab = terminals.find((t) => t.id === activeTerminalId)
+  const activeLaneKey = activeLaneTab?.key ?? null
+  // Stable while the lane's folders are: the list's rows are memoized on it.
+  const activeLaneFolders = useMemo(() => [activeLaneTab?.cwd, activeLaneTab?.sourceCwd], [activeLaneTab?.cwd, activeLaneTab?.sourceCwd])
   /** Saved-session keys a restore is under way for, whichever path started it (see
    *  `handleRestoreSession`). */
   const restoringKeysRef = useRef(new Set<string>())
@@ -8231,7 +8234,7 @@ export function DashboardView() {
             // Preview has to stay in the panel while it slides out, or the panel leaves blank.
             preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession) : undefined}
             design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
-            artifacts={effPanelTab === 'artifacts' ? <ArtifactsPanel laneKey={activeLaneKey} /> : undefined}
+            artifacts={effPanelTab === 'artifacts' ? <ArtifactsPanel laneKey={activeLaneKey} folders={activeLaneFolders} /> : undefined}
             image={effPanelTab === 'image' && panelImage ? <ImagePanel key={activeSessionId} path={panelImage.path} seq={panelImage.seq} onClose={closePanelImage} initialView={activeSessionId ? panelImageViews.get(activeSessionId, panelImage.path) : undefined} onViewChange={(path, view) => { if (activeSessionId) panelImageViews.set(activeSessionId, path, view) }} /> : undefined}
           />
         </>)}

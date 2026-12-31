@@ -3,7 +3,7 @@ import { ToolbarIcon } from '../ToolbarIcon'
 import { MediaButton } from '../ZoomableImage'
 import { tildePath } from '../../lib/format'
 import { openLink } from '../../lib/terminal-link-card'
-import { LANE_LINKS_MAX, type LaneLink } from '../../lib/lane-links'
+import { LANE_LINKS_MAX, mayPreviewUnasked, type LaneLink } from '../../lib/lane-links'
 import { laneLinks, type LaneLinksCollector } from '../../lib/lane-links-collector'
 import { IMAGE_UNDECODABLE_TEXT, imageMetaText, imageRefusalText, type ImagePreview } from '../../../shared/image-preview'
 
@@ -24,6 +24,10 @@ import { IMAGE_UNDECODABLE_TEXT, imageMetaText, imageRefusalText, type ImagePrev
 // and no preview of its page. An image file is read through main (`imagePreview`, with its byte
 // and pixel limits) only while its row is in view, at most two files at a time, and what is kept
 // is a small thumbnail made from it, not the file.
+//
+// A FILE OUTSIDE THE LANE'S FOLDERS IS NOT READ UNTIL THE USER ASKS (Review #6449 K5). Its row
+// has a "Show preview" control in place of the thumbnail; `lib/lane-links` `mayPreviewUnasked`
+// says which files are read without asking.
 
 export type ArtifactsFilter = 'all' | 'image' | 'link'
 
@@ -35,7 +39,10 @@ const uiOf = (laneKey: string) => {
   return ui
 }
 /** For tests. */
-export function resetArtifactsPanelState(): void { laneUi.clear(); thumbs.clear(); reading = 0; waiting.length = 0 }
+export function resetArtifactsPanelState(): void { laneUi.clear(); thumbs.clear(); asked.clear(); reading = 0; waiting.length = 0 }
+
+/** Image files outside the lane's folders whose preview the user asked for. */
+const asked = new Set<string>()
 
 // --- image rows: what main says about the file, and a thumbnail ---------------------------------
 
@@ -151,8 +158,10 @@ const line = (size: string, color: string): React.CSSProperties => ({
   fontSize: size, color, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
 })
 
-const Row = memo(function Row({ item, api, shrink, observe }: {
+const Row = memo(function Row({ item, folders, api, shrink, observe }: {
   item: LaneLink
+  /** The lane's folders: an image inside them is read without asking. */
+  folders: readonly (string | null | undefined)[]
   api: PanelApi | undefined
   shrink: typeof shrinkImage
   /** Watch an element and say when it is in view. Returns how to stop. */
@@ -168,7 +177,10 @@ const Row = memo(function Row({ item, api, shrink, observe }: {
   const isImage = item.target.kind === 'image'
   const path = item.target.kind === 'image' ? item.target.path : null
   const url = item.target.kind === 'image' ? null : item.target.url
-  const entry = useThumb(path, item.seenAt, inView, api, shrink)
+  const [, askedNow] = useState(0)
+  const mayRead = !path || asked.has(path) || mayPreviewUnasked(path, folders)
+  const entry = useThumb(path, item.seenAt, inView && mayRead, api, shrink)
+  const showPreview = () => { if (path) { asked.add(path); askedNow((n) => n + 1) } }
 
   const open = (system: boolean) => {
     void openLink(item.target, system, api, 'list').then((r) => { if (isImage) setGone(r === 'not-found') })
@@ -190,7 +202,7 @@ const Row = memo(function Row({ item, api, shrink, observe }: {
     if (gone && (!p || p.ok)) state = 'File not found'
     else if (p && !p.ok) state = imageRefusalText(p)
     else if (entry?.broken) state = IMAGE_UNDECODABLE_TEXT
-    third = [state ?? (p ? imageMetaText(p, null) : ''), seenText(item.seenAt)].filter(Boolean).join(' · ')
+    third = [state ?? (p ? imageMetaText(p, null) : mayRead ? '' : 'Not read: outside this lane’s\u00a0folder'), seenText(item.seenAt)].filter(Boolean).join(' · ')
   } else {
     const { host, rest } = splitUrl(url!)
     first = host
@@ -207,6 +219,22 @@ const Row = memo(function Row({ item, api, shrink, observe }: {
       data-link-state={state ? 'unavailable' : undefined}
       style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-2)', padding: '0 var(--sp-3) 0 var(--sp-4)', borderBottom: '1px solid var(--border)' }}
     >
+      {path && !mayRead && !entry && (
+        <button
+          className="media-focusable"
+          data-link-show-preview
+          aria-label="Show preview"
+          title={'Show preview\nReads this file, which is outside this lane’s folder'}
+          onClick={showPreview}
+          style={{
+            flexShrink: 0, width: THUMB, height: THUMB, marginLeft: 'var(--sp-2)', padding: 0, border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-xs)', background: 'transparent', color: 'var(--fg)', cursor: 'pointer',
+            fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)',
+          }}
+        >
+          Show
+        </button>
+      )}
       <button
         className="media-focusable"
         data-link-open
@@ -222,7 +250,8 @@ const Row = memo(function Row({ item, api, shrink, observe }: {
           aria-hidden
           data-link-thumb={entry?.thumb ? 'image' : isImage ? 'none' : 'link'}
           style={{
-            flexShrink: 0, width: THUMB, height: THUMB, display: 'grid', placeItems: 'center', overflow: 'hidden',
+            // The "Show preview" control stands where the thumbnail would be.
+            flexShrink: 0, width: THUMB, height: THUMB, display: path && !mayRead && !entry ? 'none' : 'grid', placeItems: 'center', overflow: 'hidden',
             borderRadius: 'var(--radius-xs)', background: 'var(--overlay-subtle)', color: 'var(--fg-muted)',
           }}
         >
@@ -252,9 +281,14 @@ const EMPTY_TEXT: Record<ArtifactsFilter, string> = {
   link: 'Web addresses that this lane’s terminal prints are listed\u00a0here.',
 }
 
-export function ArtifactsPanel({ laneKey, collector = laneLinks, api = typeof window !== 'undefined' ? window.operator : undefined, shrink = shrinkImage }: {
+const NO_FOLDERS: readonly string[] = []
+
+export function ArtifactsPanel({ laneKey, folders = NO_FOLDERS, collector = laneLinks, api = typeof window !== 'undefined' ? window.operator : undefined, shrink = shrinkImage }: {
   /** The shown lane's stable key. */
   laneKey: string | null
+  /** The shown lane's folders (its worktree and its project). An image file inside them, or
+   *  under the system's temporary folders, is read for its thumbnail without asking. */
+  folders?: readonly (string | null | undefined)[]
   collector?: LaneLinksCollector
   api?: PanelApi
   shrink?: typeof shrinkImage
@@ -337,7 +371,7 @@ export function ArtifactsPanel({ laneKey, collector = laneLinks, api = typeof wi
             <div style={{ marginTop: 'var(--sp-2)', fontSize: 'var(--text-xs)', color: 'var(--fg-muted)' }}>{EMPTY_TEXT[filter]}</div>
           </div>
         )}
-        {shown.map((item) => <Row key={`${laneKey}:${item.key}`} item={item} api={api} shrink={shrink} observe={observe} />)}
+        {shown.map((item) => <Row key={`${laneKey}:${item.key}`} item={item} folders={folders} api={api} shrink={shrink} observe={observe} />)}
       </div>
     </div>
   )

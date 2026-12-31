@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  createLaneLinkStore, createOutputScanner, findLaneLinksInText, laneLinkOf, resolveAgainst, LANE_LINKS_MAX, type FoundLink,
+  createLaneLinkStore, createOutputScanner, findLaneLinksInText, laneLinkOf, mayPreviewUnasked, resolveAgainst, LANE_LINKS_MAX, type FoundLink,
 } from './lane-links'
 import { findLinksInText } from './terminal-links'
 
@@ -319,6 +319,24 @@ describe('memory (Review #6449 K4)', () => {
     console.log(`500 items from 64 K chunks keep ${(kept / 1024).toFixed(0)} KB`)
     expect(store.list()).toHaveLength(500)
     expect(kept).toBeLessThan(1024 * 1024)
+  })
+})
+
+describe('which image files are read without asking (Review #6449 K5)', () => {
+  const lane = ['/Users/me/proj', '/Users/me/.operator/worktrees/proj-1a2b']
+  it('inside the lane\'s folders or a temporary folder: yes', () => {
+    for (const p of ['/Users/me/proj/a.png', '/Users/me/proj/dev/shots/a.png', '/Users/me/.operator/worktrees/proj-1a2b/a.png', '/tmp/a.png', '/private/tmp/s/a.png', '/var/folders/ab/cd/T/a.png', '/private/var/folders/ab/cd/T/a.png']) {
+      expect(mayPreviewUnasked(p, lane), p).toBe(true)
+    }
+  })
+  it('anywhere else: no, however the path is spelled', () => {
+    for (const p of ['/Users/me/Documents/a.png', '/Users/me/.ssh/a.png', '/Users/me/proj-other/a.png', '/Users/me/proj/../.ssh/a.png', '/tmp/../Users/me/Desktop/a.png', '/private/etc/a.png', '/a.png', '/Users/me/projx.png']) {
+      expect(mayPreviewUnasked(p, lane), p).toBe(false)
+    }
+    expect(mayPreviewUnasked('/Users/me/proj/a.png', [null, undefined, '', '/'])).toBe(false)
+  })
+  it('a lane in a temporary folder spelled either way', () => {
+    expect(mayPreviewUnasked('/private/tmp/w/a.png', ['/tmp/w'])).toBe(true)
   })
 })
 

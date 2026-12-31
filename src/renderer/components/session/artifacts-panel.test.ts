@@ -52,6 +52,7 @@ function Harness() {
   showLane = setLane
   return h(ArtifactsPanel, {
     laneKey: lane,
+    folders: lane === 'b' ? ['/Users/me/other'] : ['/Users/me/proj', '/Users/me/src/proj'],
     collector: c,
     shrink: async (dataUrl: string) => `thumb:${dataUrl}`,
     api: {
@@ -221,6 +222,50 @@ describe('image rows', () => {
     await print('t1', '/tmp/shots/late.png\r\n')
     expect(previewReads).toHaveLength(2)
     expect(text(rows()[0], '[data-link-third]')).toMatch(/^10 × 10 · 100 B/)
+  })
+})
+
+describe('a file outside the lane\'s folders (Review #6449 K5)', () => {
+  const show = async () => { for (const r of rows()) await act(async () => { inView(r, true) }); await settle() }
+  const row = (first: string) => rows().find((r) => text(r, '[data-link-first]') === first)!
+
+  it('is not read when its row comes into view: the row offers "Show preview"', async () => {
+    files['/Users/me/Documents/tax.png'] = png('tax.png', 10, 10, 100)
+    files['/Users/me/.ssh/key.png'] = png('key.png', 10, 10, 100)
+    // An absolute path elsewhere, and a relative one that climbs out of the lane's folder.
+    await print('t1', '/Users/me/Documents/tax.png\r\n../.ssh/key.png\r\n')
+    expect(row('key.png').dataset.linkKey).toBe('image:/Users/me/.ssh/key.png')
+    await show()
+    expect(previewReads).toEqual([])
+    expect(text(row('tax.png'), '[data-link-third]')).toMatch(/^Not read: outside this lane’s\u00a0folder · /)
+    const control = row('tax.png').querySelector<HTMLElement>('[data-link-show-preview]')!
+    expect(control.tagName).toBe('BUTTON')
+    expect(control.getAttribute('aria-label')).toBe('Show preview')
+    // Asked for: that file is read, and only that one.
+    await click(control)
+    expect(previewReads).toEqual(['/Users/me/Documents/tax.png'])
+    expect(row('tax.png').querySelector('img')?.getAttribute('src')).toBe('thumb:data:image/png;base64,tax.png')
+    expect(row('tax.png').querySelector('[data-link-show-preview]')).toBeNull()
+    expect(row('key.png').querySelector('[data-link-show-preview]')).not.toBeNull()
+  })
+
+  it('a file in the lane\'s worktree, its project folder or a temporary folder is read without asking', async () => {
+    const inside = ['/Users/me/proj/dev/a.png', '/Users/me/src/proj/b.png', '/tmp/c.png', '/private/tmp/x/d.png', '/var/folders/zz/T/e.png', '/private/var/folders/zz/T/f.png']
+    for (const p of inside) files[p] = png(p.split('/').pop()!, 10, 10, 100)
+    await print('t1', inside.map((p) => `${p}\r\n`).join(''))
+    await show()
+    expect([...previewReads].sort()).toEqual([...inside].sort())
+    expect(host.querySelector('[data-link-show-preview]')).toBeNull()
+  })
+
+  it('which folders count follows the shown lane', async () => {
+    files['/Users/me/proj/dev/a.png'] = png('a.png', 10, 10, 100)
+    await print('t2', '/Users/me/proj/dev/a.png\r\n')
+    await act(async () => { showLane('b') })
+    await show()
+    // Lane b's folder is /Users/me/other: lane a's file is outside it.
+    expect(previewReads).toEqual([])
+    expect(host.querySelector('[data-link-show-preview]')).not.toBeNull()
   })
 })
 
