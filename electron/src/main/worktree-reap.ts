@@ -1226,7 +1226,22 @@ export async function workFingerprint(path: string, branch: string | undefined):
  *  counts as unsaved again. */
 async function rescuedNow(path: string, branch: string | undefined, rescues: ReadonlyMap<string, RescueRecord>): Promise<string | undefined> {
   const rescue = rescues.get(path)
-  return rescue && existsSync(rescue.dir) && (await workFingerprint(path, branch)) === rescue.fingerprint ? rescue.dir : undefined
+  return rescue && await rescueIsWhole(rescue.dir, path) && (await workFingerprint(path, branch)) === rescue.fingerprint ? rescue.dir : undefined
+}
+
+/** The rescue folder still has everything its manifest lists, and each file the size it has in the
+ *  worktree. The folder alone was taken for the copy, also when it had been emptied (Review #6533 V4). */
+async function rescueIsWhole(dir: string, path: string): Promise<boolean> {
+  try {
+    const m = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as { files: string[]; patch: string; bundle?: string }
+    await Promise.all([m.patch, ...(m.bundle ? [m.bundle] : [])].map((f) => lstat(join(dir, f))))
+    for (const f of m.files) {
+      if ((await lstat(join(dir, 'files', f))).size !== (await lstat(join(path, f))).size) return false
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Every uncommitted change in `path` exists somewhere else too: copies of files the source checkout
