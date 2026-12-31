@@ -1,4 +1,5 @@
 import type { ReapClass, ReapEntry } from '../../shared/types'
+import { submoduleCommitsText } from '../../shared/submodule-commits'
 
 // The Worktrees page, grouped by the repository each directory came from. Pure, so the grouping
 // and the selection rules are testable without rendering the page.
@@ -72,6 +73,7 @@ export function unsavedLabel(e: ReapEntry): string {
     const n = `${e.unsavedCommits} commit${e.unsavedCommits === 1 ? '' : 's'}`
     parts.push(isDetached(e) ? `${n} on a detached HEAD, on no branch` : `${n} on no other branch or remote`)
   }
+  if (e.submoduleCommits) parts.push(submoduleCommitsText(e.submoduleCommits))
   if (e.removedWithoutGit) parts.push('git does not recognise it as a worktree')
   if (e.rescuedTo && parts.length) parts.push(`rescued to ${e.rescuedTo.replace(/^.*\/\.operator\//, '~/.operator/')}`)
   return parts.length ? parts.join(' · ') : 'No unsaved work'
@@ -93,6 +95,7 @@ export function unsavedConsequence(rows: readonly ReapEntry[]): string {
   if (detached.length) {
     out.push(`${detached.length === 1 ? 'One folder has' : `${detached.length} folders have`} commits on a detached HEAD, on no branch. Those commits will be lost.`)
   }
+  if (rows.some((r) => r.submoduleCommits)) out.push('Commits in a submodule that are on no remote will be lost.')
   const unknown = rows.filter((r) => !r.unsavedKnown || r.removedWithoutGit)
   if (unknown.length) {
     out.push(`Git cannot say what ${unknown.length === 1 ? 'one folder holds' : `${unknown.length} folders hold`}; ${unknown.length === 1 ? 'it is' : 'they are'} deleted outright, and anything not already on a branch is lost.`)

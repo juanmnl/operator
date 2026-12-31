@@ -128,8 +128,7 @@ describe('closing a lane whose only change is a new file that git is set to hide
     }, 60_000)
   }
 
-  // Review #6517 U1.
-  it('keeps the folder, and says what is left, when the commit cannot take an edit inside a submodule', async () => {
+  const addSubmodule = () => {
     const sub = mkdtempSync(join(SANDBOX, 'sub-'))
     git(sub, 'init', '-q', '-b', 'main')
     writeFileSync(join(sub, 's.txt'), 'one\n')
@@ -137,11 +136,25 @@ describe('closing a lane whose only change is a new file that git is set to hide
     git(sub, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'sub')
     git(lane, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
     git(lane, 'commit', '-qm', 'add sub')
+  }
+  // Review #6517 U1.
+  it('keeps the folder, and says what is left, when the commit cannot take an edit inside a submodule', async () => {
+    addSubmodule()
     writeFileSync(join(lane, 'sub', 's.txt'), 'edited\n')
     await closeLane(() => toasts().includes('Kept the worktree folder') || !existsSync(lane))
     expect(readFileSync(join(lane, 'sub', 's.txt'), 'utf8')).toBe('edited\n')
     expect(git(repo, 'show', `${branch}:only-new.txt`)).toBe('unsaved work')
     expect(toasts()).toContain('Not removed, because it still has 1 uncommitted change (sub).')
+  }, 60_000)
+
+  // Review #6517 U2.
+  it('keeps the folder, and says so, when a submodule has a commit that is on no remote', async () => {
+    addSubmodule()
+    writeFileSync(join(lane, 'sub', 's.txt'), 'edited\n')
+    git(join(lane, 'sub'), '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'in the submodule')
+    await closeLane(() => toasts().includes('Kept the worktree folder') || !existsSync(lane))
+    expect(git(join(lane, 'sub'), 'log', '-1', '--format=%s')).toBe('in the submodule')
+    expect(toasts()).toContain('Not removed, because it has 1 commit in the submodule sub that is on no remote.')
   }, 60_000)
 
   it('keeps the folder, and says what is left, when a file is written after the commit', async () => {

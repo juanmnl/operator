@@ -11,6 +11,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import { loadProjects, operatorDir } from './store'
 import { moveToTrash, scheduleSweep } from './worktree-trash'
 
@@ -834,13 +835,53 @@ export class UnsavedWorkError extends Error {
   }
 }
 
-/** What removing the worktree would lose, or null. */
-async function unsavedLeft(path: string, savedElsewhere?: () => Promise<boolean>): Promise<string | null> {
+/** What removing the worktree would lose, or null. `admin` is git's record of it. */
+async function unsavedLeft(path: string, admin: string, savedElsewhere?: () => Promise<boolean>): Promise<string | null> {
+  const subs = await unpushedInSubmodules(admin).catch(() => null)
   const changed = await diffGit(path, [...unsavedStatus(), '-z']).then(statusEntries, () => null)
   if (!changed) return 'git could not say whether it has unsaved work'
-  if (!changed.length || await savedElsewhere?.()) return null
-  const names = changed.slice(0, 3).map((e) => listed(e.path)).join(', ')
-  return `it still has ${changed.length} uncommitted change${changed.length === 1 ? '' : 's'} (${names}${changed.length > 3 ? ', …' : ''})`
+  if (changed.length && !await savedElsewhere?.()) {
+    const names = changed.slice(0, 3).map((e) => listed(e.path)).join(', ')
+    return `it still has ${changed.length} uncommitted change${changed.length === 1 ? '' : 's'} (${names}${changed.length > 3 ? ', …' : ''})`
+  }
+  if (!subs) return 'git could not say whether its submodules have commits that are on no remote'
+  return subs.length ? `it has ${submoduleCommitsText(subs)}` : null
+}
+
+/** Every submodule repository below `<admin>/modules`. A submodule's name can have slashes, and its
+ *  own submodules are in a `modules` folder inside its repository. One the worktree no longer checks
+ *  out is still there. */
+async function submoduleRepos(modules: string): Promise<string[]> {
+  let entries
+  try { entries = await readdir(modules, { withFileTypes: true }) } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw e
+  }
+  const found: string[] = []
+  for (const e of entries) {
+    if (!e.isDirectory()) continue
+    const dir = join(modules, e.name)
+    if (existsSync(join(dir, 'HEAD'))) found.push(dir, ...await submoduleRepos(join(dir, 'modules')))
+    else found.push(...await submoduleRepos(dir))
+  }
+  return found
+}
+
+/** The submodules of a worktree with commits that none of their remotes has. Removing the worktree
+ *  deletes git's record of it, `admin`, and the submodules' repositories are in there: the branch
+ *  would then name a submodule commit that no longer exists (Review #6517 U2). Decided from the
+ *  remote-tracking refs, without the network, so a commit that a remote has but no ref here shows
+ *  (a shallow submodule's) counts too. Rejects when git cannot say for one of them. */
+export async function unpushedInSubmodules(admin: string): Promise<SubmoduleCommits[]> {
+  const modules = join(admin, 'modules')
+  const found: SubmoduleCommits[] = []
+  for (const repo of await submoduleRepos(modules)) {
+    // `--all` includes the stash; HEAD is named because it is usually detached.
+    const count = (await diffGit(repo, ['--git-dir=.', 'rev-list', '--count', 'HEAD', '--all', '--not', '--remotes'])).trim()
+    if (!/^\d+$/.test(count)) throw new Error(`git gave no number of commits for ${repo}`)
+    if (count !== '0') found.push({ name: relative(modules, repo), commits: Number(count) })
+  }
+  return found
 }
 
 /** Remove the DIRECTORY. The branch always survives — that is what lets a suspended lane's
@@ -855,7 +896,8 @@ async function unsavedLeft(path: string, savedElsewhere?: () => Promise<boolean>
  *
  *  A WORKTREE WITH UNSAVED WORK IS REFUSED (`UnsavedWorkError`), whoever asks, and so is one whose
  *  status git cannot read. The caller saved what it could before; a commit leaves out what changed
- *  inside a submodule, and a file can be written after it (Review #6517 U1). `lossConfirmed` is for a
+ *  inside a submodule, and a file can be written after it (Review #6517 U1). Commits in a submodule
+ *  that no remote has are unsaved work too (`unpushedInSubmodules`). `lossConfirmed` is for a
  *  person who confirmed that loss: a removal in Settings, or Discard. `savedElsewhere` is asked only
  *  about a worktree that has changes, and says whether all of them exist somewhere else.
  *
@@ -876,7 +918,7 @@ export async function removeWorktree(path: string, sourceRoot: string, opts: { l
   }
   // Last, so nothing slow runs between this answer and the move.
   if (!opts.lossConfirmed) {
-    const left = await unsavedLeft(path, opts.savedElsewhere)
+    const left = await unsavedLeft(path, vouched.admin, opts.savedElsewhere)
     if (left) throw new UnsavedWorkError(path, left)
   }
   await moveToTrash(path)

@@ -257,8 +257,8 @@ const TOOLS = [
     description:
       'Release YOUR OWN worktree once your task is done and your work is committed on your branch. '
       + 'Takes no arguments: Operator finds the directory this lane was launched in. It refuses, and '
-      + 'lists the files, if anything is uncommitted, and it refuses on a detached HEAD. Commits on '
-      + 'your branch are fine: the branch is kept. The worktree is removed when this session ends '
+      + 'lists the files, if anything is uncommitted, and it refuses on a detached HEAD and on commits '
+      + 'in a submodule that are on no remote. Commits on your branch are fine: the branch is kept. The worktree is removed when this session ends '
       + '(never while you are still running in it). Call mcp__operator__report after.',
     inputSchema: { type: 'object', properties: {} },
   },

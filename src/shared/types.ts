@@ -1,3 +1,5 @@
+import type { SubmoduleCommits } from './submodule-commits'
+
 export type Severity = 'low' | 'medium' | 'high'
 
 /** Claude Code's reasoning-effort ladder, ascending. Two things about it are load-bearing:
@@ -415,6 +417,8 @@ export interface ReapEntry {
   rescuedTo?: string
   /** Commits on HEAD that no other local branch and no remote contains; absent when unknown. */
   unsavedCommits?: number
+  /** Submodules with commits that are on no remote; removing the directory deletes them. */
+  submoduleCommits?: SubmoduleCommits[]
   unsavedKnown: boolean
   /** Removing it needs the second confirmation: unsaved work, git could not tell, or it is deleted
    *  without git. */

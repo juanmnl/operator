@@ -65,6 +65,19 @@ describe('unsavedLabel', () => {
   })
 })
 
+describe('commits in a submodule that no remote has', () => {
+  const one = entry({ submoduleCommits: [{ name: 'vendor/lib', commits: 1 }] })
+  it('are named in the row and in the loss sentence', () => {
+    expect(unsavedLabel(one)).toBe('1 commit in the submodule vendor/lib that is on no remote')
+    expect(unsavedLabel(entry({ submoduleCommits: [{ name: 'a', commits: 1 }, { name: 'b', commits: 2 }] })))
+      .toBe('3 commits in the submodules a, b that are on no remote')
+    expect(unsavedConsequence([one])).toBe('Commits in a submodule that are on no remote will be lost.')
+  })
+  it('are not offered a rescue, which does not copy them', () => {
+    expect(canRescue(one)).toBe(false)
+  })
+})
+
 describe('unsavedConsequence — the sentence above the second confirmation', () => {
   it('says commits stay on their branches only for named branches', () => {
     expect(unsavedConsequence([entry({ uncommitted: 2, unsavedCommits: 1 })]))

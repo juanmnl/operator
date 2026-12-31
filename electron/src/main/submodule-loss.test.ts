@@ -8,10 +8,16 @@ import { join } from 'node:path'
 // OPERATOR_DIR, never ~/.operator.
 const SANDBOX = realpathSync(mkdtempSync(join(tmpdir(), 'operator-submodule-')))
 process.env.OPERATOR_DIR = join(SANDBOX, 'home')
+process.env.OPERATOR_TERMINAL_ID = 't4'
+process.env.OPERATOR_PROJECT_ID = 'p1'
+process.env.OPERATOR_ROLE_ID = 'code'
+process.env.OPERATOR_APP_PID = String(process.pid)
 process.env.GIT_CONFIG_GLOBAL = join(SANDBOX, 'gitconfig')
 
 const wt = await import('./worktree')
 const reap = await import('./worktree-reap')
+const { handle } = await import('./mcp-serve')
+const { ArtifactStore } = await import('./chat-store')
 afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
@@ -38,6 +44,13 @@ beforeEach(async () => {
   git(lane, 'submodule', '--quiet', 'update', '--init')
   sub = join(lane, 'vendor', 'lib')
 })
+const facts = async () => (await reap.gatherFacts({ only: [lane] }))[0]
+const entry = async () => reap.reapPlanFrom([await facts()]).entries[0]
+async function worktreeDone() {
+  process.env.OPERATOR_LANE_CWD = lane
+  const res = await handle({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'worktree_done', arguments: {} } }) as { result: { content: Array<{ text: string }>; isError?: boolean } }
+  return res.result
+}
 const removeSelected = (confirmed: string[]) => reap.removeSelected([lane], confirmed)
 
 describe('an edit inside a submodule, with an edit outside it (U1)', () => {
@@ -72,6 +85,82 @@ it('a new file inside a submodule is unsaved work when the user hides new files 
   expect(git(lane, 'status', '--porcelain')).toBe('')
   expect((await wt.worktreeStatus(lane)).changes).toBe(1)
   await expect(wt.removeWorktree(lane, repo)).rejects.toThrow(/1 uncommitted change \(vendor\/lib\)/)
+})
+
+describe('a commit inside a submodule, with the pointer committed and merged (U2)', () => {
+  beforeEach(async () => {
+    writeFileSync(join(sub, 's.txt'), 'work\n')
+    git(sub, 'commit', '-qam', 'in the submodule')
+    await wt.commitAll(lane, 'pointer')
+    git(repo, 'merge', '-q', '--ff-only', branch)
+    expect((await wt.worktreeStatus(lane)).changes).toBe(0)
+  })
+  const text = '1 commit in the submodule vendor/lib that is on no remote'
+  const kept = () => expect(git(sub, 'log', '-1', '--format=%s')).toBe('in the submodule')
+
+  it('is unsaved work in the overview, and the clean-up leaves the folder', async () => {
+    expect(await entry()).toMatchObject({ cls: 'merged-clean', auto: false, needsUnsavedConfirm: true, submoduleCommits: [{ name: 'vendor/lib', commits: 1 }] })
+    expect((await entry()).reason).toContain(text)
+    expect((await entry()).wouldRemove).toBeUndefined()
+    expect((await reap.reap({ dryRun: false, confirmedPaths: [lane] })).removed).toEqual([])
+    kept()
+  })
+
+  it('stops worktree_done, and the removal when a released lane exits', async () => {
+    const r = await worktreeDone()
+    expect(r.isError).toBe(true)
+    expect(r.content[0].text).toContain(text)
+    const store = new ArtifactStore()
+    store.insertRelease({ at: new Date().toISOString(), terminalId: 't4', projectId: 'p1', appPid: String(process.pid), path: lane, branch, sourceRepo: repo })
+    expect(await reap.releaseWorktreeOnExit('t4', lane, store)).toBe('kept')
+    kept()
+  })
+
+  it('stops a lane close, a removal started earlier, and Settings until it is confirmed', async () => {
+    await expect(reap.removeWorktreeDurably(lane, repo)).rejects.toMatchObject({ left: `it has ${text}` })
+    await reap.queueRemoval({ path: lane, sourceRepo: repo, requestedAt: Date.now(), reason: 'lane close' })
+    expect((await reap.drainPending(false)).held).toEqual([lane])
+    await reap.clearPending(lane)
+    expect((await removeSelected([])).failed).toHaveLength(1)
+    kept()
+    expect((await removeSelected([lane])).removed).toEqual([lane])
+  })
+
+  it('keeps the folder after a merge, and says why', async () => {
+    git(repo, 'submodule', '--quiet', 'deinit', '-f', 'vendor/lib') // its checkout is behind the merged pointer
+    const r = await wt.mergeBranch(lane, repo, branch, 'main', NO_LANES)
+    expect(r).toMatchObject({ ok: true, message: expect.stringContaining(`The worktree was kept, because it has ${text}`) })
+    kept()
+  })
+
+  it('is not covered by a rescue', async () => {
+    writeFileSync(join(lane, 'a.txt'), 'edited\n')
+    expect(await reap.rescueWorktree(lane)).toMatchObject({ preserved: false, skipped: ['vendor/lib'] })
+  })
+
+  it('stays unsaved work when the submodule is no longer checked out, and as a stash', async () => {
+    git(sub, 'push', '-q', 'origin', 'HEAD:main')
+    expect((await entry()).submoduleCommits).toBeUndefined()
+    writeFileSync(join(sub, 's.txt'), 'stashed\n')
+    git(sub, 'stash', '-q')
+    git(lane, 'submodule', '--quiet', 'deinit', '-f', 'vendor/lib')
+    expect(await entry()).toMatchObject({ needsUnsavedConfirm: true, submoduleCommits: [{ name: 'vendor/lib' }] })
+  })
+
+  it('needs the confirmation when git cannot read the submodule', async () => {
+    writeFileSync(join(git(sub, 'rev-parse', '--absolute-git-dir'), 'HEAD'), 'nothing\n')
+    expect((await facts()).submoduleCommits).toBeNull()
+    expect(await entry()).toMatchObject({ auto: false, needsUnsavedConfirm: true, unsavedKnown: false })
+    expect((await worktreeDone()).isError).toBe(true)
+  })
+
+  it('goes everywhere once it was pushed', async () => {
+    git(sub, 'push', '-q', 'origin', 'HEAD:main')
+    expect(await entry()).toMatchObject({ auto: true, needsUnsavedConfirm: false, reason: 'Merged and clean — safe to remove; the branch is kept.' })
+    expect((await worktreeDone()).isError).toBeFalsy()
+    await reap.removeWorktreeDurably(lane, repo)
+    expect(existsSync(lane)).toBe(false)
+  })
 })
 
 describe('changes that exist somewhere else', () => {
