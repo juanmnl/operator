@@ -166,7 +166,7 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
       )}
 
       {!!data?.changedBack && <div data-changed-back style={mutedNote}>{changedBackText(data.changedBack)}</div>}
-      {data?.newHidden && <div data-new-hidden style={mutedNote}>{newHiddenText(data.newHidden)}</div>}
+      {data?.newHidden && <div data-new-hidden style={mutedNote}>{newHiddenText(data.newHidden)} A commit adds them&nbsp;too.</div>}
 
       {readError && (
         <div data-read-error style={{
