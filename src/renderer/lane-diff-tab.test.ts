@@ -80,10 +80,12 @@ describe('the Diff tab in the app', () => {
     expect(reads[reads.length - 1]).toEqual(['/w/t2', 'main'])
     expect(one('[data-file]')!.dataset.file).toBe('t2.ts')
 
-    // A lane in the project folder.
+    // A lane in the project folder: what is not committed there.
     await click(lane('s-op'))
     await showDiff()
-    expect(one('[data-diff-empty]')!.textContent).toContain('No worktree')
+    expect(reads[reads.length - 1][1]).toBeUndefined()
+    expect(reads[reads.length - 1][0]).not.toMatch(/^\/w\//)
+    expect(one('[data-diff-base]')!.textContent).toMatch(/^Uncommitted changes in /)
 
     await click(lane('s-code'))
     const n = reads.length

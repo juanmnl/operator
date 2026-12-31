@@ -1141,6 +1141,8 @@ export interface FileChange {
   /** Where the change is, when the diff is against a base. A file can have both. */
   committed?: boolean
   uncommitted?: boolean
+  /** A new folder with many files, listed as one entry: how many it holds. */
+  folderFiles?: number
 }
 
 export interface WorktreeDiff {
@@ -1156,6 +1158,11 @@ export interface WorktreeDiff {
   error?: string
   /** Changed files left out of `files` and `diff`, because there are too many to show. */
   moreFiles?: number
+  /** The top folder of the checkout. The changes are those of all of it. */
+  root?: string
+  /** Files whose committed change was taken back without committing that: they are the same as in
+   *  the base, so not in `files`, and still have something to commit. */
+  changedBack?: number
 }
 
 // Usage & cost (parsed from ~/.claude transcripts)

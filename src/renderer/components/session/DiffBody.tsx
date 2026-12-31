@@ -48,8 +48,12 @@ export function parseDiff(diff: string): DiffFile[] {
 
   for (const line of diff.split('\n')) {
     if (line.startsWith('diff --git')) {
-      const m = line.match(/^diff --git a\/.+ b\/(.+)$/)
-      cur = { path: m ? m[1] : line.replace('diff --git ', ''), lines: [] }
+      // The same name twice, unless the file was renamed. Cut in the middle, so a name with ` b/`
+      // inside it is whole; main writes a renamed one of those as its new name twice.
+      const names = line.slice('diff --git '.length)
+      const name = names.slice(2, (names.length - 1) / 2)
+      const m = names === `a/${name} b/${name}` ? [line, name] : line.match(/^diff --git a\/.+ b\/(.+)$/)
+      cur = { path: m ? m[1] : names, lines: [] }
       out.push(cur)
       inHunk = false
       notes = []
@@ -109,6 +113,14 @@ export const SMALL_DIFF_LINES = 500
  *  is scrolled to. The owner keeps it when the body goes away and comes back. */
 export interface DiffView { open: ReadonlyMap<string, boolean>; lines: ReadonlyMap<string, number>; scrollTop: number }
 
+/** A new folder listed as one entry counts as the files it holds. */
+const countFiles = (files: FileChange[]) => files.reduce((n, f) => n + (f.folderFiles ?? 1), 0)
+/** "3 files", or "1000 of 30001 files" when not all are listed. */
+export function fileCountText(diff: WorktreeDiff): string {
+  const n = countFiles(diff.files)
+  return `${n}${diff.moreFiles ? ` of ${n + diff.moreFiles}` : ''} file${n + (diff.moreFiles ?? 0) === 1 ? '' : 's'}`
+}
+
 /** `openSmall`: files of a small diff start open. Each file's start is decided once, when it is
  *  first listed, so a diff that grows never closes what is being read. Without it all start closed.
  *  `marks`: say which files have uncommitted changes. */
@@ -141,7 +153,7 @@ export const DiffBody = memo(function DiffBody({ diff, compact, openSmall, marks
   const setAll = (to: boolean) => setOpen(new Map(parsed.map((f) => [f.path, to])))
   const allExpanded = parsed.length > 0 && parsed.every((f) => open.get(f.path))
   const tooMany = !allExpanded && parsed.reduce((n, f) => n + Math.min(f.lines.length, PAGE_LINES), 0) > EXPAND_ALL_MAX_LINES
-  const uncommitted = marks ? files.filter((f) => f.uncommitted).length : 0
+  const uncommitted = marks ? countFiles(files.filter((f) => f.uncommitted)) : 0
 
   const scroller = useRef<HTMLDivElement>(null)
   const scrollTop = useRef(initialView?.scrollTop ?? 0)
@@ -155,7 +167,7 @@ export const DiffBody = memo(function DiffBody({ diff, compact, openSmall, marks
         flexShrink: 0, display: 'flex', alignItems: 'center', gap: 10,
         height: compact ? 26 : 30, padding: '0 14px', boxSizing: 'border-box', borderBottom: '1px solid var(--border)', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg-muted)',
       }}>
-        <span style={{ fontWeight: 700, color: 'var(--fg)', whiteSpace: 'nowrap' }}>{files.length}{diff.moreFiles ? ` of ${files.length + diff.moreFiles}` : ''} file{files.length === 1 && !diff.moreFiles ? '' : 's'}</span>
+        <span style={{ fontWeight: 700, color: 'var(--fg)', whiteSpace: 'nowrap' }}>{fileCountText(diff)}</span>
         <span style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--add-fg)' }}>+{totalAdded}</span>
         <span style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--del-fg)' }}>−{totalRemoved}</span>
         {uncommitted > 0 && (
@@ -243,6 +255,7 @@ const FileSection = memo(function FileSection({ file, change: fc, marks, open, s
             folded into this one — `??` (untracked) vs `M` is not derivable from the
             hunks, and dropping it would have been an information regression. */}
         {status && <span data-file-status style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--fg-muted)' }}>{status}</span>}
+        {fc?.folderFiles && <span data-folder-files style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 11, fontVariantNumeric: 'tabular-nums', color: 'var(--fg-muted)' }}>{fc.folderFiles.toLocaleString('en-US')} files</span>}
         {fc && fc.added > 0 && <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 11, fontVariantNumeric: 'tabular-nums', color: 'var(--add-fg)' }}>+{fc.added}</span>}
         {fc && fc.removed > 0 && <span style={{ flexShrink: 0, fontFamily: 'var(--font-mono)', fontSize: 11, fontVariantNumeric: 'tabular-nums', color: 'var(--del-fg)' }}>−{fc.removed}</span>}
       </button>
@@ -279,7 +292,7 @@ function UncommittedDot({ title }: { title?: string }) {
 // truncating from the LEFT, before the file name gives up any width (the old single-span
 // ellipsis hid the start of the path). Only a name wider than the row on its own is cut.
 function FilePath({ path }: { path: string }) {
-  const slash = path.lastIndexOf('/')
+  const slash = path.lastIndexOf('/', path.length - 2) // a folder keeps its own last slash
   const dir = slash >= 0 ? path.slice(0, slash) : '' // directory WITHOUT the trailing slash
   const name = slash >= 0 ? path.slice(slash + 1) : path
   return (

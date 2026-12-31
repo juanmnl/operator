@@ -1,9 +1,18 @@
-import { describe, it, expect, afterAll } from 'vitest'
+import { describe, it, expect, afterAll, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DIFF_MAX_FILES, commitAll, createWorktree, worktreeDiff, type WorktreeDiff } from './worktree'
+import type * as FsPromises from 'node:fs/promises'
+import { parseDiff } from '../../../src/renderer/components/session/DiffBody'
+import { DIFF_MAX_FILES, NEW_FOLDER_MAX_FILES, commitAll, createWorktree, worktreeDiff, type WorktreeDiff } from './worktree'
+
+/** The files that were read whole, by their name. */
+const readWhole: string[] = []
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof FsPromises>()
+  return { ...fs, readFile: (path: string, ...rest: []) => { readWhole.push(String(path).split('/').pop()!); return fs.readFile(path, ...rest) } }
+})
 
 // What the diff of a lane says beyond its base (worktree.test.ts): which changes are committed, names
 // git would quote, and the limits that keep a large one from stopping the window.
@@ -47,12 +56,14 @@ describe('where a change is', () => {
     expect((await worktreeDiff(dir, 'main')).files.map((f) => f.path)).toEqual(['a.txt'])
   })
 
-  it('leaves out a committed change that was taken back and is not committed', async () => {
+  it('leaves out a committed change that was taken back, and counts it while that is not committed', async () => {
     const dir = await lane()
     writeFileSync(join(dir, 'a.txt'), 'changed\n')
     await commitAll(dir, 'work')
     writeFileSync(join(dir, 'a.txt'), 'one\n')
-    expect(await worktreeDiff(dir, 'main')).toMatchObject({ files: [], diff: '' })
+    expect(await worktreeDiff(dir, 'main')).toMatchObject({ files: [], diff: '', changedBack: 1 })
+    await commitAll(dir, 'back')
+    expect((await worktreeDiff(dir, 'main')).changedBack).toBeUndefined()
   })
 
   it('puts a rename that is only staged under its new path', async () => {
@@ -74,6 +85,71 @@ describe('names and settings', () => {
     expect(d.files.map((f) => f.path.normalize('NFC')).sort()).toEqual(['menú.txt', 'nueva carpeta/año.txt'])
     expect(d.diff.normalize('NFC')).toContain('diff --git a/menú.txt b/menú.txt')
     expect(d.diff.normalize('NFC')).toContain('b/nueva carpeta/año.txt\n@@ -0,0 +1,1 @@\n+hola')
+  })
+
+  // Quote, tab, backslash, ` b/` in a folder's name, and a line break: git tracks all of them.
+  const ODD = ['q"uote.txt', 'ta\tb.txt', 'back\\slash.txt', 'x b/y.txt', 'line\nbreak.txt']
+  const shownAs = (name: string) => name.replace('\n', '\\n')
+
+  it('names with a quote, a tab or " b/" keep their letter, counts, dot and text (Review #6475 L3)', async () => {
+    const dir = await lane()
+    mkdirSync(join(dir, 'x b'))
+    for (const name of ODD) writeFileSync(join(dir, name), 'one\n')
+    const loose = await worktreeDiff(dir, 'main')
+    expect(loose.files.map((f) => [f.path, f.status, f.added]).sort()).toEqual(ODD.map((n) => [shownAs(n), '??', 1]).sort())
+    await commitAll(dir, 'odd names')
+    writeFileSync(join(dir, ODD[0]), 'one\ntwo\n')
+    const d = await worktreeDiff(dir, 'main')
+    for (const [i, name] of ODD.entries()) {
+      expect(files(d)[shownAs(name)]).toEqual({ path: shownAs(name), status: 'A ', added: i ? 1 : 2, removed: 0, committed: true, uncommitted: !i })
+    }
+    // As the renderer reads the text: each file once, under the name it is listed by.
+    const parsed = parseDiff(d.diff)
+    expect(parsed.map((f) => f.path).sort()).toEqual(ODD.map(shownAs).sort())
+    expect(parsed.every((f) => f.lines.includes('+one'))).toBe(true)
+  })
+
+  it('a renamed file with such a name is under its new one', async () => {
+    const text = 'same\ncontent\nhere\nso\ngit\nsees\na\nrename\n'
+    const dir = await lane({ 'one.txt': text, 'two.txt': `${text}2\n` })
+    mkdirSync(join(dir, 'x b'))
+    renameSync(join(dir, 'one.txt'), join(dir, 'x b', 'y.txt'))
+    renameSync(join(dir, 'two.txt'), join(dir, 'q"uote.txt'))
+    await commitAll(dir, 'renames')
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files.map((f) => `${f.path} ${f.status}`).sort()).toEqual(['q"uote.txt R ', 'x b/y.txt R '])
+    expect(parseDiff(d.diff).map((f) => [f.path, f.note]).sort()).toEqual([['q"uote.txt', 'Renamed from two.txt'], ['x b/y.txt', 'Renamed from one.txt']])
+  })
+
+  it('a file that became a link is listed once, with what went and what came', async () => {
+    const dir = await lane()
+    rmSync(join(dir, 'a.txt'))
+    symlinkSync('elsewhere', join(dir, 'a.txt'))
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files).toMatchObject([{ path: 'a.txt', status: 'T ' }])
+    const parsed = parseDiff(d.diff)
+    expect(parsed).toHaveLength(1)
+    expect(parsed[0].lines).toEqual(expect.arrayContaining(['-one', '+elsewhere']))
+  })
+
+  it('a moved submodule has a row of its own, and no textconv program runs, whatever the settings say', async () => {
+    const dir = await lane({ '.gitattributes': '*.txt diff=shout\n' })
+    git(dir, 'config', 'diff.submodule', 'log')
+    git(dir, 'config', 'diff.shout.textconv', 'echo CONVERTED')
+    const sub = join(dir, 'sub')
+    mkdirSync(sub)
+    const commit = () => git(sub, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x')
+    git(sub, 'init', '-q')
+    commit()
+    git(dir, '-c', 'advice.addEmbeddedRepo=false', 'add', 'sub')
+    git(dir, 'commit', '-q', '-m', 'sub')
+    commit()
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    const d = await worktreeDiff(dir)
+    expect(d.files.map((f) => f.path)).toEqual(['a.txt', 'sub'])
+    expect(block(d, 'a.txt')).toContain('+changed')
+    expect(block(d, 'sub')).toContain('+Subproject commit ')
+    expect(d.diff).not.toContain('CONVERTED')
   })
 
   it('does not depend on the user\'s diff settings', async () => {
@@ -125,19 +201,57 @@ describe('what is not shown', () => {
     expect(d.files).toHaveLength(12)
     expect(d.diff.length).toBeLessThan(8.1 * 1024 * 1024)
     expect(block(d, 'f00.txt')).toContain('+xxx')
-    expect(block(d, 'f11.txt')).toContain('Not shown: the changes before it already take')
+    expect(block(d, 'f11.txt')).toBe('diff --git a/f11.txt b/f11.txt\nNot shown: all the changes together are over 8 MB.')
+  })
+
+  it('does not read new files once the 8 MB are reached, nor the whole of a binary one (Review #6475 L2)', async () => {
+    const dir = await lane()
+    for (let i = 0; i < 30; i++) writeFileSync(join(dir, `f${String(i).padStart(2, '0')}.txt`), `${'x'.repeat(99)}\n`.repeat(9000))
+    writeFileSync(join(dir, 'a.png'), Buffer.concat([Buffer.from([1, 0]), Buffer.alloc(500_000, 65)]))
+    writeFileSync(join(dir, 'z-small.txt'), 'fits\n')
+    readWhole.length = 0
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files).toHaveLength(32)
+    expect(readWhole).toEqual(['f00.txt', 'f01.txt', 'f02.txt', 'f03.txt', 'f04.txt', 'f05.txt', 'f06.txt', 'f07.txt', 'f08.txt', 'z-small.txt'])
+    expect(block(d, 'a.png')).toContain('Binary files')
+    expect(block(d, 'z-small.txt')).toContain('+fits')
   })
 
   it('lists at most 1000 files, tracked ones first, and counts the rest', async () => {
     const dir = await lane()
-    mkdirSync(join(dir, 'deps'))
-    for (let i = 0; i < DIFF_MAX_FILES + 50; i++) writeFileSync(join(dir, 'deps', `${i}.js`), 'x\n')
+    for (let i = 0; i < DIFF_MAX_FILES + 50; i++) writeFileSync(join(dir, `new-${i}.js`), 'x\n')
     writeFileSync(join(dir, 'a.txt'), 'changed\n')
     const d = await worktreeDiff(dir, 'main')
     expect(d.files).toHaveLength(DIFF_MAX_FILES)
     expect(d.files[0].path).toBe('a.txt')
     expect(d.moreFiles).toBe(51)
     expect(d.diff.split('diff --git ').length - 1).toBe(DIFF_MAX_FILES)
+  })
+
+  it('a new folder with many files is one row, and does not push out the new files beside it (Review #6475 M1)', async () => {
+    const dir = await lane()
+    mkdirSync(join(dir, 'node_modules', 'deep'), { recursive: true })
+    for (let i = 0; i < 150; i++) writeFileSync(join(dir, 'node_modules', i % 2 ? 'deep' : '', `${i}.js`), 'SECRETBYTES\n')
+    mkdirSync(join(dir, 'src'))
+    writeFileSync(join(dir, 'src', 'mine.ts'), 'mine\n')
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files).toEqual([
+      { path: 'node_modules/', status: '??', added: 0, removed: 0, committed: false, uncommitted: true, folderFiles: 150 },
+      { path: 'src/mine.ts', status: '??', added: 1, removed: 0, committed: false, uncommitted: true },
+    ])
+    expect(block(d, 'node_modules/')).toBe('diff --git a/node_modules/ b/node_modules/\nNot shown: a new folder with 150 files.')
+    expect(block(d, 'src/mine.ts')).toContain('+mine')
+    expect(d.diff).not.toContain('SECRETBYTES')
+  })
+
+  it('a new folder is listed file by file up to 100 files, and what git ignores is not counted', async () => {
+    const dir = await lane({ '.gitignore': '*.log\n' })
+    mkdirSync(join(dir, 'few'))
+    for (let i = 0; i < NEW_FOLDER_MAX_FILES; i++) writeFileSync(join(dir, 'few', `${i}.js`), 'x\n')
+    for (let i = 0; i < 20; i++) writeFileSync(join(dir, 'few', `${i}.log`), 'x\n')
+    expect((await worktreeDiff(dir, 'main')).files).toHaveLength(NEW_FOLDER_MAX_FILES)
+    writeFileSync(join(dir, 'few', 'one-more.js'), 'x\n')
+    expect((await worktreeDiff(dir, 'main')).files).toMatchObject([{ path: 'few/', folderFiles: NEW_FOLDER_MAX_FILES + 1 }])
   })
 
   it('a link shows where it points and is not followed; a repository inside is named', async () => {
@@ -151,6 +265,34 @@ describe('what is not shown', () => {
     expect(d.diff).not.toContain('OUTSIDE')
     expect(block(d, 'link')).toContain(`+${join(SANDBOX, 'outside.txt')}`)
     expect(block(d, 'nested/')).toContain('Not shown: a git repository of its own.')
+  })
+})
+
+describe('a folder that is not a worktree of its own', () => {
+  it('from a subfolder, the whole checkout is read: names, text and counts are right (Review #6475)', async () => {
+    const dir = await lane()
+    mkdirSync(join(dir, 'app', 'node_modules'), { recursive: true })
+    mkdirSync(join(dir, 'lib'))
+    writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n')
+    writeFileSync(join(dir, 'app', 'new.ts'), 'new\n')
+    writeFileSync(join(dir, 'lib', 'other.ts'), 'other\nlane\n')
+    git(dir, 'config', 'diff.relative', 'true')
+    const d = await worktreeDiff(join(dir, 'app'))
+    expect(d.files.map((f) => [f.path, f.status.trim(), f.added])).toEqual([['a.txt', 'M', 1], ['app/new.ts', '??', 1], ['lib/other.ts', '??', 2]])
+    expect(block(d, 'app/new.ts')).toContain('+new')
+    expect(block(d, 'lib/other.ts')).toContain('+lane')
+    expect(d.root).toBe(git(dir, 'rev-parse', '--show-toplevel').trim())
+  })
+
+  it('a repository without a commit lists everything as new', async () => {
+    const dir = mkdtempSync(join(SANDBOX, 'fresh-'))
+    git(dir, 'init', '-q', '-b', 'main')
+    writeFileSync(join(dir, 'staged.txt'), 's\n')
+    git(dir, 'add', '-A')
+    writeFileSync(join(dir, 'loose.txt'), 'l\n')
+    const d = await worktreeDiff(dir)
+    expect(d.files.map((f) => [f.path, f.status.trim(), f.added])).toEqual([['staged.txt', 'A', 1], ['loose.txt', '??', 1]])
+    expect(d.error).toBeUndefined()
   })
 })
 

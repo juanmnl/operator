@@ -6,15 +6,16 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
 import '../../../src/test-setup'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { act, createElement as h, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { CanvasPanel } from '../../../src/renderer/components/session/CanvasPanel'
+import { DiffPanel } from '../../../src/renderer/components/session/DiffPanel'
 import { LaneDiffPanel } from '../../../src/renderer/components/session/LaneDiffPanel'
 import { createLaneDiffs } from '../../../src/renderer/lib/lane-diff'
-import { commitAll, createWorktree, worktreeDiff } from './worktree'
+import { commitAll, createWorktree, worktreeDiff, worktreeStatus } from './worktree'
 
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-diff-panel-'))
 afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
@@ -27,7 +28,7 @@ let branch: string
 const g = globalThis as Record<string, unknown>
 beforeEach(async () => {
   g.IS_REACT_ACT_ENVIRONMENT = true
-  ;(window as { operator?: unknown }).operator = { worktreeDiff }
+  ;(window as { operator?: unknown }).operator = { worktreeDiff, worktreeStatus }
   const repo = mkdtempSync(join(SANDBOX, 'repo-'))
   git(repo, 'init', '-q', '-b', 'main')
   git(repo, 'config', 'user.email', 't@t')
@@ -54,6 +55,13 @@ async function show(over: Partial<ComponentProps<typeof LaneDiffPanel>> = {}) {
   await act(async () => { root.render(h(CanvasPanel, { tabs: ['preview', 'diff'], mode: 'diff', onSelectMode: () => {}, diff })) })
   // One `act` per wait: React draws the answer when an `act` ends.
   for (const end = Date.now() + 15_000; /Reading the changes/.test(host.textContent!) && Date.now() < end;) {
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  }
+}
+/** The footer's Review of the same lane. */
+async function review(over: Partial<ComponentProps<typeof DiffPanel>> = {}) {
+  await act(async () => { root.render(h(DiffPanel, { worktreePath: dir, branch, baseBranch: 'main', sourceRoot: dir, onClose: () => {}, ...over })) })
+  for (const end = Date.now() + 15_000; /Loading diff/.test(host.textContent!) && Date.now() < end;) {
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
   }
 }
@@ -99,6 +107,28 @@ describe('the Diff tab on a real worktree', () => {
     expect(host.textContent).toContain('+three')
   })
 
+  it('a new folder with many files is one row with its count, in the tab and in Review', async () => {
+    mkdirSync(join(dir, 'node_modules'))
+    for (let i = 0; i < 150; i++) writeFileSync(join(dir, 'node_modules', `${i}.js`), 'x\n')
+    mkdirSync(join(dir, 'src'))
+    writeFileSync(join(dir, 'src', 'mine.ts'), 'mine\n')
+    await show()
+    expect(rows()).toEqual(['node_modules/ ?? 150 files *', 'src/mine.ts ?? +1 *'])
+    expect(one('[data-diff-uncommitted]')).toBe('151 uncommitted')
+    expect(one('[data-file="node_modules/"]')).toContain('Not shown: a new folder with 150 files.')
+    await review()
+    expect(rows()).toEqual(['node_modules/ ?? 150 files', 'src/mine.ts ?? +1'])
+  })
+
+  it('says that a committed change was taken back and that this is not committed', async () => {
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    await commitAll(dir, 'work')
+    writeFileSync(join(dir, 'a.txt'), 'one\n')
+    await show()
+    expect(one('[data-diff-empty]')).toContain('No changes')
+    expect(one('[data-diff-note="changed-back"]')).toBe('A committed change to 1 file was taken back, and that is not committed\u00a0yet.')
+  })
+
   it('says when the base cannot be found, and when there is none on record', async () => {
     writeFileSync(join(dir, 'new.txt'), 'n\n')
     await commitAll(dir, 'work')
@@ -120,7 +150,28 @@ describe('the Diff tab on a real worktree', () => {
     expect(host.querySelector('[data-lane-diff] input')).toBeNull()
   })
 
-  it('says so when nothing changed, when the lane has no worktree, and when the folder is in no repository', async () => {
+  it('a lane without a worktree lists what is not committed in the whole project, from a subfolder of it', async () => {
+    mkdirSync(join(dir, 'app'))
+    await commitAll(dir, 'nothing')
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    writeFileSync(join(dir, 'app', 'new.ts'), 'new\n')
+    await show({ branch: undefined, base: undefined, path: join(dir, 'app') })
+    expect(rows()).toEqual(['a.txt M +1 −1', 'app/new.ts ?? +1'])
+    expect(host.textContent).toContain('+new')
+    expect(one('[data-diff-base]')).toBe(`Uncommitted changes in ${basename(dir)}`)
+    expect(one('[data-diff-note]')).toContain('also what other lanes or you\u00a0changed.')
+    await commitAll(dir, 'work')
+    act(() => root.unmount())
+    root = createRoot(host)
+    await show({ branch: undefined, path: dir })
+    expect(one('[data-diff-empty]')).toBe('No changesEverything in this folder is\u00a0committed.')
+    act(() => root.unmount())
+    root = createRoot(host)
+    await show({ branch: undefined, path: mkdtempSync(join(SANDBOX, 'plain-')) })
+    expect(one('[data-diff-empty]')).toBe('No git repositoryThis lane’s folder is not in a git\u00a0repository.')
+  })
+
+  it('says so when nothing changed, and when the folder is in no repository', async () => {
     await show()
     expect(one('[data-diff-empty]')).toBe('No changesThis lane has changed nothing against\u00a0main.')
     const fresh = async (over: Partial<ComponentProps<typeof LaneDiffPanel>>) => {
@@ -129,7 +180,6 @@ describe('the Diff tab on a real worktree', () => {
       await show(over)
       return one('[data-diff-empty]')
     }
-    expect(await fresh({ branch: undefined })).toBe('No worktreeThis lane works in the project folder, so it has no branch of its own to\u00a0compare.')
     expect(await fresh({ path: mkdtempSync(join(SANDBOX, 'plain-')) })).toBe('No git repositoryThis lane’s folder is not in a git\u00a0repository.')
   })
 })

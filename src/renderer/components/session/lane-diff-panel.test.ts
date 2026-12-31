@@ -174,11 +174,22 @@ describe('when the diff is read', () => {
     expect(one('[data-diff-note="error"]')).toBeNull()
   })
 
-  it('reads nothing for a lane without a worktree', async () => {
-    await render({ branch: undefined })
-    await pass(POLL_MS * 2)
-    expect(reads).toEqual([])
-    expect(one('[data-diff-empty]')!.textContent).toContain('No worktree')
+  it('at the same times for a lane without a worktree, which names its folder and has no base or dots', async () => {
+    const bases: unknown[] = []
+    Object.assign((window as unknown as { operator: object }).operator, { homeDir: () => '/Users/jane', worktreeDiff: async (path: string, base?: string) => {
+      reads.push(path); bases.push(base)
+      const d = diffOf(1)
+      return { ...d, root: '/Users/jane/code/shop', files: d.files.map((f) => ({ ...f, uncommitted: true })) }
+    } })
+    await render({ branch: undefined, path: '/Users/jane/code/shop/app', phase: 'running' })
+    expect(one('[data-diff-base]')!.textContent).toBe('Uncommitted changes in shop')
+    expect(one('[data-diff-base]')!.title).toBe('~/code/shop')
+    expect(one('[data-diff-note="shared-folder"]')!.textContent).toBe('This lane has no worktree. Everything not committed in this folder is listed, also what other lanes or you\u00a0changed.')
+    expect([one('[data-diff-note="base-missing"]'), one('[data-file-uncommitted]')]).toEqual([null, null])
+    await render({ phase: 'waiting' })
+    await pass(POLL_MS)
+    expect(reads).toHaveLength(3)
+    expect(bases).toEqual([undefined, undefined, undefined])
   })
 })
 
@@ -226,6 +237,34 @@ describe('each lane keeps its own place', () => {
     expect(host.textContent).toContain('Reading the changes…')
     await act(async () => { done['/w/b'](diffOf(1, 1, 'b')) })
     expect(host.querySelector('[data-file]')!.getAttribute('data-file')).toBe('src/b0.ts')
+  })
+
+  it('quick switches leave one read running for a lane, and one more follows it (Review #6475 L1)', async () => {
+    const done: Array<{ path: string; end: (d: WorktreeDiff) => void }> = []
+    answer = (path) => new Promise((end) => { done.push({ path, end }) })
+    await render()
+    for (const l of ['b', 'a', 'b', 'c', 'a']) await render({ lane: l, path: `/w/${l}` })
+    expect(reads.sort()).toEqual(['/w/a', '/w/b', '/w/c'])
+    // The read that was running may have started before the lane's last edits.
+    await act(async () => { done.find((d) => d.path === '/w/a')!.end(diffOf(1, 1, 'early')) })
+    expect(host.querySelector('[data-file]')!.getAttribute('data-file')).toBe('src/early0.ts')
+    expect(reads.filter((r) => r === '/w/a')).toHaveLength(2)
+    await act(async () => { done[done.length - 1].end(diffOf(1, 1, 'late')) })
+    expect(host.querySelector('[data-file]')!.getAttribute('data-file')).toBe('src/late0.ts')
+    expect(reads.filter((r) => r === '/w/a')).toHaveLength(2)
+  })
+
+  it('a lane whose base changed waits for its running read before the new one starts', async () => {
+    const ends: Array<() => void> = []
+    answer = () => new Promise((r) => { ends.push(() => r(diffOf(1))) })
+    await render()
+    await render({ base: 'develop' })
+    expect(reads).toHaveLength(1)
+    await act(async () => { ends[0]() })
+    expect(reads).toHaveLength(2)
+    expect(host.textContent).toContain('Reading the changes…')
+    await act(async () => { ends[1]() })
+    expect(host.querySelectorAll('[data-file]')).toHaveLength(1)
   })
 
   it('a refresh keeps what is open, also when the diff has become large', async () => {

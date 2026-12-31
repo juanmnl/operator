@@ -91,3 +91,33 @@ describe('Review when the lane\'s base branch cannot be found (Review M4)', () =
     expect(host.querySelector('[data-base-missing]')).toBeNull()
   })
 })
+
+describe('Review when the diff cannot be read (Review #6475 M2)', () => {
+  const answerWith = (worktreeDiff: () => Promise<WorktreeDiff>) => Object.assign((window as unknown as { operator: object }).operator, { worktreeDiff })
+  const says = () => host.textContent!
+
+  it('names the error and does not say "No changes" or "0 files"; Merge stays', async () => {
+    for (const failing of [async () => ({ files: [], diff: '', error: 'git took longer than 30 seconds' }), () => Promise.reject(new Error('git took longer than 30 seconds'))]) {
+      act(() => root.unmount())
+      root = createRoot(host)
+      answerWith(failing)
+      await render('main')
+      expect(host.querySelector('[data-read-error]')?.textContent).toBe('The changes could not be read: git took longer than 30 seconds')
+      expect(says()).not.toMatch(/No changes|0 files|oading/)
+      expect([...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Merge'))!.disabled).toBe(false)
+    }
+  })
+
+  it('names a missing repository, and offers nothing to do with it', async () => {
+    answerWith(async () => ({ files: [], diff: '', noRepo: true }))
+    await render('main')
+    expect(host.querySelector('[data-no-repo]')?.textContent).toBe('This lane’s folder is not in a git\u00a0repository.')
+    expect(says()).not.toMatch(/No changes|0 files|oading|Merge|Commit/)
+  })
+
+  it('the header counts the same files as the bar', async () => {
+    answerWith(async () => ({ ...committed, moreFiles: 29_001 }))
+    await render('main')
+    expect(says().match(/1 of 29002 files/g)).toHaveLength(2)
+  })
+})
