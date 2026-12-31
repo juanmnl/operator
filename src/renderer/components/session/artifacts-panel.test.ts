@@ -130,7 +130,7 @@ describe('the list', () => {
     expect(rows().map((r) => r.dataset.linkRow)).toEqual(['link', 'link', 'image'])
     expect(firsts()).toEqual(['example.com', 'localhost:5173', 'Screen Shot (2).png'])
     expect(rows().map((r) => text(r, '[data-link-second]'))).toEqual(['/guide/start', '/admin?x=1', '/tmp/shots'])
-    expect(text(rows()[0], '[data-link-third]')).toBe(`Opens in the browser · ${seenText(new Date(2026, 11, 30, 14, 32, 5).getTime(), new Date(2026, 11, 30, 15, 0).getTime())}`)
+    expect(text(rows()[0], '[data-link-third]')).toBe(`Opens in the browser · ${seenText(new Date(2026, 11, 30, 14, 32, 5).getTime())}`)
     expect(text(rows()[1], '[data-link-third]')).toContain('Opens in the Preview')
     expect($$('[data-artifacts-filter]').map((b) => b.textContent)).toEqual(['All 3', 'Images 1', 'Links 2'])
   })
