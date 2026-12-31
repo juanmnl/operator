@@ -442,10 +442,10 @@ export const diffLimits = { timeoutMs: 30_000 }
 
 /** Git with a time limit, for a command that only reads. Output is not trimmed: a porcelain line starts
  *  with a space when the change is not staged. */
-async function diffGit(cwd: string, asked: string[], fetch = false): Promise<string> {
+async function diffGit(cwd: string, asked: string[], fetch = false, timeout = diffLimits.timeoutMs): Promise<string> {
   try {
     const { args, env } = readOnly(asked, { fetch, env: { GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C' } })
-    const { stdout } = await execFileAsync('git', args, { cwd, maxBuffer: DIFF_BUFFER, timeout: diffLimits.timeoutMs, env })
+    const { stdout } = await execFileAsync('git', args, { cwd, maxBuffer: DIFF_BUFFER, timeout, env })
     return stdout
   } catch (e) {
     const err = e as { stderr?: string; message?: string; killed?: boolean; code?: unknown }
@@ -493,8 +493,8 @@ async function blockedFetch(top: string, depth = 0): Promise<string | boolean> {
 }
 
 /** The submodules, and other repositories tracked as a link, that have a checkout in the one at `top`. */
-async function gitlinks(top: string, where: string[] = []): Promise<string[]> {
-  return (await diffGit(top, [...where, 'ls-files', '--stage', '-z'])).split('\0').flatMap((entry) => {
+async function gitlinks(top: string, where: string[] = [], timeout?: number): Promise<string[]> {
+  return (await diffGit(top, [...where, 'ls-files', '--stage', '-z'], false, timeout)).split('\0').flatMap((entry) => {
     const sub = /^160000 [^\t]*\t(.+)$/s.exec(entry)?.[1]
     return sub && existsSync(join(top, sub, '.git')) ? [sub] : []
   })
@@ -666,7 +666,7 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
   }
 }
 
-const topOf = async (folder: string): Promise<string> => (await diffGit(folder, ['rev-parse', '--show-toplevel'])).replace(/\n$/, '')
+const topOf = async (folder: string, timeout?: number): Promise<string> => (await diffGit(folder, ['rev-parse', '--show-toplevel'], false, timeout)).replace(/\n$/, '')
 
 async function diffAt(path: string, folder: string, fetch: boolean, base?: string): Promise<WorktreeDiff> {
   await plainInside(path)
@@ -1021,8 +1021,8 @@ async function onlyPlainSettings(dir: string, depth = 0): Promise<void> {
 }
 /** The repository of the checkout in `dir`: its `.git`, or the folder that a `.git` file names. */
 const repositoryOf = (dir: string): string => gitdirFromGitFile(regularFile(join(dir, '.git')) ?? '', dir) ?? join(dir, '.git')
-async function plainLinks(top: string, where: string[], depth: number): Promise<void> {
-  for (const sub of await gitlinks(top, where)) {
+async function plainLinks(top: string, where: string[], depth: number, timeout?: number): Promise<void> {
+  for (const sub of await gitlinks(top, where, timeout)) {
     await onlyPlainSettings(join(top, sub), depth + 1).catch((e) => {
       throw e instanceof DiffTimedOut ? e : new Error(`the submodule ${sub} was not read: ${e instanceof Error ? e.message : e}`)
     })
@@ -1032,11 +1032,13 @@ async function plainLinks(top: string, where: string[], depth: number): Promise<
 /** Throws when git, asked about the lane's worktree at `path`, would go into a submodule, or another
  *  repository tracked as a link, whose settings are not all harmless. Ask it before every command that looks at
  *  the files there; its answer is then "not known". `adding` is for `git add`, which makes a link of a
- *  repository it finds. Nothing is asked for the project's own folder: its settings are the user's. */
-export async function plainInside(path: string, adding = false): Promise<void> {
+ *  repository it finds. `noLimit` is for the overview, which waits for git as long as it takes. Nothing is
+ *  asked for the project's own folder: its settings are the user's. */
+export async function plainInside(path: string, { adding = false, noLimit = false } = {}): Promise<void> {
   if (!containsPath(worktreeRoot(), path)) return
-  const top = await topOf(path)
-  await plainLinks(top, [], 0)
+  const timeout = noLimit ? 0 : undefined
+  const top = await topOf(path, timeout)
+  await plainLinks(top, [], 0, timeout)
   if (!adding) return
   // A repository in it is listed with a slash at the end.
   for (const found of (await diffGit(top, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')) {
@@ -1508,7 +1510,7 @@ export async function removePlainDirectory(path: string, opts: { lossConfirmed?:
  *  that commits before merging works whether or not there was anything to commit. Throws before it adds
  *  anything when a repository inside a lane's worktree is not to be read (`plainInside`). */
 export async function commitAll(path: string, message: string): Promise<string> {
-  await plainInside(path, true)
+  await plainInside(path, { adding: true })
   await git(path, [...SEE_EVERY_CHANGE, 'add', '-A'])
   // Throws when git cannot say: a caller that removes the folder next must not take that for clean.
   const status = await git(path, unsavedStatus())

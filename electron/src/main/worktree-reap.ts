@@ -515,7 +515,7 @@ const gitRaw = async (cwd: string, asked: string[]): Promise<string | null> => {
 
 /** For the commands that look at the files of a worktree: null as well when a repository inside it must not
  *  be read (`plainInside`). */
-const gitFiles = (path: string, args: string[]): Promise<string | null> => plainInside(path).then(() => gitRaw(path, args), () => null)
+const gitFiles = (path: string, args: string[]): Promise<string | null> => plainInside(path, { noLimit: true }).then(() => gitRaw(path, args), () => null)
 
 // ── provably non-work dirt (G2 in dev/results/worktree-cleanup-audit-2026-09-25.md) ─────────────
 //
