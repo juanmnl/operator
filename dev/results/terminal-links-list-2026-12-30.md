@@ -356,3 +356,65 @@ for the Show button.
   existing `tildePath` helper, not changed here.
 - For the later merge: `operator/lane-capture-fixes` conflicts with this branch in
   `dev/mock-bridge.ts`. Not resolved here, as instructed.
+
+## Fixes for Review #6460
+
+Date: 2026-12-30. Code head `bda18ec` (this section is the commit after it). Review: `dev/results/terminal-links-list-review-2-2026-12-30.md` in the main checkout. Not pushed. The `dev/mock-bridge.ts` conflict with main is not resolved here, as asked.
+
+| Finding | Commit | What changed |
+|---|---|---|
+| K1 | `363622b` | An address can have been drawn half-written only when it and the text before it reached the right edge of its row. One that fits on its row is never dropped. The check on the text before the address is removed. |
+| S2 | `ed8c2cd`, `dca537e` | Main refuses an unasked read when the real path is outside the lane's folders and the temporary folders; the row then shows "Show". |
+| Nit, thumbnails | `dca537e` | Thumbnails and "Show" presses are kept per lane and path. |
+| S1 | `0d39877` | The 2 MB cost test measures CPU time and compares with a baseline. The scanner measures each row once. |
+| Nit, comment | `bda18ec` | The comment for `onVisitEnd` is above `onVisitEnd` again. |
+
+### K1
+
+`src/renderer/lib/lane-links.ts`. The scanner now marks each address with `edge`: it and the text before it reached the right edge of the row (within 4 columns), or it began on the row before. To know this for hyperlinks, the scanner measures a hyperlink's visible text instead of skipping it, returns the address when the hyperlink closes or its row ends, and keeps the column across an up or down cursor move. The store drops a recent address only if it has `edge`, came in an earlier frame, and is the beginning of the new one.
+
+Review's two capture files (two sessions of 20 turns each, at 100 and 89 columns, 31 printed addresses each) are fixtures in `src/renderer/lib/__fixtures__/lane-links/`, stored as JSON with the pty reads and their times. `lane-links-captures.test.ts` requires every printed address and no other, read as it arrived and read at once as after a reload.
+
+| | Missing | Not printed as such |
+|---|---|---|
+| `a0d3fd2`, both captures | 5 tests of 6 fail | |
+| Now, 100 columns | 0 | 0 |
+| Now, 89 columns | 0 | 0 |
+
+The review counts four sessions and 178 addresses. The folder holds two capture files with 62 printed addresses; those are what the test covers.
+
+**What I checked before copying the captures.** I stripped the escape sequences and searched both files for the user name, `/Users/`, `/home/`, `@`, `sk-ant`, `token`, `Bearer`, `gmail`, host names, and every path that is not a URL. Found: Claude Code's start screen with its version, the model name with "API Usage Billing" (the stand-in API key's billing label, not an account), and one temporary scratch folder path of Review's session, which holds no user name. No key, no account name, no e-mail address. The window title sequences say only "Claude Code". The README beside the fixtures records this.
+
+**My own fixtures.** The streamed-reply tests are rebuilt on the bytes of the live lane (cursor column moves, the first row full to the edge, the second row growing, cursor up between frames): as hyperlinks, one item, live and after a reload. As plain text the result is the whole address plus the first row's piece, which is the accepted K2 behaviour for an address cut at the last column without a hyperlink. A new test draws a list the way Claude Code does (marker one frame earlier, then skipped with a cursor move), with hyperlinks and without: both addresses are kept.
+
+**The half-written address from the live lane.** The kept output of the first live lane (`…/because/it/is/long` beside the whole address, 89 columns) gives one item with the new rule, read at once and read in pieces with times.
+
+### S2
+
+`electron/src/main/image-preview.ts`: `imageInfo` and `imagePreview` take an optional list of folders. With it, what the path resolves to must be inside one of those folders (each resolved too) or a temporary folder, or the answer is the new refusal `outside` and the file is not opened. A call with no list, which is a click or a "Show" press, behaves as before. Anything that is not a list of at most 8 folders allows nothing. The panel sends the lane's folders with every unasked read. 7 new tests in `image-preview.test.ts` use real symlinks: a link in the folder that points out, a path through a linked folder, `..`, a sibling folder with the same beginning, a link outside that points in (read, since the rule goes by the real path).
+
+### S1
+
+The test failed under load because its limit was on the clock. It now measures the process's CPU time (vitest runs each file in its own process), best of three, with two limits: 2 s for 2 MB with an address and an image on every line, and at most 40 times the CPU time of the same lines without them. Measured here inside vitest: 0.18 to 0.38 s and a ratio of 10 to 18, quiet and with 40 busy processes running. The clock time of the test under that load was 10 to 13 s, and it passed.
+
+**Can the per-address cost be recovered cheaply?** Partly, and that part is done: the scanner measured each row twice and copied each found link, and now does neither. I could not reproduce the size of the drop Review measured. Three versions (`992b40c`, `a0d3fd2`, now) each gave 0.18 to 0.38 s for the 2 MB in vitest, and the spread between runs was larger than the difference between versions; in plain Node all three were between 15 and 23 MB/s. The current code was not slower than `992b40c` in any pairing. In a profile of address-heavy output, about half the time is the shared matchers of `lib/terminal-links.ts` (the URL pattern and the image path matcher). Making those cheaper means changing the rules the terminal also uses, so I left them.
+
+### Checks
+
+- Typechecks: root and electron, clean.
+- Renderer, touched files only: `lane-links.test.ts`, `lane-links-captures.test.ts`, `lane-links-wrap.test.ts`, `lane-links-collector.test.ts`, `artifacts-panel.test.ts`, `preview-visit.test.ts`: 124 passed.
+- Electron: `image-preview.test.ts`, 39 passed.
+- No full suite run, as asked.
+
+### Seen running
+
+Isolated dev instance on the reserved port, own `OPERATOR_DIR`, one real lane of a scratch project at about 126 columns, light theme, side panel at its default width. The lane replied with a bulleted list, a numbered list, a sentence with a 140-character address and a relative path to a symlink.
+
+- Bulleted list: `localhost:5061` and `localhost:5061/admin` both listed. Numbered list: `api.example.dev/v1` and `/v1/users` both listed.
+- The long address of the reply, which wrapped over two rows: one item.
+- The symlink inside the lane's folder that points to an image outside it: "Not read: outside this lane's folder" with "Show"; after pressing it, the thumbnail with 1024 × 1024 and 75.1 KB.
+- An address typed into the prompt at normal speed and not sent: nothing listed.
+
+**One thing seen that is not right.** My driver typed the prompt at 2 ms a key. The prompt box redrew while the address in it was growing, and four pieces of the typed address were listed (`https://a`, `https://example.org/r`, and two longer ones). They fit on their row, so the new rule keeps them; the check that K1 replaced would have dropped the first two. Typing at 130 ms a key listed nothing, and a paste arrives in one piece, so I expect this only from scripted input. I did not fix it: telling it apart from a list needs the scanner to track rows, which is a larger change than this round.
+
+Not seen running: dark theme, the 360 px width and the per-lane thumbnail nit in a second lane (covered by a real-component test). No new captures: the rows show the scratch folder's path.
