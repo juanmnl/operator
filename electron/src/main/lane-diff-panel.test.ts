@@ -6,15 +6,16 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
 import '../../../src/test-setup'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { act, createElement as h, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { CanvasPanel } from '../../../src/renderer/components/session/CanvasPanel'
+import { DiffPanel } from '../../../src/renderer/components/session/DiffPanel'
 import { LaneDiffPanel } from '../../../src/renderer/components/session/LaneDiffPanel'
 import { createLaneDiffs } from '../../../src/renderer/lib/lane-diff'
-import { commitAll, createWorktree, worktreeDiff } from './worktree'
+import { commitAll, createWorktree, worktreeDiff, worktreeStatus } from './worktree'
 
 const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-diff-panel-'))
 afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
@@ -27,7 +28,7 @@ let branch: string
 const g = globalThis as Record<string, unknown>
 beforeEach(async () => {
   g.IS_REACT_ACT_ENVIRONMENT = true
-  ;(window as { operator?: unknown }).operator = { worktreeDiff }
+  ;(window as { operator?: unknown }).operator = { worktreeDiff, worktreeStatus }
   const repo = mkdtempSync(join(SANDBOX, 'repo-'))
   git(repo, 'init', '-q', '-b', 'main')
   git(repo, 'config', 'user.email', 't@t')
@@ -54,6 +55,13 @@ async function show(over: Partial<ComponentProps<typeof LaneDiffPanel>> = {}) {
   await act(async () => { root.render(h(CanvasPanel, { tabs: ['preview', 'diff'], mode: 'diff', onSelectMode: () => {}, diff })) })
   // One `act` per wait: React draws the answer when an `act` ends.
   for (const end = Date.now() + 15_000; /Reading the changes/.test(host.textContent!) && Date.now() < end;) {
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  }
+}
+/** The footer's Review of the same lane. */
+async function review(over: Partial<ComponentProps<typeof DiffPanel>> = {}) {
+  await act(async () => { root.render(h(DiffPanel, { worktreePath: dir, branch, baseBranch: 'main', sourceRoot: dir, onClose: () => {}, ...over })) })
+  for (const end = Date.now() + 15_000; /Loading diff/.test(host.textContent!) && Date.now() < end;) {
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
   }
 }
@@ -97,6 +105,19 @@ describe('the Diff tab on a real worktree', () => {
     expect(host.querySelector('[data-file="a.txt"] [data-file-uncommitted]')!.getAttribute('title')).toBe('Has committed and uncommitted changes')
     expect(host.querySelector('[data-file="loose.txt"] [data-file-uncommitted]')!.getAttribute('title')).toBe('Not committed')
     expect(host.textContent).toContain('+three')
+  })
+
+  it('a new folder with many files is one row with its count, in the tab and in Review', async () => {
+    mkdirSync(join(dir, 'node_modules'))
+    for (let i = 0; i < 150; i++) writeFileSync(join(dir, 'node_modules', `${i}.js`), 'x\n')
+    mkdirSync(join(dir, 'src'))
+    writeFileSync(join(dir, 'src', 'mine.ts'), 'mine\n')
+    await show()
+    expect(rows()).toEqual(['node_modules/ ?? 150 files *', 'src/mine.ts ?? +1 *'])
+    expect(one('[data-diff-uncommitted]')).toBe('151 uncommitted')
+    expect(one('[data-file="node_modules/"]')).toContain('Not shown: a new folder with 150 files.')
+    await review()
+    expect(rows()).toEqual(['node_modules/ ?? 150 files', 'src/mine.ts ?? +1'])
   })
 
   it('says when the base cannot be found, and when there is none on record', async () => {

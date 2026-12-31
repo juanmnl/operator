@@ -1141,6 +1141,8 @@ export interface FileChange {
   /** Where the change is, when the diff is against a base. A file can have both. */
   committed?: boolean
   uncommitted?: boolean
+  /** A new folder with many files, listed as one entry: how many it holds. */
+  folderFiles?: number
 }
 
 export interface WorktreeDiff {

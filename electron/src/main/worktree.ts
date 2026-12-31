@@ -348,7 +348,7 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
 }
 
 /** `committed` and `uncommitted` say where a file's change is, and a file can have both. */
-interface FileChange { path: string; status: string; added: number; removed: number; committed?: boolean; uncommitted?: boolean }
+interface FileChange { path: string; status: string; added: number; removed: number; committed?: boolean; uncommitted?: boolean; folderFiles?: number }
 export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string; baseMissing?: boolean; noRepo?: boolean; error?: string; moreFiles?: number }
 
 // LIMITS OF A DIFF. The renderer gets it as one string and draws it, so without them one generated
@@ -357,6 +357,9 @@ export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: stri
 const FILE_DIFF_MAX = 1024 * 1024
 const WHOLE_DIFF_MAX = 8 * 1024 * 1024
 export const DIFF_MAX_FILES = 1000
+/** A new folder with more files than this is one row. Listed one by one, the files of an unignored
+ *  `node_modules` took every row, and the lane's own new files were left out (Review #6475 M1). */
+export const NEW_FOLDER_MAX_FILES = 100
 const DIFF_BUFFER = 64 * 1024 * 1024
 const DIFF_TIMEOUT_MS = 30_000
 
@@ -419,9 +422,23 @@ export async function worktreeDiff(path: string, base?: string): Promise<Worktre
   }
 }
 
+/** What is new and not added: `git status` names a new folder once, with a slash at the end. A folder
+ *  with few files is given as those files, a larger one as itself with its count. */
+async function newFiles(path: string, entries: string[]): Promise<Array<{ path: string; folderFiles?: number }>> {
+  const inFolder = new Map<string, string[]>(entries.filter((e) => e.endsWith('/')).map((e) => [e, []]))
+  if (!inFolder.size) return entries.map((e) => ({ path: e }))
+  for (const file of (await diffGit(path, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')) {
+    for (let at = file.indexOf('/'); at >= 0; at = file.indexOf('/', at + 1)) inFolder.get(file.slice(0, at + 1))?.push(file)
+  }
+  return entries.flatMap((e) => {
+    const files = inFolder.get(e) ?? [e]
+    return files.length > NEW_FOLDER_MAX_FILES ? [{ path: e, folderFiles: files.length }] : files.map((f) => ({ path: f }))
+  })
+}
+
 async function readDiff(path: string, base?: string): Promise<WorktreeDiff> {
-  // `-z`: paths unquoted. `all`: a new folder's files one by one, not the folder as one entry.
-  const status = (await diffGit(path, ['status', '--porcelain', '-z', '--untracked-files=all'])).split('\0')
+  // `-z`: paths unquoted.
+  const status = (await diffGit(path, ['status', '--porcelain', '-z', '--untracked-files=normal'])).split('\0')
   const mergeBase = base ? await gitOk(path, ['merge-base', base, 'HEAD']) : null
   const baseMissing = !!base && mergeBase == null
   const against = mergeBase ?? 'HEAD'
@@ -477,9 +494,15 @@ async function readDiff(path: string, base?: string): Promise<WorktreeDiff> {
     blocks = [...files.keys()].map((f) => notShown(f, `all the changes together are over ${megabytes(DIFF_BUFFER)}.`))
   }
 
-  const total = files.size + untracked.length
+  const added = await newFiles(path, untracked)
+  const total = files.size + added.length
   blocks.length = Math.min(blocks.length, DIFF_MAX_FILES)
-  for (const file of untracked.slice(0, Math.max(0, DIFF_MAX_FILES - files.size))) {
+  for (const { path: file, folderFiles } of added.slice(0, Math.max(0, DIFF_MAX_FILES - files.size))) {
+    if (folderFiles) {
+      blocks.push(notShown(file, `a new folder with ${folderFiles.toLocaleString('en-US')} files.`))
+      files.set(file, { path: file, status: '??', added: 0, removed: 0, committed: false, uncommitted: true, folderFiles })
+      continue
+    }
     const { text, lines } = await untrackedBlock(path, file)
     blocks.push(text)
     // A file staged for deletion and written again is in both lists; its status stays the diff's.

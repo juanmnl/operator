@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DIFF_MAX_FILES, commitAll, createWorktree, worktreeDiff, type WorktreeDiff } from './worktree'
+import { DIFF_MAX_FILES, NEW_FOLDER_MAX_FILES, commitAll, createWorktree, worktreeDiff, type WorktreeDiff } from './worktree'
 
 // What the diff of a lane says beyond its base (worktree.test.ts): which changes are committed, names
 // git would quote, and the limits that keep a large one from stopping the window.
@@ -130,14 +130,39 @@ describe('what is not shown', () => {
 
   it('lists at most 1000 files, tracked ones first, and counts the rest', async () => {
     const dir = await lane()
-    mkdirSync(join(dir, 'deps'))
-    for (let i = 0; i < DIFF_MAX_FILES + 50; i++) writeFileSync(join(dir, 'deps', `${i}.js`), 'x\n')
+    for (let i = 0; i < DIFF_MAX_FILES + 50; i++) writeFileSync(join(dir, `new-${i}.js`), 'x\n')
     writeFileSync(join(dir, 'a.txt'), 'changed\n')
     const d = await worktreeDiff(dir, 'main')
     expect(d.files).toHaveLength(DIFF_MAX_FILES)
     expect(d.files[0].path).toBe('a.txt')
     expect(d.moreFiles).toBe(51)
     expect(d.diff.split('diff --git ').length - 1).toBe(DIFF_MAX_FILES)
+  })
+
+  it('a new folder with many files is one row, and does not push out the new files beside it (Review #6475 M1)', async () => {
+    const dir = await lane()
+    mkdirSync(join(dir, 'node_modules', 'deep'), { recursive: true })
+    for (let i = 0; i < 150; i++) writeFileSync(join(dir, 'node_modules', i % 2 ? 'deep' : '', `${i}.js`), 'SECRETBYTES\n')
+    mkdirSync(join(dir, 'src'))
+    writeFileSync(join(dir, 'src', 'mine.ts'), 'mine\n')
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files).toEqual([
+      { path: 'node_modules/', status: '??', added: 0, removed: 0, committed: false, uncommitted: true, folderFiles: 150 },
+      { path: 'src/mine.ts', status: '??', added: 1, removed: 0, committed: false, uncommitted: true },
+    ])
+    expect(block(d, 'node_modules/')).toBe('diff --git a/node_modules/ b/node_modules/\nNot shown: a new folder with 150 files.')
+    expect(block(d, 'src/mine.ts')).toContain('+mine')
+    expect(d.diff).not.toContain('SECRETBYTES')
+  })
+
+  it('a new folder is listed file by file up to 100 files, and what git ignores is not counted', async () => {
+    const dir = await lane({ '.gitignore': '*.log\n' })
+    mkdirSync(join(dir, 'few'))
+    for (let i = 0; i < NEW_FOLDER_MAX_FILES; i++) writeFileSync(join(dir, 'few', `${i}.js`), 'x\n')
+    for (let i = 0; i < 20; i++) writeFileSync(join(dir, 'few', `${i}.log`), 'x\n')
+    expect((await worktreeDiff(dir, 'main')).files).toHaveLength(NEW_FOLDER_MAX_FILES)
+    writeFileSync(join(dir, 'few', 'one-more.js'), 'x\n')
+    expect((await worktreeDiff(dir, 'main')).files).toMatchObject([{ path: 'few/', folderFiles: NEW_FOLDER_MAX_FILES + 1 }])
   })
 
   it('a link shows where it points and is not followed; a repository inside is named', async () => {
