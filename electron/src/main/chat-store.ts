@@ -641,7 +641,7 @@ export class ArtifactStore {
 
   /** Has a lane filed a report since `since`? One counts when it was filed under one of
    *  `terminalIds` (every id the lane has had this run: a resume in place changes it) or names
-   *  `taskId`, and its project is `projectId` or unrecorded. For the renderer's lane alerts
+   *  `taskId` (or its ref, as an MCP server of an older build stores it), and its project is `projectId` or unrecorded. For the renderer's lane alerts
    *  (lib/lane-alerts), which must not answer from its newest-200 cache. */
   hasReportSince(q: { since: string; terminalIds: string[]; taskId?: string | null; projectId?: string | null }): boolean {
     const ids = q.terminalIds.filter((x) => typeof x === 'string' && x)
@@ -649,9 +649,9 @@ export class ArtifactStore {
     if (!ids.length && !taskId) return false
     const byId = ids.length ? `terminal_id IN (${ids.map(() => '?').join(', ')})` : '0'
     const row = this.db.prepare(
-      `SELECT 1 FROM reports WHERE at >= ? AND (${byId} OR task_id = ?)
+      `SELECT 1 FROM reports WHERE at >= ? AND (${byId} OR task_id = ? OR LOWER(task_id) = ?)
           AND (? IS NULL OR project_id IS NULL OR project_id = ?) LIMIT 1`,
-    ).get(q.since, ...ids, taskId, q.projectId ?? null, q.projectId ?? null)
+    ).get(q.since, ...ids, taskId, taskId && taskRef(taskId), q.projectId ?? null, q.projectId ?? null)
     return !!row
   }
 
