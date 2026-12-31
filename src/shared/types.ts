@@ -1453,6 +1453,8 @@ export interface ArtifactStatusEvent {
   projectId?: string | null
   taskId: string
   status: string
+  /** The role of the lane that sent it; absent when an MCP server of an older build stored it. */
+  roleId?: string
 }
 
 /** A message the renderer's submit queue owes a lane and has not written yet, as main keeps it

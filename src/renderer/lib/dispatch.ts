@@ -14,6 +14,14 @@ import type { Role } from '../../shared/types'
  *  came from non-coordinator lanes. */
 export const COORDINATOR_ROLE_IDS = ['operator', 'orchestrator']
 
+/** May a lane of `callerRole` set the status of a task, or link its report to it? Its own role's tasks, and
+ *  every task for the coordinator. A lane that copied the ref of another lane's task out of a message
+ *  closed that task while the other lane was still working on it (Review #6540 G1). A task with no role on
+ *  record is nobody else's, so it stays open to all. */
+export function mayMarkTask(taskRole: string | null | undefined, callerRole: string | null | undefined): boolean {
+  return !taskRole || taskRole === callerRole || (!!callerRole && COORDINATOR_ROLE_IDS.includes(callerRole))
+}
+
 /** Does this dispatch deliver on its own, or does it need a human to approve it first?
  *
  *  Only the coordinator commissions work unsupervised — that IS its job. Every other lane's

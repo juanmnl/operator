@@ -28,7 +28,7 @@ import { loadSessionAccents, saveSessionAccent } from '../lib/session-accents'
 import { AccentPicker } from '../components/AccentPicker'
 import { CardMenu, CONFIRM_MS, type CardMenuItem } from '../components/CardMenu'
 import { dispatchSender, resolveDispatch, readDeliveryResult, trackSend, takeSend, type SendBook } from '../lib/dispatch-bus'
-import { routeDispatch, liveLaneNames, reusableLane, pickSuspendedTab, dispatchNeedsApproval, orphanTabs, markReleased, isReleased, RETIRE_ACTIVITY_QUIET_MS, RETIRE_TYPING_QUIET_MS } from '../lib/dispatch'
+import { routeDispatch, mayMarkTask, liveLaneNames, reusableLane, pickSuspendedTab, dispatchNeedsApproval, orphanTabs, markReleased, isReleased, RETIRE_ACTIVITY_QUIET_MS, RETIRE_TYPING_QUIET_MS } from '../lib/dispatch'
 import { noteFinishing, clearWatch, dueSignals, signalLine, finishingDelivery, type WatchBook } from '../lib/retire-watch'
 import { typedWithin, lastKeystrokeAt, hasUnsentInput, clearUnsentInput, onDraftChange, restoreDrafts, strandedSubmission } from '../lib/lane-keystrokes'
 import { planSuspends, suspendPlanned, suspendDecision, withCap, SUSPEND_STEP_CAP_MS, type IdleThreshold, quietFor, runSuspend, needsPortCheck, needsConversationCheck, servesDevServer, heldDeliveriesFor, laneReady, LaneWaker, LaneGate, GATE_WAIT_CAP_MS, closeUnderGate, rowAfterClose, typeHeldKeys, HeldKeys, spawnStampsFromList, isPlaceholderId, placeholderTab, failedResume, tookTurnSince, backToSuspended, offeredForResume, suspendedRowsToRestore, wakesOnFocus, type SuspendCandidate } from '../lib/idle-suspend'
@@ -3546,8 +3546,10 @@ export function DashboardView() {
           if (!projectId) continue // leave it pending: unattributable now may be attributable later
           // By the full id or the ref. The MCP server has resolved it unless the task is so new that
           // main had not seen it; only this project's tasks are looked at.
-          const known = findTask(projectsRef.current.find((p) => p.id === projectId)?.tasks, ev.taskId)
-          // A status for a task we do not have is ACKED, not retried forever: the lane may have
+          const named = findTask(projectsRef.current.find((p) => p.id === projectId)?.tasks, ev.taskId)
+          const fromRole = ev.roleId ?? terminalsRef.current.find((t) => t.id === ev.terminalId && t.projectId === projectId)?.roleId
+          const known = named && mayMarkTask(named.roleId, fromRole) ? named : undefined
+          // A status for a task we do not have, or for another lane's task, is ACKED, not retried forever: the lane may have
           // invented an id, and an event that can never apply would otherwise be re-read every
           // 4 seconds for the life of the install.
           if (known && (ev.status === 'queued' || ev.status === 'running' || ev.status === 'done')) {

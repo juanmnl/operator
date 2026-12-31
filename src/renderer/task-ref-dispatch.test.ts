@@ -190,4 +190,18 @@ describe('a status by ref', () => {
     await until(() => tasksOf('Older work')[0].blockedAt || (tasksOf('Older work')[0].status !== 'running'), 'applied')
     expect(tasksOf('Newer work')[0]).toMatchObject({ id: newer.id, status: 'running' })
   })
+
+  it('changes no task of another role, unless the coordinator sent it (Review #6540 G1)', async () => {
+    await dispatch('g1', 't0', 'code', 'Work of Code')
+    const task = await until(() => tasksOf('Work of Code')[0], 'task')
+    const now = () => tasksOf('Work of Code')[0]
+    const row = { at: new Date().toISOString(), projectId: projects[0].id, taskId: taskRef(task.id), status: 'done' }
+    // By the role in the row, and by the lane's own role for a row that an older MCP server stored.
+    statuses.push({ ...row, id: 1, terminalId: 't2', roleId: 'research' }, { ...row, id: 2, terminalId: 't2' })
+    await until(() => !statuses.length, 'read')
+    await settle()
+    expect(now().status).toBe('running')
+    statuses.push({ ...row, id: 3, terminalId: 't0', roleId: 'operator' })
+    await until(() => now().status === 'done', 'applied')
+  })
 })
