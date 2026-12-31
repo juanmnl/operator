@@ -55,4 +55,17 @@ describe('a clean folder that git could not check when it was removed (Review #6
     await click(button('Remove all 1, including unsaved work'))
     expect(removals[1]).toEqual({ paths: [clean.path], confirmed: [clean.path] })
   })
+
+  it('is no longer marked once the overview was read again (Review #6533 V6)', async () => {
+    await act(async () => { root.render(h(WorktreesSection)) })
+    await click(host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')[1])
+    await click(button('Remove selected'))
+    await click(button('Remove them'))
+    await click(button('Cancel'))
+    expect(host.textContent).toContain('Unsaved work unknown')
+    await click(button('Refresh sizes'))
+    expect(host.textContent).not.toContain('Unsaved work unknown')
+    await click(button('Remove selected'))
+    expect(button('Remove them')).toBeTruthy()
+  })
 })

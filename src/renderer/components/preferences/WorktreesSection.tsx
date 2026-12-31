@@ -43,14 +43,16 @@ export function WorktreesSection() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   // 0 = not confirming · 1 = the list is shown · 2 = the unsaved-work confirmation is shown.
   const [removeStep, setRemoveStep] = useState<0 | 1 | 2>(0)
-  // Folders a removal was refused for because git did not say what is in them.
+  // Folders the last removal was refused for because it is not known what is in them. The overview may
+  // have read them as clean, so only the plan read right after that removal keeps the mark.
   const [unread, setUnread] = useState<Set<string>>(new Set())
 
-  const load = useCallback((refreshSizes = false) => {
+  const load = useCallback((refreshSizes = false, stillUnread: readonly string[] = []) => {
     setError(null)
     window.operator.worktreeReapPlan({ refreshSizes })
       .then((p) => {
         setPlan(p)
+        setUnread(new Set(stillUnread))
         setSelected((prev) => pruneSelection(prev, p.entries))
       })
       .catch((e) => setError(String(e)))
@@ -94,10 +96,10 @@ export function WorktreesSection() {
       )
       // Git could not check these: the confirmation is offered for them straight away.
       const ask = r.failed.filter((f) => f.unread).map((f) => f.path)
-      setUnread((prev) => new Set([...prev, ...ask]))
+      setUnread(new Set(ask))
       setSelected(new Set(ask))
       if (ask.length) setRemoveStep(2)
-      load()
+      load(false, ask)
     } catch (e) {
       setError(String(e))
     } finally {
