@@ -246,8 +246,7 @@ describe('a submodule whose remote has a release tag on no branch', () => {
 
   it('counts the lane\'s tag also after git packed the tags, and then the remote\'s as well', async () => {
     await newLane()
-    // The clone's time is kept in whole seconds.
-    await new Promise((r) => setTimeout(r, 1100))
+    // All of it in the second of the checkout, as a script does it (Review #6544 W5).
     commitInSub('mine\n')
     git(sub, 'tag', 'mine')
     git(sub, 'checkout', '-q', 'main')

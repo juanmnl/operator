@@ -921,12 +921,14 @@ async function cameFromRemote(repo: string, pinned: ReadonlySet<string>): Promis
   return { pin: at && at[1] === at[2] && pinned.has(at[1]) ? at[1] : undefined, tags: await tagsOfClone(repo) }
 }
 
-/** The commits of the tags in `packed-refs`, when it was written no later than the clone. */
+/** The commits of the tags the clone wrote to `packed-refs`. It does that before it makes the folder for
+ *  the logs, which is never made again; a file written later can hold a tag made here. Compared by the
+ *  file system's own times: in whole seconds, a tag packed right after the checkout was taken for the
+ *  remote's (Review #6544 W5). */
 async function tagsOfClone(repo: string): Promise<string[]> {
   const packed = join(repo, 'packed-refs')
-  const cloned = / (\d+) [-+]\d+\tclone: /.exec((await firstMoves(repo))[0])
-  const written = await stat(packed).then((s) => Math.floor(s.mtimeMs / 1000), () => Infinity)
-  if (!cloned || written > Number(cloned[1])) return []
+  const [file, logs] = await Promise.all([packed, join(repo, 'logs')].map((p) => stat(p, { bigint: true }).catch(() => null)))
+  if (!file || !logs || file.ctimeNs > logs.birthtimeNs) return []
   return [...(await readFile(packed, 'utf8')).matchAll(/^([0-9a-f]+) refs\/tags\//gm)].map((m) => m[1])
 }
 
