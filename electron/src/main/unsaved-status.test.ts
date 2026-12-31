@@ -81,6 +81,22 @@ it('the project page reads only the project\'s folder when the repository is the
   }
 })
 
+// Review #6517 U4. The overview has no limit on `git status`, and the removal has one.
+it('a clean worktree whose status takes too long is refused as unread, and goes once confirmed', async () => {
+  const { timeoutMs } = wt.diffLimits
+  wt.diffLimits.timeoutMs = 1
+  try {
+    expect(await entry()).toMatchObject({ needsUnsavedConfirm: false })
+    expect(await reap.removeSelected([lane], [])).toEqual({
+      removed: [], failed: [{ path: lane, error: expect.stringContaining('git could not say whether it has unsaved work'), unread: true }],
+    })
+    expect(existsSync(lane)).toBe(true)
+    expect((await reap.removeSelected([lane], [lane])).removed).toEqual([lane])
+  } finally {
+    wt.diffLimits.timeoutMs = timeoutMs
+  }
+})
+
 describe('new files that git is set to hide', () => {
   beforeEach(() => { hideNewFiles(); newFile(); expect(git(lane, 'status', '--porcelain')).toBe('') })
 

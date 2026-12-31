@@ -79,6 +79,11 @@ export function unsavedLabel(e: ReapEntry): string {
   return parts.length ? parts.join(' · ') : 'No unsaved work'
 }
 
+/** The rows after a removal that git could not check: those folders now need the confirmation, also
+ *  when the overview had read them as clean (it waits longer for git). */
+export const withUnread = (entries: readonly ReapEntry[], unread: ReadonlySet<string>): ReapEntry[] =>
+  entries.map((e) => (unread.has(e.path) ? { ...e, unsavedKnown: false, needsUnsavedConfirm: true } : e))
+
 /** Rescue is offered where it can stand in for the work: git can read the folder and name what is
  *  unsaved, nothing is open in it, and it has not already been rescued as it is now. */
 export function canRescue(e: ReapEntry): boolean {

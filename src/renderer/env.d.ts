@@ -233,7 +233,7 @@ declare global {
       crashResumeDone?: () => Promise<void>
       /** Remove directories the user picked and confirmed. `confirmedUnsaved` names the paths whose
        *  unsaved work was confirmed separately; main re-checks everything before acting. */
-      worktreeRemoveSelected: (paths: string[], confirmedUnsaved: string[]) => Promise<{ removed: string[]; failed: Array<{ path: string; error: string }> }>
+      worktreeRemoveSelected: (paths: string[], confirmedUnsaved: string[]) => Promise<{ removed: string[]; failed: Array<{ path: string; error: string; unread?: boolean }> }>
       /** Copy a worktree's unsaved work (uncommitted and untracked files, a diff patch, a bundle of
        *  commits held nowhere else) to ~/.operator/rescued/<dir>-<date>/. Removes nothing. */
       worktreeRescue: (path: string) => Promise<{ dir: string; files: number; commits: number; preserved: boolean; skipped: string[] }>

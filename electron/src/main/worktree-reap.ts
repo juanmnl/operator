@@ -31,7 +31,7 @@ import type { WorktreeQuickEntry } from '../../../src/shared/types'
 import { submoduleCommitCount, submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import {
   appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, gitEnv, provePairing, regularFile,
-  removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unpushedInSubmodules, unsavedStatus, type FileReader, type Provenance,
+  removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unpushedInSubmodules, unsavedStatus, UnsavedWorkError, type FileReader, type Provenance,
 } from './worktree'
 
 // Moved to worktree.ts (removal needs them, and worktree.ts cannot import this module); re-exported
@@ -1126,7 +1126,9 @@ async function liveClaimNow(path: string): Promise<string | undefined> {
   return undefined
 }
 
-export interface RemoveSelectedResult { removed: string[]; failed: Array<{ path: string; error: string }> }
+/** `unread`: refused because git could not say what is in it, which the user can confirm. The removal
+ *  gives git 30 s and the overview does not, so a folder can be clean there and refused here. */
+export interface RemoveSelectedResult { removed: string[]; failed: Array<{ path: string; error: string; unread?: boolean }> }
 
 /** Remove directories the user picked in Settings. Facts are gathered AGAIN here rather than
  *  trusted from the page, so a lane opened since the page loaded, or work written since, is seen.
@@ -1150,7 +1152,7 @@ export async function removeSelected(paths: readonly string[], confirmedUnsaved:
       }
       result.removed.push(path)
     } catch (e) {
-      result.failed.push({ path, error: e instanceof Error ? e.message : String(e) })
+      result.failed.push({ path, error: e instanceof Error ? e.message : String(e), ...(e instanceof UnsavedWorkError && e.unread ? { unread: true } : {}) })
     }
   }
   return result

@@ -839,24 +839,25 @@ async function nestedCheckout(root: string, budget = 4000, maxDepth = 8): Promis
   return walk(root, 0)
 }
 
-/** A removal refused because of what it would lose. `left` says what, as the end of a sentence. */
+/** A removal refused because of what it would lose. `left` says what, as the end of a sentence;
+ *  `unread` is set when git could not say. */
 export class UnsavedWorkError extends Error {
-  constructor(path: string, readonly left: string) {
+  constructor(path: string, readonly left: string, readonly unread: boolean) {
     super(`Refusing to remove worktree ${path}: ${left}`)
   }
 }
 
 /** What removing the worktree would lose, or null. `admin` is git's record of it. */
-async function unsavedLeft(path: string, admin: string, savedElsewhere?: () => Promise<boolean>): Promise<string | null> {
+async function unsavedLeft(path: string, admin: string, savedElsewhere?: () => Promise<boolean>): Promise<{ what: string; unread?: true } | null> {
   const subs = await unpushedInSubmodules(admin).catch(() => null)
   const changed = await diffGit(path, [...unsavedStatus(), '-z']).then(statusEntries, () => null)
-  if (!changed) return 'git could not say whether it has unsaved work'
+  if (!changed) return { what: 'git could not say whether it has unsaved work', unread: true }
   if (changed.length && !await savedElsewhere?.()) {
     const names = changed.slice(0, 3).map((e) => listed(e.path)).join(', ')
-    return `it still has ${changed.length} uncommitted change${changed.length === 1 ? '' : 's'} (${names}${changed.length > 3 ? ', …' : ''})`
+    return { what: `it still has ${changed.length} uncommitted change${changed.length === 1 ? '' : 's'} (${names}${changed.length > 3 ? ', …' : ''})` }
   }
-  if (!subs) return 'git could not say whether its submodules have commits that are on no remote'
-  return subs.length ? `it has ${submoduleCommitsText(subs)}` : null
+  if (!subs) return { what: 'git could not say whether its submodules have commits that are on no remote', unread: true }
+  return subs.length ? { what: `it has ${submoduleCommitsText(subs)}` } : null
 }
 
 /** Every submodule repository below `<admin>/modules`. A submodule's name can have slashes, and its
@@ -930,7 +931,7 @@ export async function removeWorktree(path: string, sourceRoot: string, opts: { l
   // Last, so nothing slow runs between this answer and the move.
   if (!opts.lossConfirmed) {
     const left = await unsavedLeft(path, vouched.admin, opts.savedElsewhere)
-    if (left) throw new UnsavedWorkError(path, left)
+    if (left) throw new UnsavedWorkError(path, left.what, !!left.unread)
   }
   await moveToTrash(path)
   // Only THIS worktree's record. A bare `git worktree prune` expires every record whose directory
