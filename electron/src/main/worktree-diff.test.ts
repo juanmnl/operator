@@ -279,6 +279,53 @@ describe('what is not shown', () => {
     expect(byFolder(await worktreeDiff(dir, 'main'))).toEqual({ listed: { 'a.txt': 1, 'a-small': 300, 'z.txt': 1 }, oneRow: [['b-large/', 700], ['c-mid/', 698]], more: undefined })
   }, 30_000)
 
+  it('inside a new folder the large folder is the row, and the files beside it are listed (Review #6495 D1)', async () => {
+    const dir = await lane()
+    newFolder(dir, 'app/node_modules', 1200)
+    mkdirSync(join(dir, 'app', 'src'))
+    for (const f of ['app/package.json', 'app/src/a.ts', 'app/src/b.ts']) writeFileSync(join(dir, f), 'mine\n')
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files.map((f) => [f.path, f.folderFiles])).toEqual([['app/node_modules/', 1200], ['app/package.json', undefined], ['app/src/a.ts', undefined], ['app/src/b.ts', undefined]])
+    expect(block(d, 'app/node_modules/')).toContain('Not shown: a new folder with 1,200 files.')
+    expect(block(d, 'app/src/b.ts')).toContain('+mine')
+  }, 30_000)
+
+  it('the same two folders deep, and with two large folders in one new folder', async () => {
+    const deep = await lane()
+    newFolder(deep, 'tools/web/node_modules', 1100)
+    for (const f of ['tools/a.ts', 'tools/web/b.ts']) writeFileSync(join(deep, f), 'mine\n')
+    expect((await worktreeDiff(deep, 'main')).files.map((f) => [f.path, f.folderFiles])).toEqual([['tools/a.ts', undefined], ['tools/web/b.ts', undefined], ['tools/web/node_modules/', 1100]])
+    const two = await lane()
+    newFolder(two, 'app/dist', 1050)
+    newFolder(two, 'app/node_modules', 1050)
+    writeFileSync(join(two, 'app/mine.ts'), 'mine\n')
+    expect((await worktreeDiff(two, 'main')).files.map((f) => [f.path, f.folderFiles])).toEqual([['app/dist/', 1050], ['app/mine.ts', undefined], ['app/node_modules/', 1050]])
+  }, 30_000)
+
+  it('a large folder inside a small new one, beside a larger sibling: the sibling first, and only what is needed', async () => {
+    const dir = await lane()
+    newFolder(dir, 'data', 900)
+    newFolder(dir, 'tools/cache', 500)
+    writeFileSync(join(dir, 'tools/mine.ts'), 'mine\n')
+    expect(byFolder(await worktreeDiff(dir, 'main'))).toEqual({ listed: { tools: 501 }, oneRow: [['data/', 900]], more: undefined })
+    newFolder(dir, 'other', 498)
+    // 1 row for data, 501 in tools and 498 in other: exactly 1,000. One more folds the next largest.
+    expect(byFolder(await worktreeDiff(dir, 'main')).listed).toEqual({ tools: 501, other: 498 })
+    writeFileSync(join(dir, 'z.txt'), 'z\n')
+    expect(byFolder(await worktreeDiff(dir, 'main'))).toEqual({ listed: { tools: 1, other: 498, 'z.txt': 1 }, oneRow: [['data/', 900], ['tools/cache/', 500]], more: undefined })
+  }, 30_000)
+
+  it('without a single large folder: small new folders one by one, one of many small ones as a whole', async () => {
+    const wide = await lane()
+    for (let i = 0; i < 60; i++) newFolder(wide, `f${10 + i}`, 20)
+    const w = byFolder(await worktreeDiff(wide, 'main'))
+    // 1,200 files: each folder made one row saves 19, so 11 of the 60 are.
+    expect([w.oneRow.length, Object.keys(w.listed).length, w.more]).toEqual([11, 49, undefined])
+    const packages = await lane()
+    for (let i = 0; i < 60; i++) newFolder(packages, `node_modules/p${10 + i}`, 20)
+    expect(byFolder(await worktreeDiff(packages, 'main'))).toEqual({ listed: {}, oneRow: [['node_modules/', 1200]], more: undefined })
+  }, 30_000)
+
   it('a link shows where it points and is not followed; a repository inside is named', async () => {
     const dir = await lane()
     writeFileSync(join(SANDBOX, 'outside.txt'), 'OUTSIDE\n')

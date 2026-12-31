@@ -470,28 +470,75 @@ export async function worktreeDiff(path: string, base?: string): Promise<Worktre
   }
 }
 
-/** What is new and not added, file by file while that fits in `room` rows. Past that the largest new
- *  folder is one row with its count, then the next, until it fits: an unignored `node_modules` took
- *  every row and left out the lane's own new files (Review #6475 M1), and a folder made one row when
- *  there is room hides work that cannot be read before a commit (Review #6482 M1b). `entries` is what
- *  `git status` lists, which names a new folder once, with a slash at the end. */
+/** A new folder. `rows` is how many rows its files take now, `total` how many files it holds. */
+interface NewFolder { path: string; parent?: NewFolder; folders: Map<string, NewFolder>; rows: number; total: number; oneRow?: boolean }
+
+/** The folder to make one row, from the largest new folder down. It goes into a folder while a few large
+ *  ones (each a fifth of its files or more) hold most of it: a new `app` with `node_modules` inside gives
+ *  `node_modules`, and the lane's own files in `app` stay listed (Review #6495 D1). `node_modules` itself
+ *  is many small folders, so it is not taken apart. */
+function folderToFold(top: NewFolder): NewFolder {
+  for (let at = top; ;) {
+    const large = [...at.folders.values()].filter((f) => !f.oneRow && f.rows > 1 && f.rows >= at.rows / 5)
+    if (large.reduce((n, f) => n + f.rows, 0) <= at.rows / 2) return at
+    at = large.reduce((x, f) => (f.rows > x.rows ? f : x))
+  }
+}
+
+/** What is new and not added, file by file while that fits in `room` rows. Past that a large new folder
+ *  is one row with its count, then the next, largest first, until it fits: an unignored `node_modules`
+ *  took every row and left out the lane's own new files (Review #6475 M1), and a folder made one row
+ *  when there is room hides work that cannot be read before a commit (Review #6482 M1b). `entries` is
+ *  what `git status` lists, which names a new folder once, with a slash at the end. */
 async function newFiles(path: string, entries: string[], room: number, only: string[]): Promise<Array<{ path: string; folderFiles?: number }>> {
-  const inFolder = new Map<string, string[]>(entries.filter((e) => e.endsWith('/')).map((e) => [e, []]))
-  if (!inFolder.size) return entries.map((e) => ({ path: e }))
+  const tops = new Map<string, NewFolder>(entries.filter((e) => e.endsWith('/')).map((e) => [e, { path: e, folders: new Map(), rows: 0, total: 0 }]))
+  if (!tops.size) return entries.map((e) => ({ path: e }))
+  const filesIn = new Map<string, Array<{ path: string; folder: NewFolder }>>()
   for (const file of (await diffGit(path, ['ls-files', '--others', '--exclude-standard', '-z', ...only])).split('\0')) {
-    for (let at = file.indexOf('/'); at >= 0; at = file.indexOf('/', at + 1)) inFolder.get(file.slice(0, at + 1))?.push(file)
+    let folder: NewFolder | undefined
+    let top = ''
+    for (let at = file.indexOf('/'); at >= 0; at = file.indexOf('/', at + 1)) {
+      const name = file.slice(0, at + 1)
+      if (!folder) {
+        folder = tops.get(name)
+        top = name
+      } else if (at < file.length - 1) { // a repository inside is listed with a slash at the end: one entry
+        let inner = folder.folders.get(name)
+        if (!inner) folder.folders.set(name, inner = { path: name, parent: folder, folders: new Map(), rows: 0, total: 0 })
+        folder = inner
+      }
+    }
+    if (!folder) continue
+    for (let f: NewFolder | undefined = folder; f; f = f.parent) { f.rows++; f.total++ }
+    const list = filesIn.get(top)
+    if (list) list.push({ path: file, folder })
+    else filesIn.set(top, [{ path: file, folder }])
   }
-  let rows = entries.length - inFolder.size
-  for (const files of inFolder.values()) rows += files.length
-  const oneRow = new Set<string>()
-  for (const [folder, files] of [...inFolder].sort((a, b) => b[1].length - a[1].length)) {
-    if (rows <= room || files.length < 2) break
-    oneRow.add(folder)
-    rows -= files.length - 1
+
+  let rows = entries.length - tops.size
+  for (const top of tops.values()) rows += top.rows
+  while (rows > room) {
+    let largest: NewFolder | undefined
+    for (const top of tops.values()) if (top.rows > (largest?.rows ?? 1)) largest = top
+    if (!largest) break
+    const fold = folderToFold(largest)
+    fold.oneRow = true
+    const less = fold.rows - 1
+    for (let f: NewFolder | undefined = fold; f; f = f.parent) f.rows -= less
+    rows -= less
   }
+
+  const listed = new Set<NewFolder>()
   return entries.flatMap((e) => {
-    const files = inFolder.get(e) ?? [e]
-    return oneRow.has(e) ? [{ path: e, folderFiles: files.length }] : files.map((f) => ({ path: f }))
+    if (!tops.has(e)) return [{ path: e }]
+    return (filesIn.get(e) ?? []).flatMap((file): Array<{ path: string; folderFiles?: number }> => {
+      let row: NewFolder | undefined
+      for (let f: NewFolder | undefined = file.folder; f; f = f.parent) if (f.oneRow) row = f
+      if (!row) return [{ path: file.path }]
+      if (listed.has(row)) return []
+      listed.add(row)
+      return [{ path: row.path, folderFiles: row.total }]
+    })
   })
 }
 
