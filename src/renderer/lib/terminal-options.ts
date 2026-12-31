@@ -130,7 +130,7 @@ export function scrollbackFor(active: boolean): number {
  *  (`browser/Viewport.ts`) and both shipped bundles (`lib/xterm.js`, `lib/xterm.mjs`), where these
  *  names survive unmangled. Optional throughout: an unopened terminal has no viewport. */
 type ViewportInternals = {
-  _core?: { _viewport?: { scrollToLine(line: number, disableSmoothScroll?: boolean): void; queueSync(ydisp?: number): void } }
+  _core?: { _viewport?: { scrollToLine(line: number, disableSmoothScroll?: boolean): void; queueSync(ydisp?: number): void; _sync(ydisp?: number): void }; _bufferService?: { scrollLines(disp: number): void } }
 }
 
 /** Re-sync xterm's scroll viewport with the buffer after a `scrollback` change.
@@ -164,6 +164,49 @@ export function resyncViewport(term: object): void {
     viewport.scrollToLine(buffer.active.viewportY, true)
     viewport.queueSync()
   } catch { /* disposed */ }
+}
+
+/** Fit the pane and keep what is on screen: the text at the top of a scrolled-up view, or the bottom.
+ *
+ *  xterm does neither. A size change moves the row a scrolled-up view shows, and leaves the scroll
+ *  position where it was, so the next wheel step starts from the wrong row and can go the wrong way
+ *  (dev/results/terminal-scroll-bounces-to-bottom-2026-12-30.md, cause 2). At the bottom the position is
+ *  left behind too when the pane gets shorter.
+ *
+ *  `_sync()` gives the viewport the buffer's new height now, not on the next frame, or a position in the
+ *  added rows would be cut off; `scrollToLine` then sets the position and moves the buffer to it. */
+export function fitKeepingView(term: Terminal, fit: () => void): void {
+  const b = term.buffer.active
+  const { cols, rows } = term
+  const following = b.viewportY === b.baseY
+  // The first row of the wrapped line at the top: rewrapping deletes the rows after it, and a marker
+  // on one of those with them.
+  let first = b.viewportY
+  while (first > 0 && b.getLine(first)?.isWrapped) first--
+  const cellsIn = (b.viewportY - first) * cols
+  const marker = b.type === 'normal' && !following ? term.registerMarker(first - (b.baseY + b.cursorY)) : undefined
+  try {
+    fit()
+    if ((term.cols === cols && term.rows === rows) || b.type !== 'normal') return
+    const core = (term as ViewportInternals)._core
+    const viewport = core?._viewport
+    if (!viewport) return
+    let top = b.baseY
+    if (!following) {
+      // -1 when the marked row was dropped from a full buffer: the oldest row left is the nearest.
+      top = Math.max(0, marker?.line ?? 0)
+      for (let n = Math.floor(cellsIn / term.cols); n > 0 && b.getLine(top + 1)?.isWrapped; n--) top++
+      top = Math.min(top, b.baseY)
+    }
+    viewport._sync()
+    viewport.scrollToLine(top, true)
+    // Everything below fits on screen now, so the view is at the bottom, but xterm still counts it as
+    // scrolled up and would not follow new output. A step down from the bottom moves nothing and clears that.
+    // On the buffer itself: the terminal's own `scrollLines` does nothing when there is no way to scroll.
+    if (!following && top === b.baseY) core?._bufferService?.scrollLines(1)
+  } finally {
+    marker?.dispose()
+  }
 }
 
 /** The part of xterm's `Terminal` a pane's (de)activation touches. Narrow so the sequence can be

@@ -190,9 +190,20 @@ describe('applyPaneActivation — the viewport follows the scrollback trim', () 
     expect(viewport, 'Terminal._core._viewport is gone: resyncViewport is now a no-op and the scrollback freeze is back').toBeDefined()
     expect(typeof viewport!.scrollToLine, 'Viewport.scrollToLine is gone').toBe('function')
     expect(typeof viewport!.queueSync, 'Viewport.queueSync is gone').toBe('function')
+    // `fitKeepingView` also calls this one.
+    expect(typeof viewport!._sync, 'Viewport._sync is gone: a fit no longer keeps a scrolled-up view').toBe('function')
+    const buffers = (t as unknown as { _core: { _bufferService?: { scrollLines?: unknown; isUserScrolling?: unknown } } })._core._bufferService
+    expect([typeof buffers?.scrollLines, typeof buffers?.isUserScrolling], 'BufferService.scrollLines is gone: a lane whose text all fits after a fit is not followed').toEqual(['function', 'boolean'])
     // The two-argument form: `scrollToLine(line, disableSmoothScroll)`. The one-argument
     // `scrollToLine` on the public Terminal is RELATIVE and cannot do the repair.
     expect((viewport!.scrollToLine as (...a: unknown[]) => void).length, 'Viewport.scrollToLine changed shape').toBe(2)
+    t.dispose()
+  })
+
+  it('CANARY: the row height the wheel reads (lib/terminal-wheel) is there', async () => {
+    const t = await longPane(10)
+    const cell = (t as unknown as { _core?: { _renderService?: { dimensions?: { css?: { cell?: { height?: unknown } } } } } })._core?._renderService?.dimensions?.css?.cell
+    expect(cell?.height, 'dimensions.css.cell.height is gone: the wheel scrolls by a guessed row height').toBe(CELL_H)
     t.dispose()
   })
 
