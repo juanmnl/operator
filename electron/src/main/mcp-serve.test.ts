@@ -499,8 +499,10 @@ describe('the branch and commit of a report', () => {
     expect(stamped(plain)).toEqual(none)
     expect(stamped(join(SANDBOX, 'gone'))).toEqual(none)
     // This process runs in a repository, and that is not the lane's folder.
-    expect(git(process.cwd(), 'rev-parse', 'HEAD')).toMatch(/^[0-9a-f]{40}$/)
-    expect(stamped(undefined)).toEqual(none)
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'one')
+    const was = process.cwd()
+    process.chdir(repo)
+    try { expect(stamped(undefined)).toEqual(none) } finally { process.chdir(was) }
   })
 })
 
