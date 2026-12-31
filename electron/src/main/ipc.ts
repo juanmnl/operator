@@ -328,7 +328,7 @@ export function registerIpc(d: Deps): void {
     worktreeCreate: async (cwd, branch, laneId) => {
       try { return await wt.createWorktree(cwd, branch, laneId) } catch (e) { return { error: String(e) } }
     },
-    worktreeStatus: (path) => wt.worktreeStatus(path),
+    worktreeStatus: (path, withInside) => wt.worktreeStatus(path, withInside === true),
     pathExists: (path) => wt.pathExists(path),
     // DURABLE now, and the renderer did not have to change for it. The lifecycle audit's defect
     // #2: this removal lived in an un-awaited promise chain in renderer JS, and a renderer

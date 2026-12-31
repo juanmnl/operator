@@ -31,7 +31,7 @@ import type { WorktreeQuickEntry } from '../../../src/shared/types'
 import { submoduleCommitCount, submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import {
   appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, gitEnv, provePairing, regularFile,
-  checkoutInside, removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unpushedInSubmodules, unsavedStatus, UnsavedWorkError, type Nesting, type FileReader, type Provenance,
+  checkoutInside, insideWords, removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unpushedInSubmodules, unsavedStatus, UnsavedWorkError, type Nesting, type FileReader, type Provenance,
 } from './worktree'
 
 // Moved to worktree.ts (removal needs them, and worktree.ts cannot import this module); re-exported
@@ -427,8 +427,7 @@ export function reapPlanFrom(facts: readonly WorktreeFacts[], sizesOmitted = fal
       wouldRemove: wouldAutoRemove(f, now) ?? undefined,
       backfilled: f.backfilled,
       ...(f.mergedByPatch ? { mergedByPatch: true } : {}),
-      ...(f.inside?.kind === 'nested' ? { blocked: `it contains ${f.inside.what}` } : {}),
-      ...(f.inside?.kind === 'unknown' ? { unchecked: f.inside.why } : {}),
+      ...(f.inside ? insideWords(f.inside) : {}),
     }
   })
   const auto = entries.filter((e) => e.auto)
@@ -1234,7 +1233,9 @@ async function rescuedNow(path: string, branch: string | undefined, rescues: Rea
 async function rescueIsWhole(dir: string, path: string): Promise<boolean> {
   try {
     const m = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as { files: string[]; patch: string; bundle?: string }
-    await Promise.all([m.patch, ...(m.bundle ? [m.bundle] : [])].map((f) => lstat(join(dir, f))))
+    await lstat(join(dir, m.patch))
+    // Git writes no empty bundle, but the patch is empty when only new files were rescued.
+    if (m.bundle && !(await lstat(join(dir, m.bundle))).size) return false
     for (const f of m.files) {
       if ((await lstat(join(dir, 'files', f))).size !== (await lstat(join(path, f))).size) return false
     }

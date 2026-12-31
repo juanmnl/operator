@@ -431,6 +431,7 @@ describe('rescueWorktree', () => {
       [report, (f) => writeFileSync(f, '')],
       [join(dir, 'changes.patch'), (f) => rmSync(f)],
       [join(dir, 'commits.bundle'), (f) => rmSync(f)],
+      [join(dir, 'commits.bundle'), (f) => writeFileSync(f, '')],
       [join(dir, 'manifest.json'), (f) => rmSync(f)],
     ]
     for (const [file, lose] of losses) {

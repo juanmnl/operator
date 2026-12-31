@@ -369,12 +369,13 @@ export async function createWorktree(sourceCwd: string, reuseBranch?: string | n
 }
 
 /** `submoduleCommits`: see `unpushedInSubmodules`; null when git could not say. */
-export interface WorktreeStatus { branch?: string; changes: number; valid: boolean; submoduleCommits?: SubmoduleCommits[] | null }
+export interface WorktreeStatus { branch?: string; changes: number; valid: boolean; submoduleCommits?: SubmoduleCommits[] | null; inside?: InsideWorktree }
 
 /** Rejects when git does not answer in time (`diffLimits`), and is not `valid` when git answers with an
  *  error. Neither is "nothing to commit": closing a lane saves its unsaved work before it removes the
- *  worktree only when this counts any. */
-export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
+ *  worktree only when this counts any. `withInside` also looks for other checkouts in it, which reads
+ *  every folder: for the confirmation of Discard. */
+export async function worktreeStatus(path: string, withInside = false): Promise<WorktreeStatus> {
   const porcelain = await diffGitOk(path, unsavedStatus())
   if (porcelain == null) return { valid: false, changes: 0 }
   const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
@@ -383,6 +384,7 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
   return {
     valid: true, branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length,
     ...(subs?.length === 0 ? {} : { submoduleCommits: subs }),
+    ...(withInside ? { inside: insideWords(await checkoutInside(path, path)) } : {}),
   }
 }
 
@@ -864,6 +866,11 @@ export async function checkoutInside(path: string, repo?: string): Promise<Nesti
   const registered = repo ? await nestedRegisteredWorktree(path, repo) : undefined
   return registered && registered.kind !== 'clean' ? registered : nestedCheckout(path)
 }
+
+/** The same for the renderer: why no removal is possible, and why it is not known. */
+export interface InsideWorktree { blocked?: string; unchecked?: string }
+export const insideWords = (n: Nesting): InsideWorktree =>
+  n.kind === 'nested' ? { blocked: `it contains ${n.what}` } : n.kind === 'unknown' ? { unchecked: n.why } : {}
 
 /** A removal refused because of what it would lose. `left` says what, as the end of a sentence;
  *  `unread` is set when that is not known. */

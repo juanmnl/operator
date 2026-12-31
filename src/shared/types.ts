@@ -1157,6 +1157,8 @@ export interface WorktreeStatus {
   valid: boolean
   /** Submodules with commits that are on no remote; null when git could not say. */
   submoduleCommits?: SubmoduleCommits[] | null
+  /** Other checkouts in it, when that was asked: why it cannot be removed, or why that is not known. */
+  inside?: Pick<ReapEntry, 'blocked' | 'unchecked'>
 }
 
 export interface FileChange {

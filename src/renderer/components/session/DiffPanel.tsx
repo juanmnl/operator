@@ -54,7 +54,7 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
   const [readError, setReadError] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
 
-  const readStatus = useCallback(() => window.operator.worktreeStatus(worktreePath)
+  const readStatus = useCallback((forDiscard = false) => window.operator.worktreeStatus(worktreePath, forDiscard)
     .then((s) => setStatus(s.valid ? s : 'unknown'), () => setStatus('unknown')), [worktreePath])
 
   // Against the lane's BASE branch, from their merge-base: lanes commit before they release a
@@ -230,8 +230,8 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
             {busy === 'merge' ? 'Merging…' : `Merge → ${baseBranch || 'base'}`}
           </button>
           <button
-            // The lane may have written files since the panel opened.
-            onClick={() => { setConfirmDiscard(true); void readStatus() }}
+            // The lane may have written files since the panel opened, and other checkouts are looked for now.
+            onClick={() => { setConfirmDiscard(true); void readStatus(true) }}
             disabled={!sourceRoot || !branch || !!busy || confirmDiscard}
             style={actionBtn('var(--color-error)', false)}
             title="Delete branch and close session"

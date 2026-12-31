@@ -74,6 +74,8 @@ describe('a folder that cannot be checked for another checkout', () => {
     await newLane()
     lockFolder()
     expect(await entry()).toMatchObject({ auto: false, needsUnsavedConfirm: true, unchecked: expect.stringContaining('cannot read') })
+    expect((await wt.worktreeStatus(lane, true)).inside).toEqual({ unchecked: expect.stringContaining('cannot read') })
+    expect((await wt.worktreeStatus(lane)).inside).toBeUndefined()
     await expect(reap.removeWorktreeDurably(lane, repo)).rejects.toThrow(/could not check it for another checkout: cannot read/)
     const refused = await reap.removeSelected([lane], [])
     expect(refused.failed).toMatchObject([{ path: lane, unread: true }])

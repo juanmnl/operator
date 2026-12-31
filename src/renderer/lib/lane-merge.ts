@@ -52,10 +52,22 @@ function alsoLost(status: WorktreeStatus | null | 'unknown'): string {
     + (status.submoduleCommits === null ? ' Git could not say whether its submodules have commits that are on no\u00a0remote.' : '')
 }
 
+/** What is known about other checkouts in the worktree. Discard asks for it when it is pressed; until the
+ *  answer is there the confirmation says that it is missing. */
+function checkoutsInside(status: WorktreeStatus | null | 'unknown'): string {
+  if (status === 'unknown') return ' Operator could not check whether another checkout is inside\u00a0it.'
+  const inside = status?.inside
+  if (!inside) return ' Operator has not checked yet whether another checkout is inside\u00a0it.'
+  if (inside.blocked) return ` Discard will refuse, because ${inside.blocked}.`
+  if (inside.unchecked) return ` Operator could not check whether another checkout is inside it (${inside.unchecked}); one would be deleted with\u00a0it.`
+  return ''
+}
+
 /** The confirmation Discard shows first: it deletes the branch and what is in the worktree, and the
  *  lane may be running. */
 export function discardConfirmText(branch: string, laneRunning: boolean, status: WorktreeStatus | null | 'unknown'): string {
   return `Delete branch ${branch} and its worktree? Commits only on that branch are lost.`
     + alsoLost(status)
+    + checkoutsInside(status)
     + (laneRunning ? ' The lane is still running; it will be stopped once nothing refuses the discard.' : '')
 }

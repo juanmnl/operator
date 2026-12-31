@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import type { WorktreeStatus } from '../../shared/types'
 import { discardConfirmText, discardLane, mergeLane, type LaneMergeCalls } from './lane-merge'
 
 // The ORDER (refusals, then stop, then commit, then merge) lives in main and is tested in
@@ -12,7 +13,7 @@ function calls(ok = true) {
   }
   return { c, log }
 }
-const clean = { valid: true, changes: 0 }
+const clean = { valid: true, changes: 0, inside: {} }
 const lane = { worktreePath: '/wt', sourceRoot: '/repo', branch: 'operator/abc', terminalId: 't2', laneRunning: true }
 
 describe('mergeLane', () => {
@@ -50,11 +51,19 @@ describe('discardLane', () => {
     const text = (status: Parameters<typeof discardConfirmText>[2]) =>
       discardConfirmText('b', false, status).replace(/\u00a0/g, ' ').replace('Delete branch b and its worktree? Commits only on that branch are lost.', '').trim()
     expect(text(clean)).toBe('')
-    expect(text({ valid: true, changes: 1 })).toBe('Also lost: 1 uncommitted file.')
-    expect(text({ valid: true, changes: 3, submoduleCommits: [{ name: 'vendor/lib', commits: 1 }] }))
+    expect(text({ ...clean, changes: 1 })).toBe('Also lost: 1 uncommitted file.')
+    expect(text({ ...clean, changes: 3, submoduleCommits: [{ name: 'vendor/lib', commits: 1 }] }))
       .toBe('Also lost: 3 uncommitted files, and 1 commit in the submodule vendor/lib that is on no remote.')
-    expect(text({ valid: true, changes: 0, submoduleCommits: null })).toBe('Git could not say whether its submodules have commits that are on no remote.')
-    expect(text(null)).toBe('Uncommitted files in it are lost too.')
-    expect(text('unknown')).toBe('Uncommitted files in it are lost too; git could not say whether there are any.')
+    expect(text({ ...clean, submoduleCommits: null })).toBe('Git could not say whether its submodules have commits that are on no remote.')
+    expect(text(null)).toBe('Uncommitted files in it are lost too. Operator has not checked yet whether another checkout is inside it.')
+    expect(text('unknown')).toBe('Uncommitted files in it are lost too; git could not say whether there are any. Operator could not check whether another checkout is inside it.')
+  })
+  // Review #6544 W3.
+  it('the confirmation says what is known about another checkout inside the worktree', () => {
+    const text = (inside: WorktreeStatus['inside']) =>
+      discardConfirmText('b', false, { valid: true, changes: 0, inside }).replace(/\u00a0/g, ' ').replace('Delete branch b and its worktree? Commits only on that branch are lost.', '').trim()
+    expect(text(undefined)).toBe('Operator has not checked yet whether another checkout is inside it.')
+    expect(text({ unchecked: 'cannot read /w/x' })).toBe('Operator could not check whether another checkout is inside it (cannot read /w/x); one would be deleted with it.')
+    expect(text({ blocked: 'it contains a nested checkout (/w/x/.git)' })).toBe('Discard will refuse, because it contains a nested checkout (/w/x/.git).')
   })
 })
