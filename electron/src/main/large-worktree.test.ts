@@ -391,6 +391,9 @@ describe('a folder with another repository that holds something of its own', () 
       for (const [k, v] of [
         ['advice.detachedHead', 'false'], ['gc.auto', '0'], ['fetch.prune', 'true'], ['fetch.recurseSubmodules', 'false'], ['core.abbrev', '12'], ['core.sparseCheckout', 'false'],
         ['lfs.repositoryformatversion', '0'], ['http.sslVerify', 'false'], ['http.https://example.com/.sslVerify', 'false'],
+        // Written by tools (Review #6606 G2).
+        ['lfs.https://example.com/a.git/info/lfs.access', 'basic'], ['lfs.https://example.com/a.git/info/lfs.locksverify', 'true'], ['maintenance.auto', 'false'], ['maintenance.strategy', 'incremental'],
+        ['submodule.a.update', 'checkout'], ['submodule.b.update', 'rebase'], ['submodule.c.update', 'merge'], ['submodule.d.update', 'none'],
       ]) git(clone, 'config', k, v)
       expect(await entry()).toMatchObject({ needsUnsavedConfirm: true, checkouts: ['out/clone'] })
       expect((await reap.removeSelected([lane], [lane])).removed).toEqual([lane])
@@ -412,7 +415,7 @@ describe('a folder with another repository that holds something of its own', () 
     it.each([
       ['include.path', '../../more'], ['core.fsmonitor', './run.sh'], ['core.sshCommand', './run.sh'], ['core.hooksPath', 'hooks'], ['diff.x.textconv', './run.sh'],
       ['credential.helper', './run.sh'], ['url.ext::sh.insteadOf', 'https://'], ['remote.origin.uploadpack', './run.sh'], ['remote.origin.promisor', 'true'],
-      ['extensions.worktreeConfig', 'true'], ['something.new', 'x'],
+      ['extensions.worktreeConfig', 'true'], ['something.new', 'x'], ['submodule.a.update', '!./run.sh'], ['lfs.customtransfer.a.path', './run.sh'],
     ])('the setting %s', async (name, value) => {
       git(cloneInside(), 'config', name, value)
       expect((await looked())!.toLowerCase()).toContain(`its git settings have "${name.toLowerCase()}"`)

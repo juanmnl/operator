@@ -482,7 +482,7 @@ async function blockedFetch(top: string, depth = 0): Promise<string | boolean> {
   }
   if (!depth && !own.some(([name]) => /^(extensions\.partialclone|remote\..*\.promisor)$/s.test(name))) return false
   // `<helper>::<address>` runs the program `git-remote-<helper>`.
-  const other = own.find(([name, value]) => !(PLAIN_SETTING.test(name) || NOT_FOR_FETCH.test(name)) || /^remote\..*\.(push)?url$/s.test(name) && /^[^/]*::/.test(value))
+  const other = own.find(([name, value]) => !(isPlain(name, value) || NOT_FOR_FETCH.test(name)) || /^remote\..*\.(push)?url$/s.test(name) && /^[^/]*::/.test(value))
   if (other) return other[0]
   if (depth > 10) return 'submodules'
   for (const sub of await gitlinks(top)) {
@@ -989,9 +989,12 @@ const PLAIN_SETTING = new RegExp(`^(${[
   'advice\\..*', 'gc\\.(auto|autodetach|autopacklimit)', 'fetch\\.(prune|prunetags|parallel|recursesubmodules|writecommitgraph)', 'tag\\.gpgsign',
   'core\\.(abbrev|bigfilethreshold|commitgraph|compression|fscache|loosecompression|multipackindex|preloadindex|protecthfs|protectntfs|quotepath|sparsecheckout|sparsecheckoutcone|untrackedcache)',
   'index\\.(skiphash|sparse|threads|version)', 'pack\\.(compression|threads)', 'rebase\\.(autosquash|autostash)', 'submodule\\.(fetchjobs|recurse)',
-  'lfs\\.repositoryformatversion', 'http\\.(.*\\.)?(sslverify|postbuffer|lowspeedlimit|lowspeedtime|maxrequests)',
+  'lfs\\.(repositoryformatversion|.*\\.(access|locksverify))', 'maintenance\\.(auto|strategy)', 'http\\.(.*\\.)?(sslverify|postbuffer|lowspeedlimit|lowspeedtime|maxrequests)',
   'remote\\.(pushdefault|.*\\.(url|pushurl|fetch|tagopt|prune|mirror|gh-resolved))', 'branch\\..*', 'submodule\\.(active|.*\\.(url|active))',
 ].join('|')})$`, 's')
+/** The same for a setting that is harmless only with some values: `submodule.<name>.update` can also be a command. */
+const isPlain = (name: string, value: string): boolean => PLAIN_SETTING.test(name) || name === 'core.fsmonitor' && value === 'false'
+  || /^submodule\..*\.update$/s.test(name) && /^(checkout|rebase|merge|none)$/.test(value)
 
 /** The settings of a repository, as `name` and value. Throws when one is not harmless. An `include` is not
  *  followed, and is not harmless. */
@@ -1000,7 +1003,7 @@ async function plainSettings(cwd: string, where: string[]): Promise<Array<[strin
     const end = s.indexOf('\n')
     return end < 0 ? [s, ''] : [s.slice(0, end), s.slice(end + 1)]
   })
-  const other = all.find(([name, value]) => !PLAIN_SETTING.test(name) && !(name === 'core.fsmonitor' && value === 'false'))
+  const other = all.find(([name, value]) => !isPlain(name, value))
   if (other) throw new Error(`its git settings have ${JSON.stringify(other[0].slice(0, 80))}, and Operator runs git only where every setting is known to be harmless`)
   return all
 }
