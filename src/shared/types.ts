@@ -1165,6 +1165,8 @@ export interface WorktreeStatus {
   branch?: string
   changes: number
   valid: boolean
+  /** The repository inside it that was not read, and the reason, when that is why it is not valid. */
+  why?: string
   /** Submodules with commits that are on no remote; null when git could not say. */
   submoduleCommits?: SubmoduleCommits[] | null
   /** Other checkouts in it, when that was asked. */

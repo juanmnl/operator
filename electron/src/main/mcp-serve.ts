@@ -15,7 +15,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { ArtifactStore, type ArtifactReport, type KnownTask } from './chat-store'
-import { gitEnv } from './worktree'
+import { readOnly } from './worktree'
 import { evaluateWorktreeDone } from './worktree-reap'
 import { COORDINATOR_ROLE_IDS, mayMarkTask } from '../../../src/renderer/lib/dispatch'
 import { taskRef } from '../../../src/shared/task-ref'
@@ -134,9 +134,10 @@ export function callerFromSessions(
  *  that folder there is no answer. `branch` is null when HEAD is detached; both are null outside a
  *  repository, before a first commit, and when git does not answer. A report never waits longer. */
 export function laneHead(cwd: string | undefined): { branch: string | null; head: string | null } {
-  const git = (...args: string[]): string | null => {
+  const git = (...asked: string[]): string | null => {
     try {
-      return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 3_000, stdio: ['ignore', 'pipe', 'ignore'], env: gitEnv({ GIT_OPTIONAL_LOCKS: '0' }) }).trim() || null
+      const { args, env } = readOnly(asked)
+      return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 3_000, stdio: ['ignore', 'pipe', 'ignore'], env }).trim() || null
     } catch {
       return null
     }
