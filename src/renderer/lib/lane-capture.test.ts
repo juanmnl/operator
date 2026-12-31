@@ -40,6 +40,14 @@ describe('reading a pane', () => {
     expect(readPane(t, state)).toMatchObject({ mouseTracking: 'any', atBottom: false })
   })
 
+  it('records the size of the box the pane is in', () => {
+    const t = make()
+    const box = document.createElement('div')
+    Object.defineProperties(box, { offsetWidth: { value: 812 }, offsetHeight: { value: 561 } })
+    Object.defineProperty(t, 'element', { value: box.appendChild(document.createElement('div')) })
+    expect(readPane(t, state).sizePx).toEqual({ width: 812, height: 561 })
+  })
+
   it('changes nothing: size, scroll position, and output a hidden pane holds', async () => {
     const t = make()
     const events: string[] = []

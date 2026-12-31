@@ -23,11 +23,12 @@ const README = `This folder was written by Operator's "Capture lane output" comm
 
 PRIVATE. It holds what the lane printed: your prompts, the agent's answers, file contents, command
 output, and any password or key that was shown. Nothing was sent anywhere. Other users of this Mac
-cannot open the folder. Every program that runs as you can, and that includes the agents in your other
+cannot open the folder, except an administrator. Every program that runs as you can, and that includes the agents in your other
 lanes. Read the files before you share them, and delete the folder when you no longer need it. Operator
 never deletes it.
 
-capture.json         When and how the lane was captured, its sizes, and what is missing.
+capture.json         When and how the lane was captured, its sizes, and what is missing. A size's "fromByte" is where
+                     it starts in history.bin. It can be past the end when the lane was printing just then.
 history.bin          The bytes the lane printed, as Operator still had them. Not there when they were gone.
 buffer-normal.txt    The terminal's rows, one per line. A line that starts with "~ " continues the one above.
 buffer-alternate.txt The same for a full-screen app's own screen. Often empty.
@@ -42,7 +43,8 @@ export function safeLaneName(name: string): string {
 }
 
 /** `fromByte` is the offset in history.bin of the first output that arrived after the size was set. A few
- *  bytes from there on can still be in the old size: the app learns of the change a moment later. */
+ *  bytes from there on can still be in the old size: the app learns of the change a moment later. It is past
+ *  the end of history.bin while the output before it still waits to be sent (pty-batch.ts), one frame or so. */
 export interface PtySize { at: string; cols: number; rows: number; fromByte: number }
 
 /** What main holds for the lane. `bytes` is null when it has no such terminal: suspending or closing a
