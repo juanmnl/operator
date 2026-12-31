@@ -120,6 +120,27 @@ describe('ArtifactStore', () => {
   })
 })
 
+describe('ArtifactStore — a store made before tasks had a role in it', () => {
+  it('gets the role of a task from the next save, and reads a status that has none', () => {
+    const path = join(SANDBOX, 'before-roles.db')
+    const TASK = '3f9a2c1d-0000-4000-8000-000000000001'
+    const raw = new Database(path)
+    raw.exec(`CREATE TABLE task_refs (project_id TEXT NOT NULL, task_id TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (project_id, task_id)) WITHOUT ROWID;
+              CREATE TABLE task_status (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, terminal_id TEXT NOT NULL, project_id TEXT,
+                task_id TEXT NOT NULL, status TEXT NOT NULL, applied INTEGER NOT NULL DEFAULT 0);
+              INSERT INTO task_refs VALUES ('p1', '${TASK}', '3f9a2c1d');
+              INSERT INTO task_status (at, terminal_id, project_id, task_id, status) VALUES ('2026-12-30T10:00:00.000Z', 't3', 'p1', '${TASK}', 'done');`)
+    raw.close()
+    for (const opened of ['first', 'again']) {
+      const store = new ArtifactStore(path)
+      expect(store.resolveTask('p1', '3f9a2c1d'), opened).toEqual({ id: TASK, roleId: opened === 'first' ? null : 'code', title: opened === 'first' ? null : 'Fix it' })
+      expect(store.pendingStatus()).toEqual([{ id: 1, at: '2026-12-30T10:00:00.000Z', terminalId: 't3', projectId: 'p1', taskId: TASK, status: 'done' }])
+      store.noteTasks([{ id: 'p1', tasks: [{ id: TASK, text: 'Fix it', roleId: 'code' }] }])
+      store.close()
+    }
+  })
+})
+
 // The inbox replayed its whole history at the coordinator on every launch: `delivered_at` was
 // added long after the table, so every older row read as "never announced".
 //

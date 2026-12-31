@@ -744,6 +744,9 @@ export interface DispatchRecord {
    *  the whole text is on the task `taskId`. Operator typed nothing, so a typed message is never matched
    *  to this record by its text. Absent once a retry has Operator type it. */
   overBus?: true
+  /** When the sender's own `SendMessage` was seen to succeed. Only on a record sent over the bus: until
+   *  then Operator knows the address it gave out, and not that anything was sent (Review #6540 G5). */
+  deliveredAt?: string
   /** Set when this record is the DELIVERY of a lane's `OPERATOR-REPLY` rather than a dispatch of
    *  its own: the reply's content-hash id. The reply itself already lives in chat.db; this record
    *  exists only to say what happened when we tried to hand it to the addressee, and the channel
@@ -793,6 +796,9 @@ export interface DispatchRecord {
     // (transcript `UNSENT_MAX_AGE_MS`) or at an unknown time. Never sent and never retried: shown so
     // the person can send it again by hand if it still applies (review #4215 M1). Terminal.
     | 'stale'
+    // Written over `undelivered` on a dispatch sent over the bus, once its lane dispatched the same
+    // task again. The newer record says what came of it. Terminal.
+    | 'resent'
   /** On a `stale` record only: the id the skipped directive or reply would have carried. Kept apart
    *  from `id` and `replyId` so that the same directive sent live later is its own record, and used
    *  only so the same skip is not logged twice (review #4218 R1). */
@@ -1466,6 +1472,8 @@ export interface ArtifactStatusEvent {
   projectId?: string | null
   taskId: string
   status: string
+  /** The role of the lane that sent it; absent when an MCP server of an older build stored it. */
+  roleId?: string
 }
 
 /** A message the renderer's submit queue owes a lane and has not written yet, as main keeps it

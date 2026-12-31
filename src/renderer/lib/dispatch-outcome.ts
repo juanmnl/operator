@@ -120,10 +120,17 @@ export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip 
     // Found unsent at a resume and too old to send: nothing was typed and nothing retries.
     case 'stale':
       return { label: 'not sent · too old when found', tone: 'warn' }
+    case 'resent':
+      return { label: 'not delivered · sent again since', tone: 'muted' }
     default:
       // An outcome from a future version: show it verbatim rather than mislabelling it.
       return { label: String(outcome), tone: 'muted' }
   }
+}
+
+/** The chip of a record. One sent over the bus is only routed until its delivery was seen. */
+export function chipForRecord(d: Pick<DispatchRecord, 'outcome' | 'overBus' | 'deliveredAt'>): OutcomeChip {
+  return d.outcome === 'sent' && d.overBus && !d.deliveredAt ? { label: 'routed · delivery not seen', tone: 'muted' } : chipForOutcome(d.outcome)
 }
 
 /** The note on a `held` record that no message came back for after a reload or relaunch. */
@@ -144,6 +151,21 @@ export function logRecord(records: readonly DispatchRecord[] | undefined, rec: D
   const next = [...(records ?? []), rec]
   let extra = next.filter((d) => !d.overBus === !rec.overBus).length - LOG_CAP
   return extra > 0 ? next.filter((d) => !d.overBus !== !rec.overBus || extra-- <= 0) : next
+}
+
+/** The outcomes of a dispatch that is on its way, or waits for a lane or for the person. */
+const GOING = new Set<DispatchRecord['outcome']>(['sent', 'launched', 'queued', 'pending-approval', 'finishing', 'retiring', 'held'])
+
+/** `records` with the new dispatch `rec`. A failed bus send of the same task, from the same lane to the
+ *  same lane, no longer waits for the person: Retry on it would do the work twice (Review #6540 G4).
+ *  Not a typed one, whose text can still be in that lane's composer. */
+export function logDispatched(records: readonly DispatchRecord[] | undefined, rec: DispatchRecord, tasks: readonly ProjectTask[] | undefined): DispatchRecord[] {
+  // Undefined for a bus record whose task was removed: its first line is not enough to compare.
+  const whole = (d: DispatchRecord) => withWholeText(d, tasks)?.task.trim()
+  const text = GOING.has(rec.outcome) && !rec.replyId ? whole(rec) : undefined
+  const next = text === undefined ? records : records?.map((d) => (d.overBus && d.outcome === 'undelivered'
+    && d.fromRoleId === rec.fromRoleId && d.toRoleId === rec.toRoleId && whole(d) === text ? { ...d, outcome: 'resent' as const } : d))
+  return logRecord(next, rec)
 }
 
 /** A record ready to be delivered again by Operator: with its whole text, which for one sent over the
@@ -252,6 +274,11 @@ export function replyRecorded(records: readonly DispatchRecord[] | undefined, re
 /** `records` with the outcome of the record `id` changed, and its task when one is given. */
 export function withOutcome(records: readonly DispatchRecord[], id: string, outcome: DispatchRecord['outcome'], toRoleId?: string, taskId?: string): DispatchRecord[] {
   return records.map((d) => (d.id === id && d.outcome !== 'stale' ? { ...d, outcome, toRoleId: toRoleId ?? d.toRoleId, ...(taskId ? { taskId } : {}) } : d))
+}
+
+/** `records` with the delivery of the bus record `id` seen at `at`. */
+export function withDelivery(records: readonly DispatchRecord[] | undefined, id: string, at: string): DispatchRecord[] {
+  return (records ?? []).map((d) => (d.id === id && d.overBus ? { ...d, deliveredAt: at } : d))
 }
 
 /** Is this skipped directive already in the log? */

@@ -1570,9 +1570,12 @@ export async function discardBranch(worktreePath: string, sourceRoot: string, br
   return kept && `The branch ${branch} was deleted. ${kept.says}. Delete that folder when you no longer need the commits; git deletes it by itself after about three months.`
 }
 
-/** Which of these commits the project's main branch contains: what `git merge-base --is-ancestor` says of
+/** Which of these commits the project's local main branch contains: what `git merge-base --is-ancestor` says of
  *  each, asked for all of them at once. A commit the repository does not have, and anything that is not a
  *  full commit id, is left out: unknown, not unmerged. `error` when git did not answer.
+ *
+ *  The local branch is asked, as `defaultBase` picks it; `origin/` only when there is no local one. Work
+ *  merged on GitHub and not pulled yet is not in it.
  *
  *  It says "contained", which is not always "this work was merged": a branch without commits of its own is
  *  contained from the start, and one merged by squash or rebase never is. */

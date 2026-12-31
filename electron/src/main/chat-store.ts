@@ -268,6 +268,9 @@ function addresseesOf(role: string): string[] {
 const REPORT_TASK = `COALESCE((SELECT MAX(t.task_id) FROM task_refs t WHERE t.project_id = reports.project_id
   AND t.ref = LOWER(reports.task_id) HAVING COUNT(*) = 1), task_id) AS task_id`
 
+/** A task as `task_refs` has it. The role and title are null for one that no app of this version has seen. */
+export interface KnownTask { id: string; roleId: string | null; title: string | null }
+
 export class ArtifactStore {
   private readonly db: Database.Database
 
@@ -350,6 +353,8 @@ export class ArtifactStore {
         project_id  TEXT NOT NULL,
         task_id     TEXT NOT NULL,
         ref         TEXT NOT NULL,
+        role_id     TEXT,
+        title       TEXT,
         PRIMARY KEY (project_id, task_id)
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS task_refs_ref ON task_refs (project_id, ref);
@@ -414,6 +419,10 @@ export class ArtifactStore {
   private migrateReports(): void {
     for (const col of ['to_role TEXT', 'delivered_at TEXT', 'acked_at TEXT', 'branch TEXT', 'head TEXT', 'verdict TEXT']) {
       try { this.db.exec(`ALTER TABLE reports ADD COLUMN ${col}`) } catch { /* already present */ }
+    }
+    // Whose task a ref names, and who sent a status (`mayMarkTask`).
+    for (const add of ['task_refs ADD COLUMN role_id TEXT', 'task_refs ADD COLUMN title TEXT', 'task_status ADD COLUMN role_id TEXT']) {
+      try { this.db.exec(`ALTER TABLE ${add}`) } catch { /* already present */ }
     }
   }
 
@@ -586,43 +595,51 @@ export class ArtifactStore {
     return row ? { handledAt: row.handled_at, outcome: row.outcome } : undefined
   }
 
-  /** `project task` of every row this process has written to `task_refs`. */
-  private readonly notedTasks = new Set<string>()
+  /** What this process has written to `task_refs`, by `project task`: the role and the start of the text. */
+  private readonly notedTasks = new Map<string, string>()
 
   /** Record the tasks of `projects`, as the renderer just saved them. Called on every save, so only
-   *  tasks not seen before are written. Tolerant of shape: it is a file's content. */
+   *  tasks that are new, or whose role or text changed, are written. Tolerant of shape: it is a file's
+   *  content. */
   noteTasks(projects: readonly unknown[]): void {
-    const fresh: Array<[string, string]> = []
+    const fresh: Array<{ key: string; said: string; row: [string, string, string, string | null, string] }> = []
     for (const p of projects) {
       const { id: projectId, tasks } = (p ?? {}) as { id?: unknown; tasks?: unknown }
       if (typeof projectId !== 'string' || !projectId || !Array.isArray(tasks)) continue
       for (const t of tasks) {
-        const taskId = (t as { id?: unknown } | null)?.id
-        if (typeof taskId === 'string' && taskId && !this.notedTasks.has(`${projectId} ${taskId}`)) fresh.push([projectId, taskId])
+        const { id: taskId, roleId, text } = (t ?? {}) as { id?: unknown; roleId?: unknown; text?: unknown }
+        if (typeof taskId !== 'string' || !taskId) continue
+        const role = typeof roleId === 'string' && roleId ? roleId : null
+        const start = typeof text === 'string' ? text.slice(0, 400) : ''
+        const key = `${projectId} ${taskId}`
+        const said = `${role ?? ''}\n${start}`
+        if (this.notedTasks.get(key) !== said) fresh.push({ key, said, row: [projectId, taskId, taskRef(taskId), role, headlineOf(start)] })
       }
     }
     if (!fresh.length) return
-    const stmt = this.db.prepare('INSERT OR IGNORE INTO task_refs (project_id, task_id, ref) VALUES (?, ?, ?)')
-    this.db.transaction(() => { for (const [p, t] of fresh) stmt.run(p, t, taskRef(t)) })()
-    for (const [p, t] of fresh) this.notedTasks.add(`${p} ${t}`)
+    const stmt = this.db.prepare(`INSERT INTO task_refs (project_id, task_id, ref, role_id, title) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (project_id, task_id) DO UPDATE SET role_id = excluded.role_id, title = excluded.title`)
+    this.db.transaction(() => { for (const { row } of fresh) stmt.run(...row) })()
+    for (const { key, said } of fresh) this.notedTasks.set(key, said)
   }
 
-  /** The id of the task `given` names, by its ref or its full id, among the tasks of ONE project. Null
+  /** The task `given` names, by its ref or its full id, among the tasks of ONE project. Null
    *  for a task of another project, an unknown one, a ref that two tasks share, and a caller with no
    *  project: the caller of this treats all four the same, so nothing is learned about other projects. */
-  resolveTask(projectId: string | null, given: string): string | null {
+  resolveTask(projectId: string | null, given: string): KnownTask | null {
     const id = givenTaskId(given)
     if (!projectId || !id) return null
-    const exact = this.db.prepare('SELECT task_id FROM task_refs WHERE project_id = ? AND task_id = ?').get(projectId, id) as { task_id: string } | undefined
-    if (exact) return exact.task_id
-    const byRef = this.db.prepare('SELECT task_id FROM task_refs WHERE project_id = ? AND ref = ? LIMIT 2').all(projectId, id.toLowerCase()) as Array<{ task_id: string }>
-    return byRef.length === 1 ? byRef[0].task_id : null
+    const columns = 'SELECT task_id AS id, role_id AS roleId, title FROM task_refs WHERE project_id = ?'
+    const exact = this.db.prepare(`${columns} AND task_id = ?`).get(projectId, id) as KnownTask | undefined
+    if (exact) return exact
+    const byRef = this.db.prepare(`${columns} AND ref = ? LIMIT 2`).all(projectId, id.toLowerCase()) as KnownTask[]
+    return byRef.length === 1 ? byRef[0] : null
   }
 
-  insertStatus(at: string, terminalId: string, projectId: string | null, taskId: string, status: string): number {
+  insertStatus(at: string, terminalId: string, projectId: string | null, taskId: string, status: string, roleId: string | null = null): number {
     const r = this.db.prepare(
-      'INSERT INTO task_status (at, terminal_id, project_id, task_id, status) VALUES (?, ?, ?, ?, ?)',
-    ).run(at, terminalId, projectId, taskId, status)
+      'INSERT INTO task_status (at, terminal_id, project_id, task_id, status, role_id) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(at, terminalId, projectId, taskId, status, roleId)
     return Number(r.lastInsertRowid)
   }
 
@@ -784,11 +801,12 @@ export class ArtifactStore {
 
   pendingStatus(): ArtifactStatusEvent[] {
     const rows = this.db.prepare(
-      'SELECT id, at, terminal_id, project_id, task_id, status FROM task_status WHERE applied = 0 ORDER BY id',
+      'SELECT id, at, terminal_id, project_id, task_id, status, role_id FROM task_status WHERE applied = 0 ORDER BY id',
     ).all() as Array<Record<string, unknown>>
     return rows.map((r) => ({
       id: Number(r.id), at: String(r.at), terminalId: String(r.terminal_id),
       projectId: (r.project_id as string) ?? undefined, taskId: String(r.task_id), status: String(r.status),
+      ...(typeof r.role_id === 'string' && r.role_id ? { roleId: r.role_id } : {}),
     }))
   }
 
