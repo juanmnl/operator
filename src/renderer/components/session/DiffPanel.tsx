@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react'
 import type { WorktreeDiff } from '../../../shared/types'
-import { DiffBody } from './DiffBody'
+import { DiffBody, fileCountText } from './DiffBody'
 import { discardConfirmText, discardLane, mergeLane, type LaneMergeCalls } from '../../lib/lane-merge'
 
 // The Review surface: the same diff every other surface shows, plus the verbs that are
@@ -46,6 +46,9 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
   const [commitMessage, setCommitMessage] = useState('')
   const [busy, setBusy] = useState<null | 'commit' | 'merge' | 'discard'>(null)
   const [error, setError] = useState<string | null>(null)
+  // Why the diff could not be read. Apart from `error`, which is what a commit, merge or discard
+  // answered: the read that follows one of those must not clear it.
+  const [readError, setReadError] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
 
   // Against the lane's BASE branch, from their merge-base: lanes commit before they release a
@@ -54,15 +57,16 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
   // panel says so (`baseMissing`).
   const reload = useCallback(async () => {
     const [diff, status] = await Promise.all([
-      window.operator.worktreeDiff(worktreePath, baseBranch),
+      window.operator.worktreeDiff(worktreePath, baseBranch).catch((e): WorktreeDiff => ({ files: [], diff: '', error: e instanceof Error ? e.message : String(e) })),
       window.operator.worktreeStatus(worktreePath).catch(() => null),
     ])
-    setData(diff)
-    if (diff.error) setError(`The changes could not be read: ${diff.error}`)
+    setReadError(diff.error ?? null)
+    if (!diff.error) setData(diff)
     setUncommitted(status?.changes ?? 0)
   }, [worktreePath, baseBranch])
 
-  useEffect(() => { reload() }, [reload])
+  // Another worktree or base: what is on screen is not its diff.
+  useEffect(() => { setData(null); setReadError(null); reload() }, [reload])
 
   const hasChanges = uncommitted > 0
   const canMerge = !!sourceRoot && !!branch && !!baseBranch
@@ -136,7 +140,7 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
           </span>
         )}
         <span style={{ fontSize: 10, color: 'var(--fg-muted)', }}>
-          {data ? `${data.files.length} file${data.files.length === 1 ? '' : 's'}` : 'loading…'}
+          {data ? (data.noRepo ? '' : fileCountText(data)) : readError ? '' : 'loading…'}
         </span>
         <div style={{ flex: 1 }} />
         <button
@@ -160,15 +164,26 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
         </div>
       )}
 
-      {/* Body — the one diff renderer. */}
+      {readError && (
+        <div data-read-error style={{
+          padding: '6px 14px', flexShrink: 0, fontSize: 11, overflowWrap: 'anywhere',
+          color: 'var(--color-error)', borderBottom: '1px solid var(--border)',
+        }}>
+          The changes could not be read: {readError}
+        </div>
+      )}
+
+      {/* Body — the one diff renderer. After a failed read it shows the last diff, or nothing: an
+          empty one would say "No changes". */}
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        {data
-          ? <DiffBody diff={data} />
-          : <div style={{ padding: 16, color: 'var(--fg-muted)', fontSize: 11 }}>Loading diff…</div>}
+        {data?.noRepo
+          ? <div data-no-repo style={{ padding: 16, color: 'var(--fg-muted)', fontSize: 11 }}>This lane&rsquo;s folder is not in a git&nbsp;repository.</div>
+          : data ? <DiffBody diff={data} />
+          : !readError && <div style={{ padding: 16, color: 'var(--fg-muted)', fontSize: 11 }}>Loading diff…</div>}
       </div>
 
       {/* Action bar */}
-      {data && (sourceRoot && branch) && (
+      {(data || readError) && !data?.noRepo && (sourceRoot && branch) && (
         <div style={{
           display: 'flex', alignItems: 'center', gap: 8,
           padding: '8px 14px', borderTop: '1px solid var(--border)',
