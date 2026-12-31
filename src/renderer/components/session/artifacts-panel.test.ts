@@ -17,6 +17,10 @@ let send: (id: string, data: string) => void
 let showLane: (key: string | null) => void
 let files: Record<string, ImagePreview>
 let previewReads: string[]
+/** Where a path leads through symlinks, when not to itself. */
+let realPaths: Record<string, string>
+/** The folders sent with each read: undefined for a read the user asked for. */
+let withins: (readonly (string | null | undefined)[] | undefined)[]
 let infoReads: string[]
 let opened: string[]
 let systemOpened: string[]
@@ -57,7 +61,14 @@ function Harness() {
     collector: c,
     shrink: async (dataUrl: string) => `thumb:${dataUrl}`,
     api: {
-      imagePreview: async (path: string) => { previewReads.push(path); return files[path] ?? { ok: false, reason: 'not-found', name: path.split('/').pop()! } },
+      // As main: with `within`, what the path resolves to must be in one of the folders.
+      imagePreview: async (path: string, within?: readonly (string | null | undefined)[]): Promise<ImagePreview> => {
+        withins.push(within)
+        const real = realPaths[path] ?? path
+        if (within && !within.some((f) => !!f && real.startsWith(`${f}/`)) && !real.startsWith('/tmp/') && !real.startsWith('/private/tmp/') && !/^(\/private)?\/var\/folders\//.test(real)) return { ok: false, reason: 'outside', name: path.split('/').pop()! }
+        previewReads.push(path)
+        return files[path] ?? { ok: false, reason: 'not-found', name: path.split('/').pop()! }
+      },
       imageInfo: async (path: string): Promise<ImageInfo> => { const f = files[path]; infoReads.push(path); return f ? (f.ok ? { ok: true, name: f.name, bytes: f.bytes, mtimeMs: f.mtimeMs } : f) : { ok: false, reason: 'not-found', name: '' } },
       imageOpenSystem: async (path: string) => { systemOpened.push(path); return true },
       openExternal: (url: string) => { opened.push(url) },
@@ -70,7 +81,7 @@ beforeEach(async () => {
   const g = globalThis as Record<string, unknown>
   g.IS_REACT_ACT_ENVIRONMENT = true
   resetArtifactsPanelState()
-  files = {}; previewReads = []; infoReads = []; opened = []; systemOpened = []; revealed = []; copied = []; requests = []; timers = []; fetches = 0
+  files = {}; previewReads = []; realPaths = {}; withins = []; infoReads = []; opened = []; systemOpened = []; revealed = []; copied = []; requests = []; timers = []; fetches = 0
   // Rows are out of view until the test says otherwise.
   const watching = new Map<Element, (entries: unknown[]) => void>()
   saved.IntersectionObserver = g.IntersectionObserver
@@ -283,6 +294,45 @@ describe('a file outside the lane\'s folders (Review #6449 K5)', () => {
     await show()
     expect([...previewReads].sort()).toEqual([...inside].sort())
     expect(host.querySelector('[data-link-show-preview]')).toBeNull()
+  })
+
+  // Review #6460 S2: the path's text is inside the lane's folder, and it is a link to a file
+  // elsewhere. Main resolves it and refuses; the row then asks, like any file outside.
+  it('a link inside the lane\'s folder that leads outside is not read until asked for', async () => {
+    files['/Users/me/proj/shots/link.png'] = png('link.png', 10, 10, 100)
+    realPaths['/Users/me/proj/shots/link.png'] = '/Users/me/Documents/tax.png'
+    await print('t1', '/Users/me/proj/shots/link.png\r\n')
+    await show()
+    // Sent to main with the lane's folders, and refused there: the file was not opened.
+    expect(withins).toEqual([['/Users/me/proj', '/Users/me/src/proj']])
+    expect(previewReads).toEqual([])
+    expect(text(row('link.png'), '[data-link-third]')).toMatch(/^Not read: outside this lane’s\u00a0folder · /)
+    expect(row('link.png').dataset.linkState).toBeUndefined()
+    await click(row('link.png').querySelector('[data-link-show-preview]'))
+    // Asked for: read with no folders named.
+    expect(withins[withins.length - 1]).toBeUndefined()
+    expect(previewReads).toEqual(['/Users/me/proj/shots/link.png'])
+    expect(row('link.png').querySelector('img')).not.toBeNull()
+  })
+
+  // Review #6460, nit: the cache of thumbnails was by path alone.
+  it('a thumbnail read for one lane is not shown in a lane where the file is outside', async () => {
+    files['/Users/me/proj/dev/a.png'] = png('a.png', 10, 10, 100)
+    await print('t1', '/Users/me/proj/dev/a.png\r\n')
+    await print('t2', '/Users/me/proj/dev/a.png\r\n')
+    await show()
+    expect(row('a.png').querySelector('img')).not.toBeNull()
+    await act(async () => { showLane('b') })
+    await show()
+    expect(row('a.png').querySelector('img')).toBeNull()
+    expect(row('a.png').querySelector('[data-link-show-preview]')).not.toBeNull()
+    expect(previewReads).toHaveLength(1)
+    // Asking in lane b reads it for lane b, and lane a's row is as it was.
+    await click(row('a.png').querySelector('[data-link-show-preview]'))
+    expect(previewReads).toHaveLength(2)
+    await act(async () => { showLane('a') })
+    expect(row('a.png').querySelector('img')).not.toBeNull()
+    // And a press in lane a's list does not carry to lane b: covered by the keys being per lane.
   })
 
   it('which folders count follows the shown lane', async () => {

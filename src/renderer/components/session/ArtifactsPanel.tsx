@@ -5,7 +5,7 @@ import { tildePath } from '../../lib/format'
 import { openLink } from '../../lib/terminal-link-card'
 import { LANE_LINKS_MAX, mayPreviewUnasked, type LaneLink } from '../../lib/lane-links'
 import { laneLinks, type LaneLinksCollector } from '../../lib/lane-links-collector'
-import { IMAGE_UNDECODABLE_TEXT, imageMetaText, imageRefusalText, type ImagePreview } from '../../../shared/image-preview'
+import { IMAGE_OUTSIDE_TEXT, IMAGE_UNDECODABLE_TEXT, imageMetaText, imageRefusalText, type ImagePreview } from '../../../shared/image-preview'
 
 // The side panel's Artifacts tab: every image path and web address the shown lane's terminal has
 // printed, newest first (lib/lane-links, fed by lib/lane-links-collector).
@@ -26,8 +26,14 @@ import { IMAGE_UNDECODABLE_TEXT, imageMetaText, imageRefusalText, type ImagePrev
 // is a small thumbnail made from it, not the file.
 //
 // A FILE OUTSIDE THE LANE'S FOLDERS IS NOT READ UNTIL THE USER ASKS (Review #6449 K5). Its row
-// has a "Show preview" control in place of the thumbnail; `lib/lane-links` `mayPreviewUnasked`
-// says which files are read without asking.
+// has a "Show preview" control in place of the thumbnail. Two checks decide, and either can say
+// no: `lib/lane-links` `mayPreviewUnasked` on the path's text, before anything is sent to main,
+// and main on what the path resolves to through symlinks (`within`, Review #6460 S2), which
+// answers `outside` without opening the file.
+//
+// WHAT WAS READ IS KEPT PER LANE. The same file can be inside one lane's folders and outside
+// another's, so a thumbnail read for one lane is not shown in another, and neither is a "Show
+// preview" press.
 
 export type ArtifactsFilter = 'all' | 'image' | 'link'
 
@@ -41,8 +47,10 @@ const uiOf = (laneKey: string) => {
 /** For tests. */
 export function resetArtifactsPanelState(): void { laneUi.clear(); thumbs.clear(); asked.clear(); reading = 0; waiting.length = 0 }
 
-/** Image files outside the lane's folders whose preview the user asked for. */
+/** Image files outside the lane's folders whose preview the user asked for, by `cacheKey`. */
 const asked = new Set<string>()
+/** One lane's entry for one file, in `thumbs` and `asked`. */
+const cacheKey = (laneKey: string | null, path: string) => `${laneKey ?? ''}\n${path}`
 
 // --- image rows: what main says about the file, and a thumbnail ---------------------------------
 
@@ -59,9 +67,9 @@ interface ThumbEntry {
 }
 const THUMBS_MAX = 300
 const thumbs = new Map<string, ThumbEntry>()
-const remember = (path: string, e: ThumbEntry) => {
-  thumbs.delete(path)
-  thumbs.set(path, e)
+const remember = (key: string, e: ThumbEntry) => {
+  thumbs.delete(key)
+  thumbs.set(key, e)
   if (thumbs.size > THUMBS_MAX) thumbs.delete(thumbs.keys().next().value as string)
 }
 
@@ -97,9 +105,11 @@ export async function shrinkImage(dataUrl: string, side = THUMB * 2): Promise<st
 
 type PanelApi = Partial<Pick<Window['operator'], 'imagePreview' | 'imageInfo' | 'imageOpenSystem' | 'openExternal' | 'revealPath'>>
 
-function useThumb(path: string | null, seenAt: number | null, inView: boolean, api: PanelApi | undefined, shrink: typeof shrinkImage): ThumbEntry | null {
+/** `within`: the folders the file has to be in, for a read nobody asked for. Undefined once the
+ *  user asked for this file's preview. */
+function useThumb(path: string | null, key: string, within: readonly (string | null | undefined)[] | undefined, seenAt: number | null, inView: boolean, api: PanelApi | undefined, shrink: typeof shrinkImage): ThumbEntry | null {
   const [, bump] = useState(0)
-  const entry = path ? thumbs.get(path) ?? null : null
+  const entry = path ? thumbs.get(key) ?? null : null
   // Printed again at least five seconds after the last look: the file may have been written since.
   const stale = !!entry && seenAt !== null && (entry.readFor === null || seenAt > entry.readFor + 5000)
   useEffect(() => {
@@ -112,14 +122,14 @@ function useThumb(path: string | null, seenAt: number | null, inView: boolean, a
       // Code prints a path again at every repaint, and one file can be 20 MB.
       const had = entry?.preview
       if (had?.ok && had.mtimeMs !== undefined && api?.imageInfo) {
-        const info = await api.imageInfo(path).catch(() => null)
+        const info = await api.imageInfo(path, within).catch(() => null)
         if (info?.ok && info.bytes === had.bytes && info.mtimeMs === had.mtimeMs) {
-          remember(path, { ...entry!, readFor: seenAt })
+          remember(key, { ...entry!, readFor: seenAt })
           if (!cancelled) bump((n) => n + 1)
           return
         }
       }
-      const preview = await Promise.resolve(api?.imagePreview ? api.imagePreview(path) : missing).catch(() => missing)
+      const preview = await Promise.resolve(api?.imagePreview ? api.imagePreview(path, within) : missing).catch(() => missing)
       let thumb: string | null = null
       let broken = false
       if (preview.ok) {
@@ -127,13 +137,13 @@ function useThumb(path: string | null, seenAt: number | null, inView: boolean, a
       }
       // The file's bytes are not kept: only the thumbnail and what main said about the file.
       const kept: ImagePreview = preview.ok ? { ...preview, dataUrl: '' } : preview
-      remember(path, { preview: kept, thumb, broken, readFor: seenAt })
+      remember(key, { preview: kept, thumb, broken, readFor: seenAt })
       if (!cancelled) bump((n) => n + 1)
     })
     return () => { cancelled = true }
     // `entry` is read from the cache each render; `stale` says when it must be read again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, inView, stale, !!entry])
+  }, [path, key, inView, stale, !!entry])
   return entry
 }
 
@@ -169,8 +179,9 @@ const line = (size: string, color: string): React.CSSProperties => ({
   fontSize: size, color, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
 })
 
-const Row = memo(function Row({ item, folders, api, shrink, observe }: {
+const Row = memo(function Row({ item, laneKey, folders, api, shrink, observe }: {
   item: LaneLink
+  laneKey: string | null
   /** The lane's folders: an image inside them is read without asking. */
   folders: readonly (string | null | undefined)[]
   api: PanelApi | undefined
@@ -189,9 +200,16 @@ const Row = memo(function Row({ item, folders, api, shrink, observe }: {
   const path = item.target.kind === 'image' ? item.target.path : null
   const url = item.target.kind === 'image' ? null : item.target.url
   const [, askedNow] = useState(0)
-  const mayRead = !path || asked.has(path) || mayPreviewUnasked(path, folders)
-  const entry = useThumb(path, item.seenAt, inView && mayRead, api, shrink)
-  const showPreview = () => { if (path) { asked.add(path); askedNow((n) => n + 1) } }
+  const key = path ? cacheKey(laneKey, path) : ''
+  const wasAsked = asked.has(key)
+  // By the path's text. Main checks again what the path resolves to, and may answer `outside`.
+  const mayRead = !path || wasAsked || mayPreviewUnasked(path, folders)
+  const read = useThumb(path, key, wasAsked ? undefined : folders, item.seenAt, inView && mayRead, api, shrink)
+  const refusedOutside = !!read && !read.preview.ok && read.preview.reason === 'outside'
+  /** Not read, and not to be until the user asks. */
+  const mustAsk = !!path && !wasAsked && (!mayRead || refusedOutside)
+  const entry = mustAsk ? null : read
+  const showPreview = () => { if (path) { asked.add(key); thumbs.delete(key); askedNow((n) => n + 1) } }
 
   const open = (system: boolean) => {
     void openLink(item.target, system, api, 'list').then((r) => { if (isImage) setGone(r === 'not-found') })
@@ -213,7 +231,7 @@ const Row = memo(function Row({ item, folders, api, shrink, observe }: {
     if (gone && (!p || p.ok)) state = 'File not found'
     else if (p && !p.ok) state = imageRefusalText(p)
     else if (entry?.broken) state = IMAGE_UNDECODABLE_TEXT
-    third = [state ?? (p ? imageMetaText(p, null) : mayRead ? '' : 'Not read: outside this lane’s\u00a0folder'), seenText(item.seenAt)].filter(Boolean).join(' · ')
+    third = [state ?? (p ? imageMetaText(p, null) : mustAsk ? IMAGE_OUTSIDE_TEXT : ''), seenText(item.seenAt)].filter(Boolean).join(' · ')
   } else {
     const { host, rest } = splitUrl(url!)
     first = host
@@ -230,7 +248,7 @@ const Row = memo(function Row({ item, folders, api, shrink, observe }: {
       data-link-state={state ? 'unavailable' : undefined}
       style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-2)', padding: '0 var(--sp-3) 0 var(--sp-4)', borderBottom: '1px solid var(--border)' }}
     >
-      {path && !mayRead && !entry && (
+      {mustAsk && (
         <button
           className="media-focusable"
           data-link-show-preview
@@ -262,7 +280,7 @@ const Row = memo(function Row({ item, folders, api, shrink, observe }: {
           data-link-thumb={entry?.thumb ? 'image' : isImage ? 'none' : 'link'}
           style={{
             // The "Show preview" control stands where the thumbnail would be.
-            flexShrink: 0, width: THUMB, height: THUMB, display: path && !mayRead && !entry ? 'none' : 'grid', placeItems: 'center', overflow: 'hidden',
+            flexShrink: 0, width: THUMB, height: THUMB, display: mustAsk ? 'none' : 'grid', placeItems: 'center', overflow: 'hidden',
             borderRadius: 'var(--radius-xs)', background: 'var(--overlay-subtle)', color: 'var(--fg-muted)',
           }}
         >
@@ -382,7 +400,7 @@ export function ArtifactsPanel({ laneKey, folders = NO_FOLDERS, collector = lane
             <div style={{ marginTop: 'var(--sp-2)', fontSize: 'var(--text-xs)', color: 'var(--fg-muted)' }}>{EMPTY_TEXT[filter]}</div>
           </div>
         )}
-        {shown.map((item) => <Row key={`${laneKey}:${item.key}`} item={item} folders={folders} api={api} shrink={shrink} observe={observe} />)}
+        {shown.map((item) => <Row key={`${laneKey}:${item.key}`} item={item} laneKey={laneKey} folders={folders} api={api} shrink={shrink} observe={observe} />)}
       </div>
     </div>
   )
