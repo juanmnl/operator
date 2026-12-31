@@ -61,6 +61,7 @@ function checkoutsInside(status: WorktreeStatus | null | 'unknown'): string {
   if (!inside) return ' Operator has not checked yet whether another checkout is inside\u00a0it.'
   if (inside.blocked) return ` Discard will refuse, because ${inside.blocked}.`
   return (inside.checkouts ? ` Also deleted: ${checkoutsText(inside.checkouts)}, with no changes and no commits of ${inside.checkouts.length === 1 ? 'its' : 'their'}\u00a0own.` : '')
+    + (inside.changedCheckouts ? ` Also deleted: ${checkoutsText([], inside.changedCheckouts)}.` : '')
     + (inside.unchecked ? ` Operator could not check whether another checkout is inside it (${inside.unchecked}); one would be deleted with\u00a0it.` : '')
 }
 

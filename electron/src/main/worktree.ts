@@ -815,13 +815,14 @@ export async function projectPathReason(path: string): Promise<string | null> {
 /** What is inside a worktree besides its own checkout. `nested`: another checkout that a removal must not
  *  take, whoever asks. `spare`: only checkouts that hold nothing of their own (`keepsCheckout`), such as the
  *  dependencies a build downloaded; a person can confirm that they go too, and no automatic removal takes
- *  them (Review #6544 W4). `unknown`, with the spare ones that were found before it stopped.
+ *  them (Review #6544 W4). `changed` are the ones in `node_modules` with an uncommitted change, which a
+ *  person can confirm as well: a build output there is enough for one (Review #6562 X3). `unknown`, with the spare ones that were found before it stopped.
  *
  *  The unknown is an answer of its own. `null` used to mean four different things — the walk finished, it hit
  *  a budget, it hit a depth limit, or it could not open a directory. Three of those are "I do
  *  not know" wearing the costume of "nothing is nested", and the lie is in the direction of
  *  deletion. */
-export type Nesting = { kind: 'clean' } | { kind: 'nested'; what: string } | { kind: 'spare'; paths: string[] } | { kind: 'unknown'; why: string; paths?: string[] }
+export type Nesting = { kind: 'clean' } | { kind: 'nested'; what: string } | { kind: 'spare'; paths: string[]; changed?: string[] } | { kind: 'unknown'; why: string; paths?: string[]; changed?: string[] }
 
 /** Registered worktrees of `repo`, straight from git. A THROW when git cannot answer, which is
  *  the point: an empty list would read as "nothing is nested" to every caller. */
@@ -872,18 +873,22 @@ async function nestedCheckout(root: string): Promise<Nesting> {
   const paths = all.filter((path) => !installed(path))
   // Fails when it ignores none of them, and when it cannot say. Not `diffGit`, whose literal paths it rejects.
   const ignored = paths.length ? (await gitOk(root, ['-c', 'core.quotePath=false', 'check-ignore', '--', ...paths]) ?? '').split('\n') : []
+  const changed: string[] = []
   for (let i = 0; i < all.length; i += 8) {
     const kept = await Promise.all(all.slice(i, i + 8).map(async (path) => {
       // A published package can contain a `.git` folder that is not a repository.
       if (installed(path) && !existsSync(join(root, path, '.git', 'HEAD'))) return null
-      const why = installed(path) || ignored.includes(path) ? await keepsCheckout(join(root, path), gone) : 'that git does not ignore'
+      const why = installed(path) || ignored.includes(path)
+        ? await keepsCheckout(join(root, path), gone, installed(path) ? () => { changed.push(path) } : undefined)
+        : 'that git does not ignore'
       return why && `a nested checkout (${join(root, path, '.git')}) ${why}`
     }))
     const what = kept.find(Boolean)
     if (what) return { kind: 'nested', what }
   }
-  if (unknown) return { kind: 'unknown', why: unknown, ...(paths.length ? { paths } : {}) }
-  return paths.length ? { kind: 'spare', paths } : { kind: 'clean' }
+  const more = changed.length ? { changed: changed.sort() } : {}
+  if (unknown) return { kind: 'unknown', why: unknown, ...(paths.length ? { paths } : {}), ...more }
+  return paths.length || changed.length ? { kind: 'spare', paths, ...more } : { kind: 'clean' }
 }
 
 // A REPOSITORY FOUND IN A FOLDER CAN RUN PROGRAMS. Its own settings can name one: a filter for its files, or
@@ -1016,20 +1021,23 @@ async function submodulesOnDeletedRemotes(holder: string, gone: readonly string[
 }
 
 /** Why the checkout in `dir` must not go with the worktree around it, or null when it holds nothing that
- *  its remotes do not have: the rule for submodules, and no uncommitted change. In doubt it is kept. */
-async function keepsCheckout(dir: string, gone: readonly string[]): Promise<string | null> {
+ *  its remotes do not have: the rule for submodules, and no uncommitted change. In doubt it is kept. With
+ *  `onChanges`, a change is told to it and is no reason. */
+async function keepsCheckout(dir: string, gone: readonly string[], onChanges?: () => void): Promise<string | null> {
   const repo = join(dir, '.git')
   try {
     if ((await readdir(join(repo, 'worktrees')).catch(() => [])).length) return 'that has worktrees of its own'
     await onlyPlainSettings(dir)
     const changes = (await careful(dir, [...IN_CHECKOUT, ...unsavedStatus()])).split('\n').filter(Boolean).length
-    if (changes) return `with ${changes} uncommitted change${changes === 1 ? '' : 's'}`
+    if (changes && !onChanges) return `with ${changes} uncommitted change${changes === 1 ? '' : 's'}`
     const commits = await ownCommits(repo, (await cameFromRemote(repo, new Set())).tags)
     if (commits) return `with ${commits} commit${commits === 1 ? '' : 's'} that ${commits === 1 ? 'is' : 'are'} on no remote`
     const deleted = await onlyOnDeletedRemotes(repo, dir, gone) || await submodulesOnDeletedRemotes(repo, gone)
     if (deleted) return `with ${deleted} commit${deleted === 1 ? '' : 's'} that ${deleted === 1 ? 'is' : 'are'} on no remote outside the folder`
     const subs = await unpushedInSubmodules(repo)
-    return subs.length ? `with ${submoduleCommitsText(subs)}` : null
+    if (subs.length) return `with ${submoduleCommitsText(subs)}`
+    if (changes) onChanges?.()
+    return null
   } catch (e) {
     return `that git could not check: ${e instanceof Error ? e.message : e}`
   }
@@ -1044,11 +1052,12 @@ export async function checkoutInside(path: string, repo?: string): Promise<Nesti
 
 /** The same for the renderer: why no removal is possible, why it is not known, and which checkouts a
  *  confirmed removal deletes too. */
-export interface InsideWorktree { blocked?: string; unchecked?: string; checkouts?: string[] }
+export interface InsideWorktree { blocked?: string; unchecked?: string; checkouts?: string[]; changedCheckouts?: string[] }
 export const insideWords = (n: Nesting): InsideWorktree => ({
   ...(n.kind === 'nested' ? { blocked: `it contains ${n.what}` } : {}),
   ...(n.kind === 'unknown' ? { unchecked: n.why } : {}),
-  ...('paths' in n && n.paths ? { checkouts: n.paths } : {}),
+  ...('paths' in n && n.paths?.length ? { checkouts: n.paths } : {}),
+  ...('changed' in n && n.changed ? { changedCheckouts: n.changed } : {}),
 })
 
 /** Throws unless the checkouts inside a folder, or the missing answer about them, let it be removed. */
@@ -1056,7 +1065,7 @@ async function refuseCheckouts(path: string, repo: string | undefined, confirmed
   const scan = await checkoutInside(path, repo)
   if (scan.kind === 'nested') throw new Error(`Refusing to remove worktree ${path}: it contains ${scan.what}`)
   if (confirmed) return
-  if (scan.kind === 'spare') throw new UnsavedWorkError(path, `it contains ${checkoutsText(scan.paths)}`, false)
+  if (scan.kind === 'spare') throw new UnsavedWorkError(path, `it contains ${checkoutsText(scan.paths, scan.changed)}`, false)
   if (scan.kind === 'unknown') throw new UnsavedWorkError(path, `Operator could not check it for another checkout: ${scan.why}`, true)
 }
 

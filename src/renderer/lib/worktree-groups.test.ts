@@ -139,7 +139,12 @@ describe('another checkout inside the folder (Review #6533 V2)', () => {
     expect(unsavedConsequence([spare]).replace(/\u00a0/g, ' ')).toBe('The other checkouts named below are deleted too. They have no changes and no commits of their own.')
     expect(classLabel(spare)).toBe('Merged')
     expect(onlyCheckouts([spare])).toBe(true)
-    for (const other of [{ uncommitted: 1 }, { unsavedKnown: false }, { unchecked: 'x' }, { submoduleCommits: [{ name: 'lib', commits: 1 }] }, { checkouts: undefined, uncommitted: 1 }]) {
+    const changed = entry({ changedCheckouts: ['node_modules/c'], needsUnsavedConfirm: true })
+    expect(unsavedLabel(changed)).toBe('contains another checkout with uncommitted changes (node_modules/c)')
+    expect(unsavedLabel(entry({ checkouts: ['out/a'], changedCheckouts: ['node_modules/c'] }))).toBe('contains another checkout (out/a) and another checkout with uncommitted changes (node_modules/c)')
+    expect(unsavedConsequence([changed]).replace(/\u00a0/g, ' ')).toBe('Uncommitted changes in the other checkouts named below will be lost.')
+    expect([classLabel(changed), onlyCheckouts([changed])]).toEqual(['Merged', false])
+    for (const other of [{ changedCheckouts: ['node_modules/c'] }, { uncommitted: 1 }, { unsavedKnown: false }, { unchecked: 'x' }, { submoduleCommits: [{ name: 'lib', commits: 1 }] }, { checkouts: undefined, uncommitted: 1 }]) {
       expect(onlyCheckouts([spare, entry({ ...spare, ...other })]), JSON.stringify(other)).toBe(false)
     }
   })

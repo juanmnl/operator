@@ -438,6 +438,8 @@ export interface ReapEntry {
   unchecked?: string
   /** Checkouts inside it that hold nothing of their own. A person can confirm that they go too. */
   checkouts?: string[]
+  /** Checkouts in `node_modules` with uncommitted changes, which a person can confirm as well. */
+  changedCheckouts?: string[]
 }
 
 export interface ReapPlan {
@@ -1160,7 +1162,7 @@ export interface WorktreeStatus {
   /** Submodules with commits that are on no remote; null when git could not say. */
   submoduleCommits?: SubmoduleCommits[] | null
   /** Other checkouts in it, when that was asked. */
-  inside?: Pick<ReapEntry, 'blocked' | 'unchecked' | 'checkouts'>
+  inside?: Pick<ReapEntry, 'blocked' | 'unchecked' | 'checkouts' | 'changedCheckouts'>
 }
 
 export interface FileChange {

@@ -65,6 +65,7 @@ describe('discardLane', () => {
     expect(text(undefined)).toBe('Operator has not checked yet whether another checkout is inside it.')
     expect(text({ unchecked: 'cannot read /w/x' })).toBe('Operator could not check whether another checkout is inside it (cannot read /w/x); one would be deleted with it.')
     expect(text({ checkouts: ['.build/checkouts/a'] })).toBe('Also deleted: another checkout (.build/checkouts/a), with no changes and no commits of its own.')
+    expect(text({ changedCheckouts: ['node_modules/c'] })).toBe('Also deleted: another checkout with uncommitted changes (node_modules/c).')
     expect(text({ checkouts: ['out/a', 'out/b'], unchecked: 'cannot read /w/x' }))
       .toBe('Also deleted: 2 other checkouts (out/a, out/b), with no changes and no commits of their own. Operator could not check whether another checkout is inside it (cannot read /w/x); one would be deleted with it.')
     expect(text({ blocked: 'it contains a nested checkout (/w/x/.git)' })).toBe('Discard will refuse, because it contains a nested checkout (/w/x/.git).')

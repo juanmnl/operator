@@ -209,6 +209,8 @@ export interface ReapEntry {
   unchecked?: string
   /** Checkouts inside it that hold nothing of their own. A person can confirm that they go too. */
   checkouts?: string[]
+  /** Checkouts in `node_modules` with uncommitted changes, which a person can confirm as well. */
+  changedCheckouts?: string[]
 }
 
 export interface ReapPlan {
@@ -306,7 +308,7 @@ function describe(cls: ReapClass, f: WorktreeFacts): string {
           : f.submoduleCommits?.length
             ? `Merged, but it has ${submoduleCommitsText(f.submoduleCommits)}, and removing it deletes them — select it to remove it, with confirmation.`
             : f.inside?.kind === 'spare'
-              ? `Merged, but it contains ${checkoutsText(f.inside.paths)}, and removing it deletes ${f.inside.paths.length === 1 ? 'it' : 'them'} — select it to remove it, with confirmation.`
+              ? `Merged, but it contains ${checkoutsText(f.inside.paths, f.inside.changed)}, and removing it deletes ${f.inside.paths.length + (f.inside.changed?.length ?? 0) === 1 ? 'it' : 'them'} — select it to remove it, with confirmation.`
               : f.inside?.kind === 'unknown'
                 ? 'Merged, but Operator could not check it for another checkout — select it to remove it, with confirmation.'
                 : 'Merged and clean — safe to remove; the branch is kept.'

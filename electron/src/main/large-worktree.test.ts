@@ -391,11 +391,27 @@ describe('a clone in node_modules', () => {
     expect(existsSync(lane)).toBe(false)
   })
 
-  it('keeps the folder when it has a commit that is on no remote, or a change', async () => {
+  // Review #6562 X3.
+  it('goes only after a confirmation that names it when it has a change', async () => {
+    const clone = cloneInside(at)
+    writeFileSync(join(clone, 'build.js'), 'x')
+    const names = `contains another checkout with uncommitted changes (${at})`
+    const found = await entry()
+    expect(found).toMatchObject({ auto: false, needsUnsavedConfirm: true, changedCheckouts: [at], reason: expect.stringContaining(`${names}, and removing it deletes it`) })
+    expect(found.checkouts).toBeUndefined()
+    await expect(reap.removeWorktreeDurably(lane, repo)).rejects.toMatchObject({ left: `it ${names}`, unread: false })
+    cloneInside()
+    expect((await wt.worktreeStatus(lane, true)).inside).toEqual({ checkouts: ['out/clone'], changedCheckouts: [at] })
+    expect((await reap.removeSelected([lane], [])).removed).toEqual([])
+    expect((await reap.removeSelected([lane], [lane])).removed).toEqual([lane])
+  })
+
+  it('keeps the folder, also when confirmed, when it has a commit that is on no remote', async () => {
     const clone = cloneInside(at)
     writeFileSync(join(clone, 's.txt'), 'patched\n')
-    expect((await entry()).blocked).toContain(`${join(lane, at, '.git')}) with 1 uncommitted change`)
     git(clone, 'commit', '-qam', 'patch')
+    writeFileSync(join(clone, 's.txt'), 'more\n')
+    expect((await reap.removeSelected([lane], [lane])).removed).toEqual([])
     expect(await entry()).toMatchObject({ auto: false, blocked: expect.stringContaining('with 1 commit that is on no remote') })
     await expect(reap.removeWorktreeDurably(lane, repo)).rejects.toThrow(/with 1 commit that is on no remote/)
     expect(git(clone, 'log', '-1', '--format=%s')).toBe('patch')
