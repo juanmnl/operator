@@ -106,7 +106,7 @@ const GIT_CHANGES = new Set(['checkout', 'switch', 'pull', 'stash', 'reset', 're
 
 /** Programs that only run the one after them, and their flags that take a value where they differ. */
 const WRAPPERS = new Set(['env', 'cross-env', 'nice', 'caffeinate', 'command', 'timeout', 'gtimeout', 'nohup', 'time', 'taskpolicy', 'xargs'])
-const WRAPPER_VALUE: Readonly<Record<string, RegExp>> = { xargs: /^-[nPILEJRSs]$/, taskpolicy: /^-[cdgt]$/, time: /^-o$/, nohup: /^$/ }
+const WRAPPER_VALUE: Readonly<Record<string, RegExp>> = { xargs: /^-[nPILEJRSs]$/, taskpolicy: /^-[cdgt]$/, caffeinate: /^-[a-z]*[tw]$/, time: /^-o$/, nohup: /^$/ }
 const SYSTEM_BIN = /^\/(?:usr\/|usr\/local\/|opt\/homebrew\/)?s?bin\/(?=[^/]+$)/
 
 /** Words the hook's shell looks for before it starts Node at all (heavy-slots.ts). Every pattern above has
@@ -460,7 +460,10 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
       sh.args = args
       try { return judge(body, sh, { ...ctx, depth: depth + 1 }) } finally { sh.args = outer }
     }
-    if (['done', 'fi', '}', 'for'].includes(name)) return 'quick'
+    if (['done', 'fi', '}'].includes(name)) return 'quick'
+    // The variable has another value in every round, whatever it was before.
+    if (name === 'for') { sh.vars.delete(args[0] ?? ''); return 'quick' }
+    if (name === 'read' || name === 'unset') for (const a of args) sh.vars.delete(a ?? '')
     if (name === 'cd') {
       const to = args.find((a) => a !== '--')
       sh.dir = typeof to === 'string' && to !== '-' ? resolveDir(sh.dir, to) : null
@@ -491,7 +494,10 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
       const inner = args.slice(k)
       // What xargs adds comes from the pipe. It counts as one more file, however many there are.
       if (name === 'xargs' && inner.length && !QUICK.has(inner[0] ?? '')) inner.push(null)
-      return inner.length ? run(inner) : 'quick'
+      if (inner.length) return run(inner)
+      // On its own it keeps the machine awake until it is killed, or for the seconds given.
+      if (name === 'caffeinate') return Number(args[args.findIndex((a) => /^-[a-z]*t$/.test(a ?? '')) + 1]) <= 60 ? 'quick' : 'stays'
+      return 'quick'
     }
     if (name === 'git') return args[0] === 'daemon' || args[0] === 'gui' || args[0] === 'instaweb' ? 'other' : 'quick'
     if (name === 'tail') return args.some((a) => a === null || /^(-\w*[fF]\w*|--follow.*|--retry)$/.test(a)) ? 'other' : 'quick'

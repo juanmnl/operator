@@ -214,6 +214,12 @@ describe('a shell function', () => {
   ])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
 })
 
+// Review #6535, H5.
+describe('forms that kept a slot too long', () => {
+  it.each(['caffeinate -i & npm test', 'caffeinate; npm test', 'caffeinate -dims & npm test', 'caffeinate -t 3600 & npm test', 'caffeinate -w 123 & npm test', 'x=build; for x in dev; do npm run $x; done', 'x=build; for x in dev build; do npm run "$x"; done', 'x=build; echo dev | while read x; do npm run $x; done', 'x=build; read x; npm run $x'])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+  it.each(['caffeinate -i npm test', 'caffeinate -t 600 npm test', 'caffeinate -t 5 & npm test', 'x=build; for y in dev; do npm run $x; done', 'for x in 1 2; do x=build; npm run $x; done'])('still a full run: %s', (cmd) => { expect(heavy(cmd)).toBe(true) })
+})
+
 // Review #6535, H4.
 describe('small commands that start like a full run', () => {
   it.each([
