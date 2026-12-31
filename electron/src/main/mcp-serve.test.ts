@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, afterAll } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { describe, it, expect, beforeEach, afterAll, afterEach } from 'vitest'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -399,5 +399,51 @@ describe('the task of a report and of a status', () => {
     const other = store.insertReport('2026-12-30T10:00:00.000Z', 't3', 'p1', 'code', 'c0ffee00', 's', '[]', 'operator')
     expect(store.getReport(id)!.taskId).toBe(OLDER)
     expect(store.getReport(other)!.taskId).toBe('c0ffee00')
+  })
+})
+
+describe('the branch and commit of a report', () => {
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8' }).trim()
+  const stamped = (laneCwd: string | undefined) => {
+    if (laneCwd === undefined) delete process.env.OPERATOR_LANE_CWD
+    else process.env.OPERATOR_LANE_CWD = laneCwd
+    try {
+      // What the lane says about either is not read.
+      const said = textOf(call('report', { summary: 'on branch liar at deadbeef', branch: 'liar', head: 'deadbeef' })).text
+      const { branch, head } = store.getReport(Number(/#(\d+)/.exec(said)![1]))!
+      return { branch, head }
+    } finally {
+      delete process.env.OPERATOR_LANE_CWD
+    }
+  }
+  const none = { branch: undefined, head: undefined }
+  let repo: string
+  beforeEach(() => {
+    repo = realpathSync(mkdtempSync(join(tmpdir(), 'operator-head-')))
+    git(repo, 'init', '-q', '-b', 'operator/x')
+  })
+  afterEach(() => rmSync(repo, { recursive: true, force: true }))
+
+  it('are those of the lane\'s own folder', () => {
+    expect(stamped(repo)).toEqual(none) // no commit yet
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'one')
+    const head = git(repo, 'rev-parse', 'HEAD')
+    expect(stamped(repo)).toEqual({ branch: 'operator/x', head })
+    process.env.GIT_DIR = '/nowhere'
+    try { expect(stamped(repo)).toEqual({ branch: 'operator/x', head }) } finally { delete process.env.GIT_DIR }
+    git(repo, 'checkout', '-q', '--detach')
+    expect(stamped(repo)).toEqual({ branch: undefined, head })
+    expect(textOf(call('read_report', { id: store.listProjectReports('p1', 1)[0].id })).text).toContain(`on no branch at commit ${head}.`)
+  })
+
+  it('are absent without a repository, for a folder that is gone, and when the lane\'s folder is not known', () => {
+    const plain = join(SANDBOX, 'plain')
+    mkdirSync(plain, { recursive: true })
+    writeFileSync(join(plain, 'a.txt'), 'x')
+    expect(stamped(plain)).toEqual(none)
+    expect(stamped(join(SANDBOX, 'gone'))).toEqual(none)
+    // This process runs in a repository, and that is not the lane's folder.
+    expect(git(process.cwd(), 'rev-parse', 'HEAD')).toMatch(/^[0-9a-f]{40}$/)
+    expect(stamped(undefined)).toEqual(none)
   })
 })

@@ -296,6 +296,21 @@ describe('ArtifactStore — the one-time delivered backfill', () => {
     app.close()
   })
 
+  it('a report filed before the branch and commit columns has neither, and an older process can still file one', () => {
+    const path = join(SANDBOX, 'no-head.db')
+    const raw = new Database(path)
+    raw.exec(`CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, terminal_id TEXT NOT NULL, project_id TEXT,
+              role_id TEXT, task_id TEXT, summary TEXT NOT NULL, artifacts TEXT NOT NULL DEFAULT '[]', seen INTEGER NOT NULL DEFAULT 0);`)
+    const insert = `INSERT INTO reports (at, terminal_id, project_id, summary) VALUES ('2026-12-01T00:00:00Z', 't1', 'p', ?)`
+    raw.prepare(insert).run('before')
+    const store = new ArtifactStore(path)
+    raw.prepare(insert).run('from an older build')
+    raw.close()
+    expect(store.listProjectReports('p', 10).map((r) => [r.summary, r.branch, r.head]))
+      .toEqual([['from an older build', undefined, undefined], ['before', undefined, undefined]])
+    store.close()
+  })
+
   it('a db already at user_version 1 is skipped SILENTLY — the migration never runs twice', () => {
     // The skip is the half that protects every report filed after the migration. If a second
     // open re-ran the UPDATE, every one of them would be marked delivered without ever being

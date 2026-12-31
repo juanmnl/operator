@@ -1417,6 +1417,11 @@ export interface ArtifactReport {
   deliveredAt?: string | null
   /** When someone OPENED it. The only signal in the system that a report was read. */
   ackedAt?: string | null
+  /** The branch and commit of the lane's own folder when it reported, read by Operator. No branch when
+   *  HEAD was detached; neither outside a repository, or on a report filed before 2026-12-31. A lane that
+   *  worked in another folder than its own is stamped with its own. */
+  branch?: string | null
+  head?: string | null
 }
 
 export interface ArtifactStatusEvent {

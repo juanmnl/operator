@@ -10,10 +10,12 @@
 // silently — no output, no error, no exit code. Notarizing and stapling is therefore load-
 // bearing for this file, not release polish.
 import { createInterface } from 'node:readline'
+import { execFileSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { ArtifactStore, type ArtifactReport } from './chat-store'
+import { gitEnv } from './worktree'
 import { evaluateWorktreeDone } from './worktree-reap'
 import { COORDINATOR_ROLE_IDS } from '../../../src/renderer/lib/dispatch'
 import { headline } from '../../../src/renderer/lib/comms'
@@ -126,6 +128,22 @@ export function callerFromSessions(
   }
 }
 
+/** The branch and commit of the lane's own folder, for its report. Read by Operator from the folder it
+ *  launched the lane in, and never taken from the lane or from where this process happens to run: without
+ *  that folder there is no answer. `branch` is null when HEAD is detached; both are null outside a
+ *  repository, before a first commit, and when git does not answer. A report never waits longer. */
+export function laneHead(cwd: string | undefined): { branch: string | null; head: string | null } {
+  const git = (...args: string[]): string | null => {
+    try {
+      return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 3_000, stdio: ['ignore', 'pipe', 'ignore'], env: gitEnv({ GIT_OPTIONAL_LOCKS: '0' }) }).trim() || null
+    } catch {
+      return null
+    }
+  }
+  const head = cwd && existsSync(cwd) ? git('rev-parse', '--verify', '--quiet', 'HEAD') : null
+  return { head, branch: head ? git('symbolic-ref', '--quiet', '--short', 'HEAD') : null }
+}
+
 const textResult = (text: string) => ({ content: [{ type: 'text', text }] })
 const errorResult = (text: string) => ({ content: [{ type: 'text', text }], isError: true })
 
@@ -164,6 +182,7 @@ export function formatReport(report: ArtifactReport, previouslyReadAt?: string |
   const lines = [
     `Report #${report.id} from ${from} (terminal ${report.terminalId}), filed ${report.at}`
       + (report.taskId ? `, for task ${report.taskId}` : ', for no task') + '.',
+    ...(report.head ? [`The lane's folder was ${report.branch ? `on branch ${report.branch}` : 'on no branch'} at commit ${report.head}.`] : []),
     previouslyReadAt ? `Already read at ${previouslyReadAt}.` : 'Marked as read now.',
     '',
     'Summary:',
@@ -373,7 +392,7 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
       // Addressed: a lane's report is for its project's coordinator. `to_role` was never written, so
       // a report had a project but no addressee (X3). The coordinator's own report names nobody.
       const toRole = caller.roleId && !COORDINATOR_ROLE_IDS.includes(caller.roleId) ? 'operator' : null
-      const id = store.insertReport(at, caller.terminalId, caller.projectId, caller.roleId, taskId, summary, artifactsJson, toRole)
+      const id = store.insertReport(at, caller.terminalId, caller.projectId, caller.roleId, taskId, summary, artifactsJson, toRole, laneHead((process.env.OPERATOR_LANE_CWD ?? '').trim() || undefined))
       // CLAIMS ONLY THE INSERT. The old wording — "you do not need to relay it" — asserted that
       // someone would read this, and for the whole life of the Electron shell nobody could: there
       // was no UI consumer at all, so a landed report was exactly as invisible as a lost one. A
