@@ -92,6 +92,18 @@ const QUICK = new Set((
   'rm rmdir sed seq set shasum shift shopt setopt sort stat sysctl tail tee test tar touch tr trap true type typeset uname uniq unlink unset unsetopt uptime wait wc which'
 ).split(' '))
 
+/** Commands that leave a file they name as it is, apart from its mode. Any other command that names a script
+ *  file may have changed it. `sed` and `sort` are here without their flags that write. */
+const READS_ONLY = new Set((
+  '[ [[ basename bash cat cd chmod cmp cut date df diff dirname du echo egrep fgrep file grep head jq ls lsof md5 md5sum nl paste pgrep pkill printf ps pwd ' +
+  'read readlink realpath rev rg sed set sh shasum sleep sort source . stat tail test touch tr type uniq wc which zsh'
+).split(' '))
+const WRITES_IN_PLACE: Readonly<Record<string, RegExp>> = { sed: /^(-[a-zA-Z]*i|--in-place)/, sort: /^(-[a-zA-Z]*o|--output)/ }
+/** Commands that can change a file without naming it: by its directory, or from a list or an archive. */
+const WRITES_FILES = new Set(['cp', 'mv', 'ln', 'rm', 'tar'])
+/** Git commands that can change any file in the working tree. */
+const GIT_CHANGES = new Set(['checkout', 'switch', 'pull', 'stash', 'reset', 'restore', 'merge', 'rebase', 'cherry-pick', 'revert', 'apply', 'am', 'mv', 'rm', 'clean', 'submodule'])
+
 /** Programs that only run the one after them, and their flags that take a value where they differ. */
 const WRAPPERS = new Set(['env', 'cross-env', 'nice', 'caffeinate', 'command', 'timeout', 'gtimeout', 'nohup', 'time', 'taskpolicy', 'xargs'])
 const WRAPPER_VALUE: Readonly<Record<string, RegExp>> = { xargs: /^-[nPILEJRSs]$/, taskpolicy: /^-[cdgt]$/, time: /^-o$/, nohup: /^$/ }
@@ -295,9 +307,11 @@ interface Shell {
   /** `$1`, `$2`, … Null when they are not known. */
   args: ReadonlyArray<string | null> | null
   functions: Map<string, Token[]>
-  /** Files this line has written, by path: their text, or null when it is not known. */
-  written: Map<string, string | null>
+  /** What the line has done to files so far, in order. Shared with the scripts and functions it runs. */
+  changes: Change[]
 }
+/** A file that was written, with its text when that is known, or a test for the files a command may have changed. */
+type Change = { path: string; text: string | null } | { mayChange: (path: string) => boolean }
 
 /** Does this Bash command contain a full test, typecheck, build or Playwright run, and nothing that may
  *  keep running? Never throws. */
@@ -305,8 +319,43 @@ export function isHeavyCommand(command: string, cwd: string, deps: HeavyDeps, ba
   try { return classify(command, cwd, new Map(), { deps, depth: 0, named: false, background, inFile: false, budget: { left: 2000 } }) === 'heavy' } catch { return false }
 }
 
-function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, ctx: Context, args: Shell['args'] = null): Verdict {
-  return judge(tokenize(src), { dir: cwd, vars: new Map(outer), args, functions: new Map(), written: new Map() }, ctx)
+function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, ctx: Context, args: Shell['args'] = null, changes: Change[] = []): Verdict {
+  return judge(tokenize(src), { dir: cwd, vars: new Map(outer), args, functions: new Map(), changes }, ctx)
+}
+
+/** The files that a command may change, or null when it only reads. `texts` is all that it was given, with
+ *  what is known of each word, and `dir` is where it runs. */
+function changesOf(argv: ReadonlyArray<string | null>, texts: readonly string[], dir: string | null): ((path: string) => boolean) | null {
+  // Behind `env`, `nice` or `xargs`: the first word that is a command known here.
+  let k = 0
+  if (WRAPPERS.has(argv[0] ?? '')) while (k < argv.length - 1 && (WRAPPERS.has(argv[k] ?? '') || /^-|=|^\d+$/.test(argv[k] ?? ''))) k++
+  const name = argv[k]?.replace(SYSTEM_BIN, '') ?? ''
+  const args = argv.slice(k + 1)
+  if (name === 'git') {
+    let sub = 0
+    while (args[sub]?.startsWith('-')) sub += /^(-C|-c)$/.test(args[sub] ?? '') ? 2 : 1
+    if (!GIT_CHANGES.has(args[sub] ?? '')) return null
+    return args[sub] === 'stash' && /^(list|show)$/.test(args[sub + 1] ?? '') ? null : () => true
+  }
+  const inPlace = WRITES_IN_PLACE[name] && args.some((a) => a !== null && WRITES_IN_PLACE[name].test(a))
+  if (READS_ONLY.has(name) && !inPlace) return null
+  if (WRITES_FILES.has(name) || inPlace) {
+    // A name that is not known, names from a pipe, and an archive's contents can be any file.
+    if (args.includes(null) || argv.slice(0, k).includes('xargs') || (name === 'tar' && !args.some((a) => /^-?[a-zA-Z]*[ct]/.test(a ?? '')))) return () => true
+  }
+  return (path) => {
+    const base = path.split('/').pop() ?? path
+    // Its name anywhere in the words or in a heredoc: `python3 - <<E … open("suite.sh", "w")`.
+    const named = new RegExp(`(^|[^\\w.-])${base.replace(/[^\w]/g, '\\$&')}($|[^\\w-])`)
+    return texts.some((t) => named.test(t)) || args.some((a) => {
+      if (a === null || a.startsWith('-')) return false
+      const last = a.split('/').pop() ?? ''
+      if (/[*?[{]/.test(last)) return new RegExp(`^${last.replace(/\[[^\]]*\]?|\{[^}]*\}?|\*|[^\w]/g, (m) => (m === '?' ? '.' : /^[*[{]/.test(m) ? '.*' : `\\${m}`))}$`).test(base)
+      // A directory that holds it: `cp start.sh scripts/`.
+      const full = WRITES_FILES.has(name) ? resolveDir(dir, a) : null
+      return full !== null && (full === '/' || path.startsWith(`${full}/`))
+    })
+  }
 }
 
 const isWord = (t: Token | undefined, is: string): boolean => !!t && 'word' in t && t.word.parts.length === 1 && (t.word.parts[0] as { lit?: string } | null)?.lit === is
@@ -325,14 +374,16 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
   let target: { path: string; more: boolean } | null = null
   let heredoc: { text: string } | null = null
 
+  const value = (p: Part): string | null => {
+    if (p === null || 'sub' in p) return null
+    if ('lit' in p) return p.lit
+    if (/^[1-9]$/.test(p.name)) return sh.args ? sh.args[Number(p.name) - 1] ?? (sh.args.length < Number(p.name) ? '' : null) : null
+    return sh.vars.get(p.name) ?? null
+  }
   const text = (w: Word): string | null => {
     let s = ''
     for (const p of w.parts) {
-      let v: string | null
-      if (p === null || 'sub' in p) v = null
-      else if ('lit' in p) v = p.lit
-      else if (/^[1-9]$/.test(p.name)) v = sh.args ? sh.args[Number(p.name) - 1] ?? (sh.args.length < Number(p.name) ? '' : null) : null
-      else v = sh.vars.get(p.name) ?? null
+      const v = value(p)
       if (v === null) return null
       s += v
     }
@@ -356,11 +407,12 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
   const flush = (): boolean => {
     const cmd = words
     words = []
-    if (target) sh.written.set(target.path, heredoc && !target.more && cmd.length === 1 && text(cmd[0]) === 'cat' ? heredoc.text : null)
+    const input = heredoc?.text
+    if (target) sh.changes.push({ path: target.path, text: input !== undefined && !target.more && cmd.length === 1 && text(cmd[0]) === 'cat' ? input : null })
     target = heredoc = null
-    return !cmd.length || (cmd.every(substitutions) && note(simple(cmd)))
+    return !cmd.length || (cmd.every(substitutions) && note(simple(cmd, input)))
   }
-  const simple = (all: Word[]): Verdict => {
+  const simple = (all: Word[], input = ''): Verdict => {
     if (--ctx.budget.left < 0) throw new Unreadable()
     let cmd = all.flatMap((w) => expand(w).map(() => w))
     let argv = all.flatMap(expand)
@@ -377,7 +429,12 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
       argv = argv.slice(1); cmd = cmd.slice(1)
     }
     if (!argv.length) return 'quick'
-    return run(argv)
+    const verdict = run(argv)
+    // After it ran, so that a function's own commands come first and this one's name is no change to itself.
+    const known = cmd.map((w) => w.parts.map((p) => (p && 'sub' in p ? p.sub : value(p) ?? ' ')).join(''))
+    const mayChange = sh.functions.has(argv[0] ?? '') ? null : changesOf(argv, [...known, input], sh.dir)
+    if (mayChange) sh.changes.push({ mayChange })
+    return verdict
   }
   const run = (argv: Array<string | null>): Verdict => {
     // `/usr/bin/grep` is grep.
@@ -460,7 +517,7 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     while (k < args.length && /^[-+][A-Za-z-]/.test(args[k] ?? '')) {
       if (/^-[a-z]*c$/.test(args[k] ?? '')) {
         const src = args[k + 1]
-        return typeof src === 'string' ? classify(src, sh.dir, sh.vars, { ...ctx, depth: depth + 1 }, args.slice(k + 3)) : 'other'
+        return typeof src === 'string' ? classify(src, sh.dir, sh.vars, { ...ctx, depth: depth + 1 }, args.slice(k + 3), sh.changes) : 'other'
       }
       k += /^[-+][a-z]*o$/.test(args[k] ?? '') ? 2 : 1
     }
@@ -472,9 +529,11 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
   const shellScript = ([file, ...args]: Array<string | null>): Verdict | null => {
     const path = ctx.inFile || typeof file !== 'string' ? null : resolveDir(sh.dir, file)
     if (path === null) return null
-    const body = sh.written.has(path) ? sh.written.get(path) ?? null : deps.readScript?.(path) ?? null
+    // The hook reads before the line runs, so a file that the line may have changed by now is not known.
+    const last = sh.changes.findLast((c) => ('path' in c ? c.path === path : c.mayChange(path)))
+    const body = last ? ('path' in last ? last.text : null) : deps.readScript?.(path) ?? null
     if (body === null) return null
-    try { return classify(body, sh.dir, sh.vars, { ...ctx, depth: depth + 1, named: false, inFile: true }, args) } catch { return 'other' }
+    try { return classify(body, sh.dir, sh.vars, { ...ctx, depth: depth + 1, named: false, inFile: true }, args, sh.changes) } catch { return 'other' }
   }
   /** A script file with its arguments. Its text is not read, so it counts only inside a script whose name says
    *  what it is for, and only when the file is a helper in `scripts/` or is named for a build, test or check.
@@ -563,7 +622,7 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     if (body === null) return pkg && pm !== 'npm' ? tool([script, ...rest]) : 'stays'
     if (STAYING_NAME.test(script)) return 'stays'
     const named = ctx.named || HEAVY_SCRIPT.test(script)
-    const judge = (src: string): Verdict => { try { return classify(src, at, sh.vars, { ...ctx, depth: depth + 1, named }) } catch { return 'stays' } }
+    const judge = (src: string): Verdict => { try { return classify(src, at, sh.vars, { ...ctx, depth: depth + 1, named }, null, sh.changes) } catch { return 'stays' } }
     // `pre<name>` and `post<name>` run with it, so they have to end too. They get none of its arguments.
     let around: Verdict = 'quick'
     for (const other of [`pre${script}`, `post${script}`]) {

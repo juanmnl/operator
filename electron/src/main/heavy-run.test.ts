@@ -53,6 +53,7 @@ part rest 3 --exclude 'src/a/**' & part one 2 src/a/b.test.ts & wait
   '/app/serve.sh': 'npm run build && npm run dev\n',
   '/app/server-in-function.sh': 'up() { node server.js & }\nup\nnpm test\n',
   '/app/outer.sh': 'bash /app/suite.sh /app\n',
+  '/app/swap.sh': 'cp start.sh suite.sh\n',
   '/app/quick.sh': 'git status --short\ncat out.log\n',
   '/app/odd.sh': 'case "$1" in a) npm test ;; esac\n',
   '/app/run-checks': 'npx tsc -b\n',
@@ -178,6 +179,19 @@ describe('a shell script file', () => {
     expect(heavy(`printf 'npm run dev' > suite.sh; bash suite.sh /app`)).toBe(false)
     expect(heavy(`echo 'npm run dev' >> suite.sh; bash suite.sh /app`)).toBe(false)
   })
+  // Review #6535, H1. The hook reads the file before the line runs.
+  it.each([
+    'cp start.sh suite.sh; bash suite.sh /app', 'mv start.sh suite.sh && bash suite.sh /app', `tee suite.sh <<'E'\nnpm run dev\nE\nbash suite.sh /app`, `cat start.sh | tee suite.sh; bash suite.sh /app`, `sed -i '' 's/test/run dev/' suite.sh && bash suite.sh /app`, `sed -i '' 's/test/run dev/' *.sh && bash suite.sh /app`,
+    `python3 - <<'E'\nopen("suite.sh", "w").write("npm run dev")\nE\nbash suite.sh /app`, `python3 -c 'open("suite.sh","w")'; bash suite.sh /app`, `perl -pi -e 's/a/b/' suite.sh; bash suite.sh /app`, `node -e 'fs.writeFileSync("/app/suite.sh", x)'; bash suite.sh /app`,
+    'git checkout other && bash suite.sh /app', 'git switch other; bash suite.sh /app', 'git pull -q && bash suite.sh /app', 'git stash; bash suite.sh /app', 'git -C /app reset --hard x && bash suite.sh /app', 'git restore . && bash suite.sh /app',
+    'cp ../b/*.sh . && bash suite.sh /app', 'cp -R ../b/ /app && bash suite.sh /app', 'F=$(ls -t | head -1); cp x "$F"; bash suite.sh /app', 'for f in suite.sh; do cp start.sh $f; done; bash suite.sh /app', 'ls *.sh | xargs cp start.sh; bash suite.sh /app', 'tar xf a.tar; bash suite.sh /app', 'ln -sf start.sh suite.sh; ./suite.sh /app', 'env A=1 cp start.sh suite.sh; bash suite.sh /app',
+    'f() { cp start.sh "$1"; }; f suite.sh; bash suite.sh /app', `bash -c 'cp start.sh suite.sh'; bash suite.sh /app`, 'bash swap.sh; bash suite.sh /app',
+  ])('is not known after a command that may have changed it: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+  it.each([
+    'chmod +x suite.sh && ./suite.sh /app', 'cat suite.sh; bash suite.sh /app', `grep -n test suite.sh | head; sed -n '1,5p' suite.sh; ls -l suite.sh; bash suite.sh /app`, 'bash suite.sh /app; bash suite.sh /app', 'cp a.txt b.txt; bash suite.sh /app', 'cp suite.shx other-suite.sh; bash suite.sh /app',
+    'cp a.txt out/ && bash suite.sh /app', 'rm -rf dist; bash suite.sh /app', 'bash suite.sh /app > suite.log; cp suite.log suite.sh.log', 'git status --short; git log -3 -- suite.sh; bash suite.sh /app', 'git add suite.sh && git commit -qm "Fix suite.sh" && bash suite.sh /app', 'git stash list; bash suite.sh /app', 'tar czf a.tgz src; bash suite.sh /app',
+    `sed -i '' s/a/b/ suite.sh; cat > suite.sh <<'E'\ncd /app; npm test\nE\nbash suite.sh`, 'bash suite.sh /app; cp start.sh suite.sh', 'npx vitest run && bash suite.sh /app',
+  ])('is still read when the line only reads it, or changes something else: %s', (cmd) => { expect(heavy(cmd)).toBe(true) })
   it('keeps the rule for a script named in package.json when its file says nothing certain', () => {
     expect(heavy('npm run build:site')).toBe(true)
     const unsure = { ...deps, readScript: () => 'unknown-program\n' }
