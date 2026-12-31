@@ -152,10 +152,12 @@ export function Toasts({ messages, onDismiss, onDismissAll, bottom = STACK_BOTTO
   const handlersRef = useRef({ onDismiss, onDismissAll })
   handlersRef.current = { onDismiss, onDismissAll }
 
+  const clearRef = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(clearRef.current), [])
   const dismissAll = useCallback((ids: string[]) => {
     setClearingIds(new Set(ids))
     // Let every card play its exit before the parent unmounts them.
-    setTimeout(() => {
+    clearRef.current = setTimeout(() => {
       const h = handlersRef.current
       if (h.onDismissAll) h.onDismissAll(ids)
       else ids.forEach((id) => h.onDismiss(id))
@@ -315,12 +317,20 @@ function Toast({ message, count, actionIsLatestOnly, exiting, reducedMotion, onD
   const onDismissRef = useRef(onDismiss)
   onDismissRef.current = onDismiss
   const leavingRef = useRef(false)
+  const exitRef = useRef<ReturnType<typeof setTimeout>>(undefined)
 
   const beginExit = useCallback(() => {
     if (leavingRef.current) return
     leavingRef.current = true
     setPhase('leaving')
-    setTimeout(() => onDismissRef.current(), ANIM_MS)
+    exitRef.current = setTimeout(() => { exitRef.current = undefined; onDismissRef.current() }, ANIM_MS)
+  }, [])
+  // Unmounted before the exit ended: newer cards pushed this one out of the stack, or the whole stack
+  // went. It is dismissed now, because it would come back later; the timer must not outlive the page.
+  useEffect(() => () => {
+    if (exitRef.current === undefined) return
+    clearTimeout(exitRef.current)
+    onDismissRef.current()
   }, [])
 
   useEffect(() => {

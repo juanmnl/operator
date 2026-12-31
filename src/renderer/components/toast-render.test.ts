@@ -57,10 +57,6 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  // A card that was clicked or dismissed removes itself after its exit animation (180 ms), on a
-  // timer that unmounting does not cancel. Let it run while the document still exists: fired after
-  // the file's last test, it reached React with no `window` and failed the run about one time in four.
-  await wait(200)
   act(() => root.unmount())
   host.remove()
   ;(globalThis as Record<string, unknown>).matchMedia = savedMatchMedia
@@ -319,6 +315,29 @@ describe('where the stack sits', () => {
     await mount([sticky('a', 'one'), sticky('b', 'two')])
     expect(stack().style.pointerEvents).toBe('none')
     expect(cards()[0].style.pointerEvents).toBe('auto')
+  })
+})
+
+describe('a card that is taken away while it leaves', () => {
+  const dismiss = () => cards()[0].querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click()
+
+  it('does nothing after its stack is gone', async () => {
+    const dismissed: string[] = []
+    const stack = (messages: ToastMessage[]) => h(Toasts, { messages, onDismiss: (id: string) => { dismissed.push(id) } })
+    await act(async () => { root.render(stack([{ id: 'a', text: 'one' }])) })
+    await act(async () => { dismiss() })
+    await act(async () => { root.render(null) })
+    expect(dismissed).toEqual(['a'])
+    await wait(250)
+    expect(dismissed).toEqual(['a'])
+  })
+
+  it('stays dismissed when newer cards push it out of the stack', async () => {
+    const card = (id: string): ToastMessage => ({ id, text: id, action: { label: 'Show', run: () => {} } })
+    await mount(['a', 'b', 'c', 'd'].map(card))
+    await act(async () => { dismiss(); push(card('e')) })
+    await wait(250)
+    expect(shown().map((m) => m.id)).toEqual(['b', 'c', 'd', 'e'])
   })
 })
 
