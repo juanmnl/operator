@@ -295,6 +295,33 @@ describe('contrived output (Review #6449 K3)', () => {
   })
 })
 
+describe('memory (Review #6449 K4)', () => {
+  // A listed item was a piece of the output chunk it came from and kept the whole chunk alive:
+  // 500 items from 64 K chunks held 65.8 MB for one lane.
+  it('500 items read from 64 K chunks keep well under 1 MB', async () => {
+    const node = 'node:'
+    const v8 = await import(/* @vite-ignore */ `${node}v8`) as { setFlagsFromString(f: string): void }
+    const vm = await import(/* @vite-ignore */ `${node}vm`) as { runInNewContext(code: string): () => void }
+    v8.setFlagsFromString('--expose-gc')
+    const gc = vm.runInNewContext('gc')
+    const heap = () => { gc(); gc(); return (globalThis as unknown as { process: { memoryUsage(): { heapUsed: number } } }).process.memoryUsage().heapUsed }
+    const store = createLaneLinkStore()
+    const s = createOutputScanner(120)
+    const filler = Array.from({ length: 800 }, (_, i) => `line ${i} of ordinary build output with no address in it, padded to a usual width ....\r\n`).join('')
+    expect(filler.length).toBeGreaterThan(64_000)
+    const before = heap()
+    for (let i = 0; i < 500; i++) {
+      // A new flat string each time, as each chunk from the lane is.
+      const chunk = `${filler}Preview ${i}: https://example.com/builds/${i}/report.html and /tmp/shots/build-${i}/screen.png\r\n`.split('').join('')
+      store.add(s.feed(chunk), '/w', 1000 + i)
+    }
+    const kept = heap() - before
+    console.log(`500 items from 64 K chunks keep ${(kept / 1024).toFixed(0)} KB`)
+    expect(store.list()).toHaveLength(500)
+    expect(kept).toBeLessThan(1024 * 1024)
+  })
+})
+
 describe('escape sequences', () => {
   it('takes an OSC 8 hyperlink from its address, not from its text', () => {
     const link = (uri: string, text: string) => `${ESC}]8;;${uri}${ESC}\\${text}${ESC}]8;;${ESC}\\`

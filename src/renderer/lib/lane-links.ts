@@ -451,6 +451,13 @@ export interface LaneLinkStore {
   dropped(): number
 }
 
+/** A copy that shares no memory with the output it was read from. What the scanner returns are
+ *  pieces of the output text, and a piece keeps the whole chunk it was cut from alive: 500 items
+ *  from 64 K chunks held 65.8 MB (Review #6449 K4). Everything the store keeps goes through this. */
+function own<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
 export function createLaneLinkStore(max = LANE_LINKS_MAX): LaneLinkStore {
   // Oldest first: a Map keeps insertion order, so a repeat is deleted and set again to move it
   // to the end, and the item to drop is the first one. No sorting on the way in.
@@ -502,7 +509,7 @@ export function createLaneLinkStore(max = LANE_LINKS_MAX): LaneLinkStore {
     const was = fresh.find((p) => p.key === l.key)
     // Printed again in this frame: it is still on the screen, so it is not a half-written one.
     if (was) { was.frame = frame; return }
-    fresh.push({ key: l.key, url: l.target.url, frame, at: now, before })
+    fresh.push(own({ key: l.key, url: l.target.url, frame, at: now, before }))
     if (fresh.length > FRESH_MAX) fresh.shift()
   }
 
@@ -520,9 +527,11 @@ export function createLaneLinkStore(max = LANE_LINKS_MAX): LaneLinkStore {
         const provisional = f.provisional && (!prev || prev.provisional) ? true : undefined
         // A repeat of the newest item within the same minute shows nothing new.
         if (!prev || newest !== l.key || prev.seenAt === null || Math.floor(prev.seenAt / 60_000) !== Math.floor(now / 60_000) || prev.provisional !== provisional) changed = true
-        if (newest !== l.key) items.delete(l.key)
-        items.set(l.key, { ...l, seenAt: now, provisional })
-        newest = l.key
+        // A repeat keeps the strings it has; a new item gets its own copies.
+        const kept = prev ? { key: prev.key, kind: prev.kind, target: prev.target } : own(l)
+        if (newest !== kept.key) items.delete(kept.key)
+        items.set(kept.key, { ...kept, seenAt: now, provisional })
+        newest = kept.key
         trim()
       }
       if (changed) cache = null
@@ -542,8 +551,9 @@ export function createLaneLinkStore(max = LANE_LINKS_MAX): LaneLinkStore {
         completes(l, f, null)
         if (!older.has(l.key)) noteFresh(l, f, null)
         else { const p = fresh.find((x) => x.key === l.key); if (p && f.frame !== undefined) p.frame = f.frame }
-        older.delete(l.key)
-        older.set(l.key, { ...l, seenAt: null })
+        const kept = older.get(l.key) ?? own(l)
+        older.delete(kept.key)
+        older.set(kept.key, { key: kept.key, kind: kept.kind, target: kept.target, seenAt: null })
       }
       items = live
       fresh = liveFresh
