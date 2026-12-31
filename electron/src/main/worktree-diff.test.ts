@@ -1,6 +1,6 @@
 import { describe, it, expect, afterAll, afterEach, beforeEach, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type * as FsPromises from 'node:fs/promises'
@@ -318,6 +318,58 @@ describe('a folder that is not a worktree of its own', () => {
     const d = await worktreeDiff(dir)
     expect(d.files.map((f) => [f.path, f.status.trim(), f.added])).toEqual([['staged.txt', 'A', 1], ['loose.txt', '??', 1]])
     expect(d.error).toBeUndefined()
+  })
+})
+
+describe('new files git is set to hide, and a home folder that is a repository (Review #6482 N1)', () => {
+  const HOME = process.env.HOME
+  afterEach(() => { process.env.HOME = HOME })
+
+  /** A home folder kept in git, with new files in Documents and in two projects below it. The name
+   *  of the first one would be a pattern to git. */
+  function homeRepo(): { home: string; shop: string } {
+    const home = mkdtempSync(join(SANDBOX, 'home-'))
+    git(home, 'init', '-q', '-b', 'main')
+    git(home, 'config', 'user.email', 't@t')
+    git(home, 'config', 'user.name', 't')
+    const shop = join(home, 'code', 'sh[o]p')
+    for (const d of ['Documents', 'code/other', 'code/sh[o]p/sub']) mkdirSync(join(home, d), { recursive: true })
+    writeFileSync(join(home, '.zshrc'), 'one\n')
+    writeFileSync(join(shop, 'kept.txt'), 'one\n')
+    git(home, 'add', '-A')
+    git(home, 'commit', '-q', '-m', 'seed')
+    writeFileSync(join(home, '.zshrc'), 'one\ntwo\n')
+    writeFileSync(join(shop, 'kept.txt'), 'one\ntwo\n')
+    for (const f of ['Documents/private.txt', 'code/other/o.ts', 'code/sh[o]p/new.ts', 'code/sh[o]p/sub/deep.ts']) writeFileSync(join(home, f), 'PRIVATE\n')
+    process.env.HOME = home
+    return { home, shop }
+  }
+
+  it('a project below the home folder gets only its own changes', async () => {
+    const { home, shop } = homeRepo()
+    const d = await worktreeDiff(shop)
+    expect(d.files.map((f) => [f.path, f.status.trim(), f.added])).toEqual([['code/sh[o]p/kept.txt', 'M', 1], ['code/sh[o]p/new.ts', '??', 1], ['code/sh[o]p/sub/deep.ts', '??', 1]])
+    expect(d.diff).not.toMatch(/Documents|other|zshrc/)
+    expect([d.root, d.newHidden]).toEqual([join(realpathSync(home), 'code', 'sh[o]p'), undefined])
+    git(home, 'config', 'status.showUntrackedFiles', 'no')
+    expect(await worktreeDiff(shop)).toMatchObject({ files: [{ path: 'code/sh[o]p/kept.txt' }], newHidden: 'setting' })
+  })
+
+  it('for the home folder itself, the files git tracks are listed and new ones are not looked for', async () => {
+    const { home } = homeRepo()
+    const d = await worktreeDiff(home)
+    expect(d.files.map((f) => f.path)).toEqual(['.zshrc', 'code/sh[o]p/kept.txt'])
+    expect(d.newHidden).toBe('home')
+  })
+
+  it('the setting is followed in a shared folder, and not for a lane against its base', async () => {
+    const dir = await lane()
+    writeFileSync(join(dir, 'new.txt'), 'n\n')
+    expect((await worktreeDiff(dir)).newHidden).toBeUndefined()
+    git(dir, 'config', 'status.showUntrackedFiles', 'no')
+    expect(await worktreeDiff(dir)).toMatchObject({ files: [], newHidden: 'setting' })
+    const d = await worktreeDiff(dir, 'main')
+    expect([d.files.map((f) => f.path), d.newHidden]).toEqual([['new.txt'], undefined])
   })
 })
 

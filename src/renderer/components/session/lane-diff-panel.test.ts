@@ -267,6 +267,18 @@ describe('each lane keeps its own place', () => {
     expect(host.querySelectorAll('[data-file]')).toHaveLength(1)
   })
 
+  it('says when new files are not listed, and does not call the folder committed', async () => {
+    const texts: string[] = []
+    for (const newHidden of ['setting', 'home'] as const) {
+      answer = async () => ({ files: [], diff: '', newHidden })
+      await render({ lane: newHidden, branch: undefined })
+      texts.push(one('[data-diff-note="new-hidden"]')!.textContent!)
+      expect(one('[data-diff-note="shared-folder"]')!.textContent).toContain('Every changed file that git tracks in this folder is listed')
+      expect(one('[data-diff-empty]')!.textContent).toBe('No changesNo file that git tracks has uncommitted\u00a0changes.')
+    }
+    expect(texts).toEqual(['New files are not listed, because git is set to hide them\u00a0here.', 'New files are not listed, because this is your home\u00a0folder.'])
+  })
+
   it('a read that never ends is given up after 2 minutes, and its late answer replaces nothing (Review #6482 R1)', async () => {
     const ends: Array<(d: WorktreeDiff) => void> = []
     answer = (path) => path === '/w/a' ? new Promise((r) => { ends.push(r) }) : Promise.resolve(diffOf(1))

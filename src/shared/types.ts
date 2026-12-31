@@ -1158,8 +1158,12 @@ export interface WorktreeDiff {
   error?: string
   /** Changed files left out of `files` and `diff`, because there are too many to show. */
   moreFiles?: number
-  /** The top folder of the checkout. The changes are those of all of it. */
+  /** The folder whose changes these are: the top one of the checkout, or the lane's own when the
+   *  checkout is the user's home folder. */
   root?: string
+  /** New files are not in `files`: git's `status.showUntrackedFiles` hides them, or the folder is the
+   *  user's home folder, which is not searched for them. */
+  newHidden?: 'setting' | 'home'
   /** Files whose committed change was taken back without committing that: they are the same as in
    *  the base, so not in `files`, and still have something to commit. */
   changedBack?: number

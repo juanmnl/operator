@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from 'react'
 import type { WorktreeDiff } from '../../../shared/types'
+import { newHiddenText } from '../../lib/lane-diff'
 import { DiffBody, fileCountText } from './DiffBody'
 import { discardConfirmText, discardLane, mergeLane, type LaneMergeCalls } from '../../lib/lane-merge'
 
@@ -164,6 +165,8 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
         </div>
       )}
 
+      {data?.newHidden && <div data-new-hidden style={mutedNote}>{newHiddenText(data.newHidden)}</div>}
+
       {readError && (
         <div data-read-error style={{
           padding: '6px 14px', flexShrink: 0, fontSize: 11, overflowWrap: 'anywhere',
@@ -255,6 +258,10 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
       )}
     </div>
   )
+}
+
+const mutedNote: React.CSSProperties = {
+  padding: '6px 14px', flexShrink: 0, fontSize: 11, color: 'var(--fg-muted)', borderBottom: '1px solid var(--border)',
 }
 
 function actionBtn(color: string, filled: boolean): React.CSSProperties {
