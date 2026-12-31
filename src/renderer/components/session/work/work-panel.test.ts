@@ -56,6 +56,10 @@ let opened: string[]
 let clock: number
 let api: WorkApi
 const saved: Array<() => void> = []
+// CPU time of the test process. The renderer's types do not include Node's, so the one call
+// used is typed here.
+type Cpu = { user: number; system: number }
+const cpuUsage = (since?: Cpu): Cpu => (globalThis as unknown as { process: { cpuUsage(since?: Cpu): Cpu } }).process.cpuUsage(since)
 
 function Host({ initial }: { initial: HostState }) {
   const [s, set] = useState(initial)
@@ -386,16 +390,16 @@ describe('edge cases', () => {
     const roles = ['research', 'code', 'review', 'design', 'infra']
     const many = Array.from({ length: 200 }, (_, k) => task(`m${k}`, { roleId: roles[k % 5], createdAt: at(8 + Math.floor(k / 60), k % 60), text: `Task ${k} cites #${1000 + (k % 100)}` }))
     heads.p1 = Array.from({ length: 100 }, (_, k) => head(1000 + k, { roleId: roles[k % 5], at: at(7, k % 60) }))
-    const cpu = process.cpuUsage()
+    const cpu = cpuUsage()
     await mount({ tasks: { p1: many, p2: [] }, width: 603 })
-    const used = process.cpuUsage(cpu)
+    const used = cpuUsage(cpu)
     expect(nodeKeys()).toHaveLength(300)
     expect(count('all')).toBe('300')
     // CPU time of this process, not wall time: waiting for a busy machine does not count.
     expect((used.user + used.system) / 1000).toBeLessThan(4000)
-    const sel = process.cpuUsage()
+    const sel = cpuUsage()
     await click(node('t:m150'))
-    expect((process.cpuUsage(sel).user + process.cpuUsage(sel).system) / 1000).toBeLessThan(4000)
+    expect((cpuUsage(sel).user + cpuUsage(sel).system) / 1000).toBeLessThan(4000)
     expect($$('[data-work-ring]')).toHaveLength(1)
   })
 

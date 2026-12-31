@@ -166,7 +166,7 @@ describe('the lines of a chain', () => {
     const g = graphOf(6)
     const l = lay(603, 6, {}, g)
     const [p] = chainPaths(l, g, chainOf(g, 't:self').links, 'operator')
-    expect(p.points.at(-1)).toEqual([l.colX.operator, l.byKey.get('t:self')!.y - 12])
+    expect(p.points[p.points.length - 1]).toEqual([l.colX.operator, l.byKey.get('t:self')!.y - 12])
     expect(orthogonal(p.points)).toBe(true)
   })
 
