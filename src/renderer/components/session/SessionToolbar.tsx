@@ -88,7 +88,7 @@ interface SessionToolbarProps {
   onSelectMainView?: (v: 'terminal' | 'design' | 'preview') => void
   /** The Design tab is drawn only while the Design view setting is on (lib/design-view). */
   designView?: boolean
-  /** Right side panel (Preview, and Design when it is on) open state + toggle. */
+  /** Right side panel (Preview, Diff, and Design when it is on) open state + toggle. */
   panelOpen?: boolean
   onTogglePanel?: () => void
   /** Sidebar collapse/expand — a persistent toggle left of the title (works in both states). */

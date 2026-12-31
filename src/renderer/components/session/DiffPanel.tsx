@@ -58,6 +58,7 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
       window.operator.worktreeStatus(worktreePath).catch(() => null),
     ])
     setData(diff)
+    if (diff.error) setError(`The changes could not be read: ${diff.error}`)
     setUncommitted(status?.changes ?? 0)
   }, [worktreePath, baseBranch])
 

@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+//
+// The side panel's Diff tab on real git: the real panel, the real `worktreeDiff`, a worktree made the
+// way a lane gets one. Here and not in the root suite, whose tests have no Node to run git with. What
+// the tab does with its answers over time is in src/renderer/components/session/lane-diff-panel.test.ts.
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest'
+import '../../../src/test-setup'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { act, createElement as h, type ComponentProps } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { CanvasPanel } from '../../../src/renderer/components/session/CanvasPanel'
+import { LaneDiffPanel } from '../../../src/renderer/components/session/LaneDiffPanel'
+import { createLaneDiffs } from '../../../src/renderer/lib/lane-diff'
+import { commitAll, createWorktree, worktreeDiff } from './worktree'
+
+const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-diff-panel-'))
+afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'maintenance.auto=false', ...args], { cwd, encoding: 'utf8' })
+
+let host: HTMLDivElement
+let root: Root
+let dir: string
+let branch: string
+const g = globalThis as Record<string, unknown>
+beforeEach(async () => {
+  g.IS_REACT_ACT_ENVIRONMENT = true
+  ;(window as { operator?: unknown }).operator = { worktreeDiff }
+  const repo = mkdtempSync(join(SANDBOX, 'repo-'))
+  git(repo, 'init', '-q', '-b', 'main')
+  git(repo, 'config', 'user.email', 't@t')
+  git(repo, 'config', 'user.name', 't')
+  writeFileSync(join(repo, 'a.txt'), 'one\n')
+  writeFileSync(join(repo, 'old.txt'), 'same\ncontent\nhere\nso\ngit\nsees\na\nrename\n')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'seed')
+  ;({ path: dir, branch } = await createWorktree(repo))
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  delete (window as { operator?: unknown }).operator
+  delete g.IS_REACT_ACT_ENVIRONMENT
+})
+
+/** The panel on its Diff tab, once git has answered. */
+async function show(over: Partial<ComponentProps<typeof LaneDiffPanel>> = {}) {
+  const diff = h(LaneDiffPanel, { lane: 'k', path: dir, branch, base: 'main', phase: 'waiting', visible: true, store: createLaneDiffs(), ...over })
+  await act(async () => { root.render(h(CanvasPanel, { tabs: ['preview', 'diff'], mode: 'diff', onSelectMode: () => {}, diff })) })
+  // One `act` per wait: React draws the answer when an `act` ends.
+  for (const end = Date.now() + 15_000; /Reading the changes/.test(host.textContent!) && Date.now() < end;) {
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  }
+}
+const one = (sel: string) => host.querySelector(sel)?.textContent ?? null
+/** Each listed file as `path status counts`, with `*` when it has changes that are not committed. */
+const rows = () => [...host.querySelectorAll('[data-file]')].map((s) => {
+  const spans = [...s.querySelector('button')!.children].slice(2).map((e) => e.textContent).filter(Boolean)
+  return `${s.getAttribute('data-file')} ${spans.join(' ')}${s.querySelector('[data-file-uncommitted]') ? ' *' : ''}`
+}).sort()
+
+describe('the Diff tab on a real worktree', () => {
+  it('lists work that is all committed', async () => {
+    writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n')
+    writeFileSync(join(dir, 'new.txt'), 'n\n')
+    renameSync(join(dir, 'old.txt'), join(dir, 'new name.txt'))
+    await commitAll(dir, 'work')
+    await show()
+    expect(rows()).toEqual(['a.txt M +1', 'new name.txt R', 'new.txt A +1'])
+    expect(one('[data-diff-base]')).toBe('Compared with main')
+    expect(one('[data-diff-uncommitted]')).toBeNull()
+    expect(host.querySelector('[data-diff-note]')).toBeNull()
+    expect(one('[data-file="new name.txt"] [data-file-note]')).toBe('Renamed from old.txt')
+  })
+
+  it('lists work that is not committed', async () => {
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    writeFileSync(join(dir, 'loose.txt'), 'x\ny\n')
+    await show()
+    expect(rows()).toEqual(['a.txt M +1 −1 *', 'loose.txt ?? +2 *'])
+    expect(one('[data-diff-uncommitted]')).toBe('2 uncommitted')
+  })
+
+  it('lists both, and marks the files with something left to commit', async () => {
+    writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n')
+    writeFileSync(join(dir, 'new.txt'), 'n\n')
+    await commitAll(dir, 'work')
+    writeFileSync(join(dir, 'a.txt'), 'one\ntwo\nthree\n')
+    writeFileSync(join(dir, 'loose.txt'), 'x\n')
+    await show()
+    expect(rows()).toEqual(['a.txt M +2 *', 'loose.txt ?? +1 *', 'new.txt A +1'])
+    expect(host.querySelector('[data-file="a.txt"] [data-file-uncommitted]')!.getAttribute('title')).toBe('Has committed and uncommitted changes')
+    expect(host.querySelector('[data-file="loose.txt"] [data-file-uncommitted]')!.getAttribute('title')).toBe('Not committed')
+    expect(host.textContent).toContain('+three')
+  })
+
+  it('says when the base cannot be found, and when there is none on record', async () => {
+    writeFileSync(join(dir, 'new.txt'), 'n\n')
+    await commitAll(dir, 'work')
+    writeFileSync(join(dir, 'loose.txt'), 'x\n')
+    await show({ base: 'renamed-away' })
+    expect(one('[data-diff-note="base-missing"]')).toBe('Base renamed-away not found: showing uncommitted changes\u00a0only')
+    expect(rows()).toEqual(['loose.txt ?? +1'])
+    act(() => root.unmount())
+    root = createRoot(host)
+    await show({ base: undefined })
+    expect(one('[data-diff-note="base-missing"]')).toBe('No base branch on record: showing uncommitted changes\u00a0only')
+  })
+
+  it('has nothing that changes the worktree: only open, close and refresh', async () => {
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    await show()
+    const buttons = [...host.querySelectorAll('[data-lane-diff] button')].map((b) => b.textContent)
+    expect(buttons).toEqual(['Refresh', 'Collapse all', expect.stringContaining('a.txt')])
+    expect(host.querySelector('[data-lane-diff] input')).toBeNull()
+  })
+
+  it('says so when nothing changed, when the lane has no worktree, and when the folder is in no repository', async () => {
+    await show()
+    expect(one('[data-diff-empty]')).toBe('No changesThis lane has changed nothing against\u00a0main.')
+    const fresh = async (over: Partial<ComponentProps<typeof LaneDiffPanel>>) => {
+      act(() => root.unmount())
+      root = createRoot(host)
+      await show(over)
+      return one('[data-diff-empty]')
+    }
+    expect(await fresh({ branch: undefined })).toBe('No worktreeThis lane works in the project folder, so it has no branch of its own to\u00a0compare.')
+    expect(await fresh({ path: mkdtempSync(join(SANDBOX, 'plain-')) })).toBe('No git repositoryThis lane’s folder is not in a git\u00a0repository.')
+  })
+})

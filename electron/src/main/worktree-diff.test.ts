@@ -1,0 +1,171 @@
+import { describe, it, expect, afterAll } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DIFF_MAX_FILES, commitAll, createWorktree, worktreeDiff, type WorktreeDiff } from './worktree'
+
+// What the diff of a lane says beyond its base (worktree.test.ts): which changes are committed, names
+// git would quote, and the limits that keep a large one from stopping the window.
+
+const SANDBOX = mkdtempSync(join(tmpdir(), 'operator-diff-test-'))
+afterAll(() => rmSync(SANDBOX, { recursive: true, force: true }))
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'maintenance.auto=false', ...args], { cwd, encoding: 'utf8' })
+
+async function lane(seed: Record<string, string> = {}): Promise<string> {
+  const repo = mkdtempSync(join(SANDBOX, 'repo-'))
+  git(repo, 'init', '-q', '-b', 'main')
+  git(repo, 'config', 'user.email', 't@t')
+  git(repo, 'config', 'user.name', 't')
+  for (const [name, text] of Object.entries({ 'a.txt': 'one\n', ...seed })) writeFileSync(join(repo, name), text)
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'seed')
+  return (await createWorktree(repo)).path
+}
+const files = (d: WorktreeDiff) => Object.fromEntries(d.files.map((f) => [f.path, f]))
+/** The text of one file's block. */
+const block = (d: WorktreeDiff, path: string) => d.diff.split(/\n(?=diff --git )/).find((b) => b.split('\n')[0].endsWith(` b/${path}`))
+
+describe('where a change is', () => {
+  it('says for each file whether it is committed, not committed, or both', async () => {
+    const dir = await lane({ 'b.txt': 'b\n' })
+    writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n')
+    writeFileSync(join(dir, 'new.txt'), 'n\n')
+    await commitAll(dir, 'work')
+    writeFileSync(join(dir, 'a.txt'), 'one\ntwo\nthree\n')
+    writeFileSync(join(dir, 'b.txt'), 'b2\n')
+    writeFileSync(join(dir, 'loose.txt'), 'x\n')
+    const at = Object.values(files(await worktreeDiff(dir, 'main'))).map((f) => [f.path, f.status.trim(), !!f.committed, !!f.uncommitted])
+    expect(at.sort()).toEqual([
+      ['a.txt', 'M', true, true], ['b.txt', 'M', false, true], ['loose.txt', '??', false, true], ['new.txt', 'A', true, false],
+    ])
+  })
+
+  it('lists a file once when the first line of git status is an unstaged change', async () => {
+    const dir = await lane()
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    expect((await worktreeDiff(dir, 'main')).files.map((f) => f.path)).toEqual(['a.txt'])
+  })
+
+  it('leaves out a committed change that was taken back and is not committed', async () => {
+    const dir = await lane()
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    await commitAll(dir, 'work')
+    writeFileSync(join(dir, 'a.txt'), 'one\n')
+    expect(await worktreeDiff(dir, 'main')).toMatchObject({ files: [], diff: '' })
+  })
+
+  it('puts a rename that is only staged under its new path', async () => {
+    const dir = await lane({ 'old.txt': 'same\ncontent\nhere\nso\ngit\nsees\na\nrename\n' })
+    renameSync(join(dir, 'old.txt'), join(dir, 'new name.txt'))
+    git(dir, 'add', '-A')
+    expect((await worktreeDiff(dir, 'main')).files).toMatchObject([{ path: 'new name.txt', status: 'R ', uncommitted: true, committed: false }])
+  })
+})
+
+describe('names and settings', () => {
+  it('names with spaces and accents, and a new folder, are listed file by file with their text', async () => {
+    const dir = await lane({ 'menú.txt': 'uno\n' })
+    mkdirSync(join(dir, 'nueva carpeta'))
+    writeFileSync(join(dir, 'nueva carpeta', 'año.txt'), 'hola\n')
+    writeFileSync(join(dir, 'menú.txt'), 'dos\n')
+    const d = await worktreeDiff(dir, 'main')
+    // APFS keeps the form a name was written in; both sides are compared as composed.
+    expect(d.files.map((f) => f.path.normalize('NFC')).sort()).toEqual(['menú.txt', 'nueva carpeta/año.txt'])
+    expect(d.diff.normalize('NFC')).toContain('diff --git a/menú.txt b/menú.txt')
+    expect(d.diff.normalize('NFC')).toContain('b/nueva carpeta/año.txt\n@@ -0,0 +1,1 @@\n+hola')
+  })
+
+  it('does not depend on the user\'s diff settings', async () => {
+    const dir = await lane()
+    git(dir, 'config', 'diff.noprefix', 'true')
+    git(dir, 'config', 'diff.external', '/usr/bin/false')
+    git(dir, 'config', 'status.showUntrackedFiles', 'no')
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    writeFileSync(join(dir, 'loose.txt'), 'x\n')
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files.map((f) => f.path)).toEqual(['a.txt', 'loose.txt'])
+    expect(block(d, 'a.txt')).toContain('+changed')
+  })
+})
+
+describe('what is not shown', () => {
+  it('a binary file, new or committed, says so and holds none of its bytes', async () => {
+    const dir = await lane()
+    const bytes = Buffer.concat([Buffer.from([0x89, 0x50, 0, 1, 2]), Buffer.from('SECRETBYTES')])
+    writeFileSync(join(dir, 'in.png'), bytes)
+    await commitAll(dir, 'image')
+    writeFileSync(join(dir, 'loose.png'), bytes)
+    const d = await worktreeDiff(dir, 'main')
+    expect(block(d, 'in.png')).toContain('Binary files /dev/null and b/in.png differ')
+    expect(block(d, 'loose.png')).toContain('Binary files /dev/null and b/loose.png differ')
+    expect(d.diff).not.toContain('SECRETBYTES')
+  })
+
+  it('a file over 1 MB is listed without its text; a small change in one is shown', async () => {
+    const big = `${'0123456789\n'.repeat(100_000)}`
+    const dir = await lane({ 'big.txt': big })
+    writeFileSync(join(dir, 'loose.txt'), big)
+    writeFileSync(join(dir, 'committed.txt'), big)
+    git(dir, 'add', 'committed.txt')
+    git(dir, 'commit', '-q', '-m', 'big')
+    writeFileSync(join(dir, 'big.txt'), `${big}last\n`)
+    const d = await worktreeDiff(dir, 'main')
+    expect(block(d, 'loose.txt')).toBe('diff --git a/loose.txt b/loose.txt\nNot shown: the file is 1.0 MB.')
+    expect(block(d, 'committed.txt')).toMatch(/^diff --git .*\nNot shown: the changes of this file are 1\.1 MB\.$|new file.*\nNot shown: the changes of this file are 1\.1 MB\.$/s)
+    expect(block(d, 'big.txt')).toContain('+last')
+    expect(files(d)['committed.txt'].added).toBe(100_000)
+    expect(d.diff.length).toBeLessThan(5000)
+  })
+
+  it('stops the text at 8 MB for all files together, and still lists each', async () => {
+    const dir = await lane()
+    for (let i = 0; i < 12; i++) writeFileSync(join(dir, `f${String(i).padStart(2, '0')}.txt`), `${'x'.repeat(99)}\n`.repeat(9000))
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files).toHaveLength(12)
+    expect(d.diff.length).toBeLessThan(8.1 * 1024 * 1024)
+    expect(block(d, 'f00.txt')).toContain('+xxx')
+    expect(block(d, 'f11.txt')).toContain('Not shown: the changes before it already take')
+  })
+
+  it('lists at most 1000 files, tracked ones first, and counts the rest', async () => {
+    const dir = await lane()
+    mkdirSync(join(dir, 'deps'))
+    for (let i = 0; i < DIFF_MAX_FILES + 50; i++) writeFileSync(join(dir, 'deps', `${i}.js`), 'x\n')
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files).toHaveLength(DIFF_MAX_FILES)
+    expect(d.files[0].path).toBe('a.txt')
+    expect(d.moreFiles).toBe(51)
+    expect(d.diff.split('diff --git ').length - 1).toBe(DIFF_MAX_FILES)
+  })
+
+  it('a link shows where it points and is not followed; a repository inside is named', async () => {
+    const dir = await lane()
+    writeFileSync(join(SANDBOX, 'outside.txt'), 'OUTSIDE\n')
+    symlinkSync(join(SANDBOX, 'outside.txt'), join(dir, 'link'))
+    mkdirSync(join(dir, 'nested'))
+    git(join(dir, 'nested'), 'init', '-q')
+    git(join(dir, 'nested'), '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x')
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.diff).not.toContain('OUTSIDE')
+    expect(block(d, 'link')).toContain(`+${join(SANDBOX, 'outside.txt')}`)
+    expect(block(d, 'nested/')).toContain('Not shown: a git repository of its own.')
+  })
+})
+
+describe('a diff that cannot be read', () => {
+  it('says that the folder is in no repository, or is gone, instead of "no changes"', async () => {
+    const plain = mkdtempSync(join(SANDBOX, 'plain-'))
+    expect(await worktreeDiff(plain, 'main')).toEqual({ files: [], diff: '', noRepo: true })
+    expect(await worktreeDiff(join(plain, 'gone'), 'main')).toEqual({ files: [], diff: '', error: 'the folder no longer exists' })
+  })
+
+  it('leaves the index alone, so the lane\'s own git commands are not held up', async () => {
+    const dir = await lane()
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    const lock = join(git(dir, 'rev-parse', '--absolute-git-dir').trim(), 'index.lock')
+    writeFileSync(lock, '')
+    expect((await worktreeDiff(dir, 'main')).files).toHaveLength(1)
+  })
+})

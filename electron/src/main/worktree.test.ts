@@ -501,7 +501,7 @@ describe('merge, discard, and the guards around them', () => {
     const lane = await wt.createWorktree(repo)
     writeFileSync(join(lane.path, 'loose.txt'), 'x\n')
     const d = await wt.worktreeDiff(lane.path, 'main')
-    expect(d.files).toEqual([{ path: 'loose.txt', status: '??', added: 1, removed: 0 }])
+    expect(d.files).toEqual([{ path: 'loose.txt', status: '??', added: 1, removed: 0, committed: false, uncommitted: true }])
   })
 
   it('counts added/removed lines per file', async () => {

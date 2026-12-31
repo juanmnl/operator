@@ -13,7 +13,7 @@ const ALL_STATES: SessionLayout[] = (() => {
   const out: SessionLayout[] = []
   for (const mainView of ['terminal', 'design', 'preview'] as MainView[])
     for (const panelOpen of [false, true])
-      for (const panelTab of ['design', 'preview'] as PanelTab[])
+      for (const panelTab of ['design', 'preview', 'diff'] as PanelTab[])
         out.push(layout({ mainView, panelOpen, panelTab }))
   return out
 })()
@@ -25,6 +25,7 @@ const ACTIONS: Record<string, (prev: SessionLayout) => Partial<SessionLayout>> =
   'toolbar Console': () => ({ mainView: 'terminal' }),
   'panel tab PREVIEW': () => ({ panelTab: 'preview' }),
   'panel tab DESIGN': () => ({ panelTab: 'design' }),
+  'panel tab DIFF': () => ({ panelTab: 'diff' }),
   'panel toggle': (prev) => ({ panelOpen: !prev.panelOpen }),
   '⌘K Side panel: Preview': () => ({ panelTab: 'preview', panelOpen: true }),
 }
@@ -146,11 +147,14 @@ describe('coerceLayouts', () => {
       .toMatchObject({ mainView: 'preview', panelOpen: false, panelTab: 'preview' })
   })
 
-  it('closes a panel stored on a removed tab (Plan, Diff) and keeps the main view', () => {
-    for (const panelTab of ['plan', 'diff']) {
-      expect(coerceLayouts({ s1: { mainView: 'preview', panelOpen: true, panelTab, readingTab: 'plan' } }).s1)
-        .toEqual({ ...DEFAULT_LAYOUT, mainView: 'preview', panelOpen: false, panelTab: 'preview' })
-    }
+  it('closes a panel stored on a removed tab (Plan) and keeps the main view', () => {
+    expect(coerceLayouts({ s1: { mainView: 'preview', panelOpen: true, panelTab: 'plan', readingTab: 'plan' } }).s1)
+      .toEqual({ ...DEFAULT_LAYOUT, mainView: 'preview', panelOpen: false, panelTab: 'preview' })
+  })
+
+  it('keeps a panel stored on Diff, also in a layout from before that tab was removed', () => {
+    expect(coerceLayouts({ s1: { mainView: 'preview', panelOpen: true, panelTab: 'diff', readingTab: 'diff' } }).s1)
+      .toEqual({ ...DEFAULT_LAYOUT, mainView: 'preview', panelOpen: true, panelTab: 'diff' })
   })
 
   it('coerces removed and junk values to defaults', () => {
@@ -221,8 +225,8 @@ describe('shownLayout: controls read the layout on screen (Review M2, 2026-12-07
   })
 })
 
-describe('the panel toggle with nothing to open (Review M1, 2026-12-07)', () => {
-  // With the Design view off the panel's only tab is Preview. On main-view Preview, opening it
+describe('the panel toggle beside main-view Preview (Review M1, 2026-12-07)', () => {
+  // With the Design view off the panel's only tab was Preview. On main-view Preview, opening it
   // moved Preview into the panel and sent the main view to the Console; a second press closed the
   // panel and left the Console. The toggle is disabled there instead.
   // Since the Artifacts tab (2026-12-30) the panel always has a tab that is not the main view's
@@ -324,9 +328,9 @@ describe('the Image tab (an image opened from a terminal link)', () => {
   const on = (over: Partial<SessionLayout>): SessionLayout => ({ ...DEFAULT_LAYOUT, ...over })
 
   it('is offered only while the session has an image open, after the other tabs', () => {
-    expect(panelTabsFor(false)).toEqual(['preview', 'artifacts'])
-    expect(panelTabsFor(false, true)).toEqual(['preview', 'artifacts', 'image'])
-    expect(panelTabsFor(true, true)).toEqual(['design', 'preview', 'artifacts', 'image'])
+    expect(panelTabsFor(false)).toEqual(['preview', 'artifacts', 'diff'])
+    expect(panelTabsFor(false, true)).toEqual(['preview', 'artifacts', 'diff', 'image'])
+    expect(panelTabsFor(true, true)).toEqual(['design', 'preview', 'artifacts', 'diff', 'image'])
   })
 
   it('opening it moves no app surface: the main view and the other slot stay as they are', () => {
@@ -359,6 +363,26 @@ describe('the Image tab (an image opened from a terminal link)', () => {
     const patch = afterImageClosed(l, false)
     expect(patch).toEqual({ panelOpen: false })
     expect(applyLayout(l, patch)).toMatchObject({ mainView: 'preview', panelOpen: false })
+  })
+})
+
+describe('the Diff tab', () => {
+  it('moves no app surface: the main view stays as it is, from any state', () => {
+    for (const prev of ALL_STATES) {
+      if (surfaceInBothSlots(prev)) continue
+      expect(applyLayout(prev, { panelOpen: true, panelTab: 'diff' })).toEqual({ ...prev, panelOpen: true, panelTab: 'diff' })
+    }
+  })
+
+  it('stays open beside the Preview when the main view turns to it', () => {
+    expect(applyLayout(layout({ mainView: 'terminal', panelOpen: true, panelTab: 'diff' }), { mainView: 'preview' }))
+      .toMatchObject({ mainView: 'preview', panelOpen: true, panelTab: 'diff' })
+  })
+
+  it('is kept when the Design view is turned off', () => {
+    expect(withoutDesign(layout({ mainView: 'design', panelOpen: true, panelTab: 'preview' }))).toMatchObject({ panelTab: 'preview' })
+    expect(withoutDesign(layout({ mainView: 'terminal', panelOpen: true, panelTab: 'diff' }))).toMatchObject({ panelOpen: true, panelTab: 'diff' })
+    expect(withoutDesign(layout({ mainView: 'design', panelOpen: true, panelTab: 'diff' }))).toMatchObject({ mainView: 'terminal', panelOpen: true, panelTab: 'diff' })
   })
 })
 

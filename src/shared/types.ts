@@ -1138,6 +1138,9 @@ export interface FileChange {
   status: string
   added: number
   removed: number
+  /** Where the change is, when the diff is against a base. A file can have both. */
+  committed?: boolean
+  uncommitted?: boolean
 }
 
 export interface WorktreeDiff {
@@ -1147,6 +1150,12 @@ export interface WorktreeDiff {
   /** `worktreeDiff` was given a base git could not resolve, so the diff is against HEAD: only the
    *  uncommitted changes. */
   baseMissing?: boolean
+  /** The folder is not in a git repository. */
+  noRepo?: boolean
+  /** The diff could not be read, and why; `files` is then empty. */
+  error?: string
+  /** Changed files left out of `files` and `diff`, because there are too many to show. */
+  moreFiles?: number
 }
 
 // Usage & cost (parsed from ~/.claude transcripts)

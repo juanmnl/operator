@@ -7,16 +7,20 @@ import type { PointerMode } from './preview-toolbar'
 /** The main content area. Console = the raw terminal, always mounted underneath. */
 export type MainView = 'terminal' | 'design' | 'preview'
 /** The right side panel's tabs: the two that show the project's app (Preview, and the Design
- *  board's frames of it). Each exists once per session: in the main view or in the side panel.
- *  The panel's reading tabs, Plan and Diff, were removed on 2026-12-07. */
+ *  board's frames of it). Each exists once per session: in the main view or in the side panel. */
+/** `diff` is what the lane changed against its base branch (LaneDiffPanel). It shows no app surface,
+ *  so the main view never holds it and it is always free to show. It was removed on 2026-12-07 with
+ *  the Plan tab, and came back on 2026-12-30. */
 /** `image` is a third tab that exists only while the session has an image open from a terminal
  *  link (lib/terminal-links). It is not an app surface: the rules below about one surface per
  *  session do not apply to it, and it is not restored after a restart (`coerceLayouts`). */
 /** `artifacts` lists the links and images the lane's terminal has printed (lib/lane-links). Every
  *  session has it, it is not an app surface, and it is restored after a restart. */
-export type PanelTab = 'preview' | 'design' | 'artifacts' | 'image'
+export type PanelTab = 'preview' | 'design' | 'artifacts' | 'diff' | 'image'
 const APP_SURFACES: PanelTab[] = ['preview', 'design']
 const isAppSurface = (t: string): t is PanelTab => (APP_SURFACES as string[]).includes(t)
+/** The tabs a stored layout may open on. Not `image`: the image itself is not stored. */
+const STORED_TABS: PanelTab[] = [...APP_SURFACES, 'artifacts', 'diff']
 
 /** How the session's Preview is set up. `source` is the one the user chose: a localhost link
  *  opened from the terminal shows the web page without changing it. */
@@ -61,8 +65,8 @@ export function surfaceInBothSlots(l: SessionLayout): boolean {
 /** Apply a layout patch and keep the one-surface rule. Choosing the preview in one slot moves it
  *  out of the other:
  *
- *  - main view → Preview while the panel's tab is Preview: the panel closes. It used to fall back
- *    to a reading tab (Plan or Diff); with those removed it has nothing else to show.
+ *  - main view → Preview while the panel's tab is Preview: the panel closes. It does not turn to
+ *    Diff, which the user did not ask for.
  *  - panel tab → Preview while the main view is Preview: the main view goes back to the Console.
  *  - any other patch that would leave both (opening a panel that holds the main view's surface,
  *    or a stored layout): the panel keeps its placement and the main view shows the Console,
@@ -95,7 +99,7 @@ export function withoutDesign(l: SessionLayout): SessionLayout {
   if (l.mainView !== 'design' && l.panelTab !== 'design') return l
   const mainView: MainView = l.mainView === 'design' ? 'terminal' : l.mainView
   const panelOpen = l.panelTab === 'design' && mainView === 'preview' ? false : l.panelOpen
-  return { ...l, mainView, panelTab: 'preview', panelOpen }
+  return { ...l, mainView, panelTab: l.panelTab === 'design' ? 'preview' : l.panelTab, panelOpen }
 }
 
 /** The layout on screen for a stored one: the defaults filled in, and through `withoutDesign`
@@ -107,10 +111,10 @@ export function shownLayout(stored: SessionLayout | undefined, design: boolean):
   return design ? l : withoutDesign(l)
 }
 
-/** The side panel's tabs: Preview, Design while that view is on, Artifacts, and Image while the
- *  session has an image open. */
+/** The side panel's tabs: Preview, Design while that view is on, Artifacts, Diff, and Image while
+ *  the session has an image open. */
 export function panelTabsFor(design: boolean, image = false): PanelTab[] {
-  const tabs: PanelTab[] = design ? ['design', 'preview', 'artifacts'] : ['preview', 'artifacts']
+  const tabs: PanelTab[] = design ? ['design', 'preview', 'artifacts', 'diff'] : ['preview', 'artifacts', 'diff']
   return image ? [...tabs, 'image'] : tabs
 }
 
@@ -122,8 +126,8 @@ export function afterImageClosed(l: SessionLayout, design: boolean, fromList = f
   if (l.panelTab !== 'image') return {}
   // An image opened from the Artifacts list goes back to the list.
   if (fromList) return { panelTab: 'artifacts' }
-  // One opened from the terminal does not ask for the list.
-  const free = panelTabsFor(design).filter((t) => t !== l.mainView && t !== 'artifacts')
+  // One opened from the terminal does not ask for the list or the diff.
+  const free = panelTabsFor(design).filter((t) => t !== l.mainView && isAppSurface(t))
   if (!free.length) return { panelOpen: false }
   return { panelTab: free.includes('preview') ? 'preview' : free[0] }
 }
@@ -144,14 +148,13 @@ export function afterVisitLeft(l: SessionLayout, fromList: boolean): LayoutPatch
 
 /** What goes with opening the panel from its toggle: the tab to open on, when the stored one
  *  cannot be it. The stored tab is kept while the panel offers it and the main view does not
- *  already show it. Otherwise the panel opens on the first tab that is free, which is the Image
- *  tab when the main view holds Preview and Design is off. Opening on the main view's own
- *  surface would pull that surface out of the main view (`applyLayout`). */
+ *  already show it. Otherwise the panel opens on the first tab that is free. Opening on the main
+ *  view's own surface would pull that surface out of the main view (`applyLayout`). */
 export function panelOpenPatch(l: SessionLayout, design: boolean, image = false): LayoutPatch {
   const free = panelTabsFor(design, image).filter((t) => t !== l.mainView)
   if (!free.length || free.includes(l.panelTab)) return {}
-  // An app surface or the open image first; the Artifacts tab when it is all there is.
-  return { panelTab: free.find((t) => t !== 'artifacts') ?? free[0] }
+  // An app surface or the open image first; the Artifacts tab when neither is free.
+  return { panelTab: free.find((t) => isAppSurface(t) || t === 'image') ?? free[0] }
 }
 
 /** Persisted layouts, COERCED to values this build still has.
@@ -162,7 +165,7 @@ export function panelOpenPatch(l: SessionLayout, design: boolean, image = false)
  *  reachable when a view is showing. A parse that trusts whatever localStorage holds ages badly
  *  by construction; this is the guard, and it is why the unions live here as arrays.
  *
- *  A panel stored on a tab this build no longer has (Plan and Diff, removed 2026-12-07) is
+ *  A panel stored on a tab this build no longer has (Plan, removed 2026-12-07) is
  *  closed, on the Preview tab, so the main view stays what the user left. Layouts written before
  *  the preview could sit in the panel have no `tools`, and those from before 2026-12-30 have no
  *  `preview`; they get the defaults. A stored
@@ -178,7 +181,7 @@ export function coerceLayouts(raw: unknown, opts: { design?: boolean } = {}): Re
     const l = v as Record<string, unknown>
     const tools = l.tools && typeof l.tools === 'object' ? l.tools as Record<string, unknown> : {}
     const preview = l.preview && typeof l.preview === 'object' ? l.preview as Record<string, unknown> : {}
-    const tabKnown = isAppSurface(String(l.panelTab)) || l.panelTab === 'artifacts'
+    const tabKnown = STORED_TABS.includes(l.panelTab as PanelTab)
     const layout: SessionLayout = {
       mainView: MAIN_VIEWS.includes(l.mainView as MainView) ? l.mainView as MainView : DEFAULT_LAYOUT.mainView,
       panelTab: tabKnown ? l.panelTab as PanelTab : DEFAULT_LAYOUT.panelTab,

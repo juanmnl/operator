@@ -64,6 +64,8 @@ import { usePlanLimits } from '../lib/plan-limits'
 import { TuningView } from '../components/tuning/TuningView'
 import { CanvasPanel } from '../components/session/CanvasPanel'
 import { ImagePanel } from '../components/session/ImagePanel'
+import { LaneDiffPanel } from '../components/session/LaneDiffPanel'
+import { createLaneDiffs } from '../lib/lane-diff'
 import { TerminalLinkCard } from '../components/terminal/TerminalLinkCard'
 import { onPanelRequest } from '../lib/terminal-link-card'
 import { laneLinks } from '../lib/lane-links-collector'
@@ -409,6 +411,9 @@ export function DashboardView() {
   // Each session's zoom of its image, outside state so a pinch does not draw the dashboard.
   const panelImageViews = useMemo(() => createPanelImageViews(), [])
   panelImagesRef.current = panelImages
+  // What the Diff tab keeps for each lane, by the lane's key. In memory only.
+  const laneDiffs = useMemo(() => createLaneDiffs(), [])
+  useEffect(() => laneDiffs.keepOnly(terminals.map((t) => t.key)), [laneDiffs, terminals])
   const panelImage = activeSessionId ? panelImages[activeSessionId] : undefined
   // A localhost URL clicked in a session's terminal, by session id: the Preview shows it without
   // changing the session's stored pin (lib/preview-port, "A VISIT"). In memory only.
@@ -549,7 +554,7 @@ export function DashboardView() {
     cancelAnimationFrame(layoutSettleRaf.current)
     setLayoutMove(null)
   }, [layoutMove, activeMove])
-  // Open/close the right side panel (Preview, and Design when it is on). Per-session (ref avoids a stale id).
+  // Open/close the right side panel (Preview, Diff, and Design when it is on). Per-session (ref avoids a stale id).
   // The card changes by the panel's docked share of the row, or not at all when it overlays.
   // SESSION STATE THROUGH REFS, here and in every callback below that reads `sessions`,
   // `terminals`, `sessionLayouts` or `savedSessions`. A memoised callback keeps the render that
@@ -7189,6 +7194,7 @@ export function DashboardView() {
         { id: 'toggle-panel', group: 'View', label: panelOpen ? 'Hide side panel' : 'Show side panel', run: togglePanel },
         // One patch, so the move out of the main view and the open land together.
         { id: 'panel-preview', group: 'View', label: 'Side panel: Preview', run: () => setPanelOpen(true, { panelTab: 'preview' }) },
+        { id: 'panel-diff', group: 'View', label: 'Side panel: Diff', run: () => setPanelOpen(true, { panelTab: 'diff' }) },
         { id: 'close-session', group: 'Session', label: 'Close this session', hint: '⌘W', run: () => closeOrArmRef.current(activeSession, false, (name) => `Choose Close this session again, or press ⌘W, to close ${name} — it is mid-turn`) },
       )
       if (mainView === 'preview' || previewInPanel) {
@@ -7506,6 +7512,21 @@ export function DashboardView() {
         onChange={(next) => { if (proj) updateProject(proj.id, { design: next }) }}
         onSendNote={termId ? (text) => { void submitQueue.submit(termId, text) } : undefined}
         onOpenInPreview={() => selectMainView('preview')}
+      />
+    )
+  }
+  const renderLaneDiff = (session: AgentSession) => {
+    const tab = terminals.find((t) => t.id === session.terminalId)
+    return tab && (
+      <LaneDiffPanel
+        key={JSON.stringify([tab.key, tab.cwd, tab.worktreeBase])}
+        lane={tab.key}
+        path={tab.cwd}
+        branch={tab.worktreeBranch}
+        base={tab.worktreeBase}
+        phase={session.phase}
+        visible={contentMode === 'localTerminal' && panelOpen}
+        store={laneDiffs}
       />
     )
   }
@@ -8226,7 +8247,7 @@ export function DashboardView() {
         )}
       </div>
 
-      {/* Right side panel — the "working" surfaces (Preview, and Design when it is on). A sibling of the
+      {/* Right side panel — the "working" surfaces (Preview, Diff, and Design when it is on). A sibling of the
           content card so it sits to its right. Resizable via the left-edge handle; opened/closed
           from the toolbar's panel button, sliding in and out through `SidePanelSlot`. */}
       <SidePanelSlot
@@ -8254,6 +8275,7 @@ export function DashboardView() {
             preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession, true) : undefined}
             design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
             artifacts={effPanelTab === 'artifacts' ? <ArtifactsPanel laneKey={activeLaneKey} folders={activeLaneFolders} /> : undefined}
+            diff={effPanelTab === 'diff' ? renderLaneDiff(activeSession) : undefined}
             image={effPanelTab === 'image' && panelImage ? <ImagePanel key={activeSessionId} path={panelImage.path} seq={panelImage.seq} onClose={closePanelImage} initialView={activeSessionId ? panelImageViews.get(activeSessionId, panelImage.path) : undefined} onViewChange={(path, view) => { if (activeSessionId) panelImageViews.set(activeSessionId, path, view) }} /> : undefined}
           />
         </>)}
