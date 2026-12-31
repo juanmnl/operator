@@ -132,12 +132,12 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
   /** A localhost URL clicked in this session's terminal (lib/preview-port, "A VISIT"). It is shown
    *  in place of the stored pin and path, which are left as they are. */
   visit?: PreviewVisit | null
-  /** The visit is over: the user went back, kept the address, or chose another one here. */
   /** Leaving the visit goes back to the side panel's Artifacts list, so its Back control says
    *  so. True only for a visit started from that list and shown in the side panel: the same
    *  visit moved to the main view goes back to the lane's address. */
   visitReturnsToList?: boolean
-  /** `left`: by the visit's Back control, not by choosing an address or keeping the page. */
+  /** The visit is over: the user went back, kept the address, or chose another one here.
+   *  `left`: by the visit's Back control, not by choosing an address or keeping the page. */
   onVisitEnd?: (left?: boolean) => void
   /** The lane's project, for where note screenshots are stored (`~/.operator/preview-shots/<project>`). */
   projectId?: string | null
