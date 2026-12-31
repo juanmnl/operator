@@ -161,3 +161,195 @@ typed nothing into them, and no model call was made. The instance is stopped.
 - Code: commit 8 with the data (task id passed to `report`, branch, head, merged check).
 - The user: the five questions of the spec. Each answer is a change in one function.
 - A check in a real session with working lanes, for the running, needs you and blocked marks.
+
+## Fixes for Review #6528
+
+Date: 2026-12-31. Main `5718101` merged into the branch first (`744d49d`). Not pushed.
+The sections above describe the build as first reported; where a point below differs, this
+section is the current one. Captures named `fix-…` are from after these fixes; the other 36 are
+from before them, and their cards still show the old wording ("you, citing no report").
+
+### Commits
+
+| Commit | Content |
+|---|---|
+| `cf0668b` | G2 |
+| `432d7af` | G8: the panel's tab row, the index, the unused CSS |
+| `6914505` | G1, G3 to G7, the rest of G8, the card's wording |
+| (this commit) | this section and the captures |
+
+**Not one commit a finding, as asked.** G1, G5, G7 and the card's wording change the same
+functions (`buildWorkGraph`, the lane shape it reads, the panel's count), so I could not split
+them into commits that each build. The commit message lists what belongs to which finding.
+The spec's text is changed on its own branch: `operator/process-graph-spec` @ `df6f792`.
+
+### G1, high: open work stays drawn when a new day starts
+
+`shownWork` in `lib/work-graph.ts`, one function with a test.
+
+- The days shown whole are as before: the last day with records, and the days added with
+  `Show <day>`.
+- From every day before those, the work that is still open is drawn under its own day's
+  separator: a task not finished and a dispatch held for approval.
+- The selected node is drawn whatever its day, so the card stays open. I keep the node, not its
+  whole day: the rest of that day stays behind `Show <day>`, whose count is the rows not yet
+  drawn.
+- Needs you counts what is drawn, and every node that needs the user is always drawn.
+
+Review's case (a running task, a blocked task and a held dispatch before midnight, the blocked
+task's card open, one task at 00:02): four rows, both day separators, Needs you 2, the card
+still open, `Show 30 Dec 1`. It is a real-component test.
+
+**What bounds it.** A task is open while its status is `running`. The app closes a task whose
+lane is gone (`abandoned`) at startup, so an open task from weeks ago means its lane is still
+open. Nothing limits how many of those a project has, so:
+
+- work that needs the user and the selected node are always drawn;
+- of the other open tasks of earlier days, the 8 newest are drawn (`WORK_OLD_OPEN_MAX`);
+- the rest are behind one button beside `Show <day>`: `5 older open tasks`. It draws them all.
+
+This is by count, not by age. I chose count because the cost is rows, and because an age limit
+would hide a task that is two weeks old and still the only open one. If the user would rather
+fold by age, that is a change inside `shownWork`.
+
+An abandoned task is not open and is not kept. It no longer reads "Turn ended": it reads
+"Lane closed" (or "Lane closed, not seen"), and its card says "Its lane was closed before the
+task was finished."
+
+### G2: the root typecheck
+
+`tsc --noEmit -p .` passes. The panel test types the one Node call it uses; the layout test
+no longer uses `Array.at`. I ran all three typechecks before this report.
+
+### G3: the focus is never left on nothing
+
+- A From or Cited by chip gives the focus to the card.
+- The tab and the report view can hold the focus (`tabIndex -1`), so a click on their text
+  leaves the focus there. On the tab, Escape closes the card or clears the selection, and an
+  arrow key moves to the graph's node. In the report view, Escape goes back.
+- Every control that removes itself: after a render, when the focus was inside the tab and is
+  now on the page, it is put on the card, else on the graph's node, else on the tab. That covers
+  `Show <day>`, `N older open tasks`, Latest, Read again, and Read it again in the report view.
+  It is not taken when the focus was outside the tab (a test).
+
+### G4: the time of the last look
+
+Also written on `pagehide` and when the window is hidden. The marks on screen do not change
+when the window comes back; they change the next time the tab is shown.
+
+### G5: each task reads its own lane
+
+`laneOfTask` in `lib/work-graph.ts`, one function with a test:
+
+1. the open lane with the task's Claude session id;
+2. else the open lane with the task's terminal id, only when the task has no session id or that
+   lane's session id is not known;
+3. else the role's only open lane;
+4. else none.
+
+The state of the task and Open lane both use that lane.
+
+**After a restart rewrites terminal ids:** the session id decides, so the task stays with its
+lane (a test swaps the two terminal ids). A terminal id is not trusted against a lane whose
+session id is known and different, because the same number can be another lane after a restart.
+If the task's session is not open any more and several lanes of the role are open, the task
+reads Waiting, never Needs you, and the card says "2 Code lanes are open and the task names none
+of them, so its state is not known." Open lane then shows a lane of the role and its tooltip
+says that it may not be the one.
+
+Not checked against the real store: whether a lane that the user moved with `/clear` or
+`/resume` keeps the session id its tasks carry. If it does not, such a task falls to rule 3 or 4.
+
+### G6: rows do not move
+
+- A task is placed by when it was handed out (`createdAt`), so a queued task keeps its row when
+  it starts.
+- Scrolled up, the first row on screen is held where it is. A report read late, an earlier day
+  or an older open task added above it moves the scroll position by its own height. In the list
+  view only the earlier-day case is held; the list has no row positions to read without the
+  browser, so I left it.
+
+### G7: needs you is the app's rule
+
+`workLanesOf` calls `needsYouKind` for each open lane, with the stranded-message check.
+A lane that waits on the user and holds no open task has no node, so it is one line above the
+graph ("Operator lane waits at a startup screen"), counted in Needs you, and a click opens it.
+
+**One exception, mine:** the two kinds that mean "a coordinator is between turns" (`decision`
+and `coordinator`) are not counted. The tab is read inside the Operator lane, which is between
+turns most of that time, so Needs you would read 1 or more nearly always. It is one function,
+`laneAsks` in `lib/work-lanes.ts`. Operator or the user may want `decision` counted.
+
+### G8
+
+- **Six tabs at 360 px:** the tab row scrolls sideways with no scrollbar and brings the selected
+  tab into it. This is in `CanvasPanel`, so it applies to every lane's panel.
+- **Closing the panel:** the Work tab stays drawn. `SidePanelSlot` drops its children when the
+  close has finished, so nothing is read while the panel is closed.
+- **Failed read:** with earlier reports drawn it says "The reports could not be read again.
+  Those read before are shown."
+- **`.work-scroll`** removed.
+- **Index** `reports_by_project (project_id, id)`, created at every open of the store, so an
+  existing store gets it at the next start. A test opens a store made without it and checks that
+  the headline query's plan uses it and sorts nothing.
+
+### The card and today's data
+
+- A lane with two open tasks: "Its lane holds 2 open tasks. Which one it is on is not recorded:
+  the newest is drawn as the one in progress."
+- A report that no task cites: "no task cites it as #415", in place of "no task yet".
+- A task with no recorded sender: "sender not recorded", never "you". A dispatch the same.
+- A task with no cited report: "no report cited as #N".
+
+### Tests
+
+- Real-component, in `work-panel.test.ts` (48, was 33): the midnight case with the card open; a
+  selected ended node across midnight; the fold of old open tasks; the lane that waits with no
+  open task; the focus after a chip, after a click on the tab's text, in the report view and
+  after each control that removes itself; the time of the last look on `pagehide` and on a hidden
+  window, then a remount; two lanes of one role before and after the terminal ids are swapped;
+  the late report while scrolled up; the three card notes.
+- I took four of the fixes out (the chip's focus, the scroll anchor, the focus put back, the
+  `pagehide` write) and five of the new tests failed, then restored the file.
+- Unit: `work-graph.test.ts` 40 (was 29), `work-lanes.test.ts` 5 (was 3),
+  `work-graph-layout.test.ts` 34, `chat-store.test.ts` 52 (was 51).
+- Typechecks: root, electron main, electron renderer. All pass.
+- Full renderer suite, once, after the last code change: 207 files, 3554 tests, all pass. The
+  Electron suite was not run again; its one touched file (`chat-store.test.ts`) passes.
+
+### Checked in the running app
+
+Isolated instance, own data folder, the reserved port; the test project with three invented
+tasks of 31 Dec added. Operator lane open and stopped at Claude Code's folder-trust prompt, which
+I did not answer. 360 px, default dark and default light.
+
+Seen:
+
+- A new day: the held dispatch of 30 Dec is drawn under 30 Dec above the three rows of 31 Dec,
+  `Show 30 Dec 17`, Needs you 2. `fix-dark-360-new-day.png`.
+- "Operator lane waits at a startup screen" above the graph, counted.
+- The card of a task with no sender, and of a task whose lane was closed.
+- A From chip: the focus was on the card, Escape closed it and the focus went to the node.
+- The report view: after a real click on its text the focus was on the view; Escape went back
+  and the focus was on the card.
+- `Show <day>`: the focus was on a node afterwards.
+- Closing the panel: the tab still held its 27 nodes while the panel left, and was gone after.
+- `pagehide` wrote the time.
+- Design view on: five tabs fit in 324 px. With the row forced to 250 px it scrolled, and the
+  selected last tab was brought into it.
+
+Not seen running:
+
+- **Six tabs.** That needs an image a lane printed, and no lane ran. The row was forced narrow
+  in the page to see the scrolling.
+- Two lanes of one role, a lane with two open tasks, the fold of old open tasks, the late report
+  while scrolled up, the window being hidden. Tests only.
+- Running, needs you and blocked marks, as before: the lanes were not working agents.
+- 426, 603 and 903 px and the four other themes were not looked at again.
+
+### Left as it is
+
+- The merge diamond and the data of commit 8 are unchanged.
+- The Review's note that 10 of 114 tasks name a report without `#`: the card now says what it
+  matched on; reading "report 412" as a citation is not added, because a bare number in a task
+  is often not a report.
