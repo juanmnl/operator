@@ -349,7 +349,7 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
 
 /** `committed` and `uncommitted` say where a file's change is, and a file can have both. */
 interface FileChange { path: string; status: string; added: number; removed: number; committed?: boolean; uncommitted?: boolean; folderFiles?: number }
-export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string; baseMissing?: boolean; noRepo?: boolean; error?: string; moreFiles?: number }
+export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: string; baseMissing?: boolean; noRepo?: boolean; error?: string; moreFiles?: number; changedBack?: number }
 
 // LIMITS OF A DIFF. The renderer gets it as one string and draws it, so without them one generated
 // file, or a dependency folder nobody ignored, makes the window stop. A file past a limit stays in
@@ -565,9 +565,12 @@ async function readDiff(path: string, base?: string): Promise<WorktreeDiff> {
     files.set(file, { path: listed(file), status: '??', added: lines, removed: 0, committed: committed.has(file), uncommitted: true })
   }
 
+  // Committed by the lane, then put back as it was: no change to show, but something to commit.
+  const changedBack = mergeBase ? [...uncommitted].filter((f) => committed.has(f) && !files.has(f)).length : 0
   return {
     branch: branch || undefined, files: [...files.values()].slice(0, DIFF_MAX_FILES), diff: blocks.join('\n'),
     ...(baseMissing ? { baseMissing: true } : {}),
+    ...(changedBack ? { changedBack } : {}),
     ...(total > DIFF_MAX_FILES ? { moreFiles: total - DIFF_MAX_FILES } : {}),
   }
 }

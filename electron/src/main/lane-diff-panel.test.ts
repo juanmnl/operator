@@ -120,6 +120,15 @@ describe('the Diff tab on a real worktree', () => {
     expect(rows()).toEqual(['node_modules/ ?? 150 files', 'src/mine.ts ?? +1'])
   })
 
+  it('says that a committed change was taken back and that this is not committed', async () => {
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    await commitAll(dir, 'work')
+    writeFileSync(join(dir, 'a.txt'), 'one\n')
+    await show()
+    expect(one('[data-diff-empty]')).toContain('No changes')
+    expect(one('[data-diff-note="changed-back"]')).toBe('A committed change to 1 file was taken back, and that is not committed\u00a0yet.')
+  })
+
   it('says when the base cannot be found, and when there is none on record', async () => {
     writeFileSync(join(dir, 'new.txt'), 'n\n')
     await commitAll(dir, 'work')

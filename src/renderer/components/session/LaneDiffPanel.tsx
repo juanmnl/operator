@@ -133,6 +133,11 @@ export function LaneDiffPanel({ lane, path, branch, base, phase, visible, store 
           {base ? `Base ${base} not found: showing uncommitted changes\u00a0only` : 'No base branch on record: showing uncommitted changes\u00a0only'}
         </Note>
       )}
+      {!!diff?.changedBack && (
+        <Note tone="muted" hook="changed-back">
+          {diff.changedBack === 1 ? 'A committed change to 1 file was' : `Committed changes to ${diff.changedBack} files were`}{' taken back, and that is not committed\u00a0yet.'}
+        </Note>
+      )}
       {error && <Note tone="error" hook="error">The changes could not be read: {error}</Note>}
       {!diff && !error && <Empty title="Reading the changes…" />}
       {diff && diff.files.length === 0 && (
@@ -147,10 +152,10 @@ export function LaneDiffPanel({ lane, path, branch, base, phase, visible, store 
   )
 }
 
-function Note({ tone, hook, children }: { tone: 'warning' | 'error'; hook: string; children: ReactNode }) {
+function Note({ tone, hook, children }: { tone: 'warning' | 'error' | 'muted'; hook: string; children: ReactNode }) {
   const style: CSSProperties = {
     flexShrink: 0, padding: 'var(--sp-3) var(--sp-5)', fontSize: 'var(--text-sm)', lineHeight: 1.45, overflowWrap: 'anywhere',
-    color: `var(--color-${tone})`, borderBottom: '1px solid var(--border)',
+    color: tone === 'muted' ? 'var(--fg-muted)' : `var(--color-${tone})`, borderBottom: '1px solid var(--border)',
   }
   return <div data-diff-note={hook} style={style}>{children}</div>
 }

@@ -58,5 +58,5 @@ export function createLaneDiffs(): LaneDiffs {
 /** The same changes. A refresh that found nothing new keeps the old object, so nothing is parsed or
  *  drawn again. */
 export function sameDiff(a: WorktreeDiff, b: WorktreeDiff): boolean {
-  return a.diff === b.diff && a.moreFiles === b.moreFiles && a.baseMissing === b.baseMissing && JSON.stringify(a.files) === JSON.stringify(b.files)
+  return a.diff === b.diff && a.moreFiles === b.moreFiles && a.baseMissing === b.baseMissing && a.changedBack === b.changedBack && JSON.stringify(a.files) === JSON.stringify(b.files)
 }

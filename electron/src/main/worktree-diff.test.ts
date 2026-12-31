@@ -56,12 +56,14 @@ describe('where a change is', () => {
     expect((await worktreeDiff(dir, 'main')).files.map((f) => f.path)).toEqual(['a.txt'])
   })
 
-  it('leaves out a committed change that was taken back and is not committed', async () => {
+  it('leaves out a committed change that was taken back, and counts it while that is not committed', async () => {
     const dir = await lane()
     writeFileSync(join(dir, 'a.txt'), 'changed\n')
     await commitAll(dir, 'work')
     writeFileSync(join(dir, 'a.txt'), 'one\n')
-    expect(await worktreeDiff(dir, 'main')).toMatchObject({ files: [], diff: '' })
+    expect(await worktreeDiff(dir, 'main')).toMatchObject({ files: [], diff: '', changedBack: 1 })
+    await commitAll(dir, 'back')
+    expect((await worktreeDiff(dir, 'main')).changedBack).toBeUndefined()
   })
 
   it('puts a rename that is only staged under its new path', async () => {
