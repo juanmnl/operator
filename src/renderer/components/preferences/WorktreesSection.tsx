@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import type { DevServerProc, ReapEntry, ReapPlan } from '../../../shared/types'
 import { sectionHeader, sectionDesc } from '../settings/PageShell'
-import { canRescue, classLabel, groupWorktrees, isSelectable, pruneSelection, toggleGroup, unsavedConsequence, unsavedLabel } from '../../lib/worktree-groups'
+import { canRescue, classLabel, groupWorktrees, isSelectable, pruneSelection, toggleGroup, unsavedConsequence, unsavedLabel, withUnread } from '../../lib/worktree-groups'
 
 // Every directory under ~/.operator/worktrees, grouped by the repository it came from.
 //
@@ -43,6 +43,8 @@ export function WorktreesSection() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   // 0 = not confirming · 1 = the list is shown · 2 = the unsaved-work confirmation is shown.
   const [removeStep, setRemoveStep] = useState<0 | 1 | 2>(0)
+  // Folders a removal was refused for because git did not say what is in them.
+  const [unread, setUnread] = useState<Set<string>>(new Set())
 
   const load = useCallback((refreshSizes = false) => {
     setError(null)
@@ -76,7 +78,8 @@ export function WorktreesSection() {
     }
   }, [load])
 
-  const chosen = (plan?.entries ?? []).filter((e) => selected.has(e.path) && isSelectable(e))
+  const entries = withUnread(plan?.entries ?? [], unread)
+  const chosen = entries.filter((e) => selected.has(e.path) && isSelectable(e))
   const unsaved = chosen.filter((e) => e.needsUnsavedConfirm)
   const chosenBytes = chosen.reduce((n, e) => n + e.sizeBytes, 0)
 
@@ -89,7 +92,11 @@ export function WorktreesSection() {
         `Removed ${r.removed.length} director${r.removed.length === 1 ? 'y' : 'ies'}.`
         + (r.failed.length ? ` ${r.failed.length} not removed: ${r.failed.map((f) => `${baseName(f.path)} (${f.error})`).join('; ')}` : ''),
       )
-      setSelected(new Set())
+      // Git could not check these: the confirmation is offered for them straight away.
+      const ask = r.failed.filter((f) => f.unread).map((f) => f.path)
+      setUnread((prev) => new Set([...prev, ...ask]))
+      setSelected(new Set(ask))
+      if (ask.length) setRemoveStep(2)
       load()
     } catch (e) {
       setError(String(e))
@@ -116,7 +123,7 @@ export function WorktreesSection() {
     }
   }, [load])
 
-  const groups = groupWorktrees(plan?.entries ?? [])
+  const groups = groupWorktrees(entries)
   const showSize = !!plan && !plan.sizesOmitted
 
   return (

@@ -1,3 +1,5 @@
+import type { SubmoduleCommits } from './submodule-commits'
+
 export type Severity = 'low' | 'medium' | 'high'
 
 /** Claude Code's reasoning-effort ladder, ascending. Two things about it are load-bearing:
@@ -415,6 +417,8 @@ export interface ReapEntry {
   rescuedTo?: string
   /** Commits on HEAD that no other local branch and no remote contains; absent when unknown. */
   unsavedCommits?: number
+  /** Submodules with commits that are on no remote; removing the directory deletes them. */
+  submoduleCommits?: SubmoduleCommits[]
   unsavedKnown: boolean
   /** Removing it needs the second confirmation: unsaved work, git could not tell, or it is deleted
    *  without git. */
@@ -724,6 +728,14 @@ export interface DispatchRecord {
   /** The resolved target lane; absent when the role didn't match (→ unassigned). */
   toRoleId?: string
   task: string
+  /** The task this dispatch created, or will create when it is approved, retried or routed. Kept so
+   *  that each of those delivers the same task, under the ref the lane may already have read. Absent
+   *  on a reply, and on every record stored before the field. */
+  taskId?: string
+  /** The sender carried this dispatch itself, over the session bus, and `task` is only its first line:
+   *  the whole text is on the task `taskId`. Operator typed nothing, so a typed message is never matched
+   *  to this record by its text. Absent once a retry has Operator type it. */
+  overBus?: true
   /** Set when this record is the DELIVERY of a lane's `OPERATOR-REPLY` rather than a dispatch of
    *  its own: the reply's content-hash id. The reply itself already lives in chat.db; this record
    *  exists only to say what happened when we tried to hand it to the addressee, and the channel
@@ -1136,6 +1148,8 @@ export interface WorktreeStatus {
   branch?: string
   changes: number
   valid: boolean
+  /** Submodules with commits that are on no remote; null when git could not say. */
+  submoduleCommits?: SubmoduleCommits[] | null
 }
 
 export interface FileChange {
@@ -1407,6 +1421,13 @@ export interface ArtifactReport {
   deliveredAt?: string | null
   /** When someone OPENED it. The only signal in the system that a report was read. */
   ackedAt?: string | null
+  /** The branch and commit of the lane's own folder when it reported, read by Operator. No branch when
+   *  HEAD was detached; neither outside a repository, or on a report filed before 2026-12-31. A lane that
+   *  worked in another folder than its own is stamped with its own. */
+  branch?: string | null
+  head?: string | null
+  /** The result of a review, when the lane gave one. */
+  verdict?: 'pass' | 'changes' | null
 }
 
 /** A report without its text, for the Work tab (lib/work-graph). `headline` is the first line of

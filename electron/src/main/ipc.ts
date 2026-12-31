@@ -339,7 +339,7 @@ export function registerIpc(d: Deps): void {
     // the directory orphaned with nothing anywhere that could resume it. The intent is written to
     // `worktree-pending.json` before the attempt, so boot and quit retry what never finished.
     worktreeRemove: async (path, sourceRoot) => {
-      try { await removeWorktreeDurably(String(path), String(sourceRoot)); return { ok: true } } catch (e) { return { ok: false, error: String(e) } }
+      try { await removeWorktreeDurably(String(path), String(sourceRoot)); return { ok: true } } catch (e) { return { ok: false, error: String(e), left: e instanceof wt.UnsavedWorkError ? e.left : undefined } }
     },
     // Read-only. Returns the classification of every directory under `~/.operator/worktrees`
     // with sizes, for the Settings list. Sizes are one `du` over the root's children — skipped
@@ -445,6 +445,10 @@ export function registerIpc(d: Deps): void {
       return { removed: result.removed, failed: result.failed, bytesFreed: result.bytesFreed, dryRun: result.dryRun, plan: result.plan }
     },
     worktreeDiff: (path, base) => wt.worktreeDiff(path, base),
+    workMergedHeads: async (projectId, heads) => {
+      const project = (await store.loadProjects()).find((p) => (p as { id?: unknown })?.id === projectId) as { path?: unknown } | undefined
+      return typeof project?.path === 'string' && Array.isArray(heads) ? wt.mergedHeads(project.path, heads) : { merged: {} }
+    },
     worktreeCommit: async (path, message) => {
       try { return { ok: true, sha: await wt.commitAll(path, message) } } catch (e) { return { ok: false, error: String(e) } }
     },
@@ -467,7 +471,7 @@ export function registerIpc(d: Deps): void {
     projectIdentity: async (path) => {
       const missing = !(await wt.pathExists(path))
       if (missing) return { dirty: 0, missing: true }
-      const info = await wt.worktreeStatus(path)
+      const info = await wt.folderStatus(path)
       return { branch: info.branch, dirty: info.changes, missing: false }
     },
 

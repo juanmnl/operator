@@ -8,9 +8,10 @@
 // - replies from other lanes, typed by the OPERATOR-REPLY path or sent over the bus by
 //   `mcp__operator__reply`, which start `[Operator · reply from X] `.
 // The common case is exactly the one that must not cancel: Code releases, the coordinator merges
-// and says "merged, thanks". Everything else counts as work: a person typing, a dispatch (typed
-// bare on the sentinel path, `[Operator · message from X] ` over the bus), and any message whose
-// origin is unknown, which errs toward keeping the lane.
+// and says "merged, thanks". Everything else counts as work: a person typing, a task handed over by
+// Operator (`[Operator · message from X · task 3f9a2c1d] `, `[Operator · task 3f9a2c1d] `, or without
+// the ref from a build before 2026-12-30), and any message whose origin is unknown, which errs toward
+// keeping the lane.
 
 /** The prefix a delivered REPLY carries. Distinct from a dispatch's `[Operator · message from X] `
  *  (lib/agent-delivery `deliveryPrefix`) so the receiving side can tell the two apart. */
@@ -19,6 +20,12 @@ export function replyPrefix(fromLabel: string): string {
 }
 
 export const NOTICE_PREFIX = '[Operator] '
+
+/** A task without the header that carries its ref (lib/agent-delivery `taskMessage`). The transcript
+ *  takes a lane's summary from its first prompt, and shows the task there, not the header. */
+export function withoutTaskHeader(text: string): string {
+  return text.replace(/^\s*\[Operator · (?:message from [^\]\n]* · )?task [0-9a-z]{1,8}\] /, '')
+}
 
 /** The message inside Claude Code's cross-session wrapper, or the text unchanged. A bus message
  *  reaches a lane as `<cross-session-message from=…>…</cross-session-message>`, in a queue record

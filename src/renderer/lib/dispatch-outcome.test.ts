@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { DispatchRecord, OwedSubmission, SkippedDirective } from '../../shared/types'
-import { canDismissDispatch, chipForOutcome, needsHuman, waitingCounts, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded, skippedDirectiveRecord, findDispatch, replyRecorded, withOutcome, skipLogged, HELD_LOST_NOTE, type ChipTone } from './dispatch-outcome'
+import { canDismissDispatch, chipForOutcome, needsHuman, waitingCounts, flipHeld, settleUnreturnedHeld, splitOwed, wakeOrEnded, skippedDirectiveRecord, findDispatch, replyRecorded, withOutcome, skipLogged, logRecord, wasTypedAs, withWholeText, HELD_LOST_NOTE, type ChipTone } from './dispatch-outcome'
+import { busRecord } from './comms'
 
 // Ported from `project-channel.test.ts`, which was deleted whole with the channel. The claim at
 // the time — "every describe tests a function that no longer exists" — was wrong about this one
@@ -249,5 +250,42 @@ describe('a stale record and the same directive sent again live', () => {
     const records = [skippedDirectiveRecord(skip('dispatch'), 'qa', now)]
     expect(skipLogged(records, 'dir1')).toBe(true)
     expect(skipLogged([{ id: 'dir1', at: now, task: 'fix it', outcome: 'sent' }], 'dir1')).toBe(false)
+  })
+})
+
+describe('a dispatch its sender carried over the bus', () => {
+  const at = '2026-12-31T10:00:00.000Z'
+  const bus = (n: number, task = 'Fix it\n\nwith all the detail'): DispatchRecord => busRecord({ id: `bus-${n}`, at, fromRoleId: 'operator', toRoleId: 'code', task, taskId: `t${n}` })
+  const typed = (n: number): DispatchRecord => ({ id: `d${n}`, at, toRoleId: 'code', task: 'Fix it', replyId: `d${n}`, outcome: 'sent' })
+
+  it('is logged by its first line, and a long line is cut', () => {
+    expect(bus(1)).toEqual({ id: 'bus-1', at, fromRoleId: 'operator', toRoleId: 'code', task: 'Fix it', taskId: 't1', outcome: 'sent', overBus: true })
+    expect(bus(1, 'x'.repeat(900)).task).toHaveLength(200)
+  })
+
+  it('is never taken for a message Operator typed', () => {
+    expect(wasTypedAs(bus(1, 'Fix it'), 'Please: Fix it')).toBe(false)
+    expect(wasTypedAs(typed(1), 'Please: Fix it')).toBe(true)
+    // The older, typed one is held, not the newer one with the same text.
+    expect(flipHeld([typed(1), bus(2, 'Fix it')], 'Fix it', 'code', true)!.map((d) => d.outcome)).toEqual(['held', 'sent'])
+  })
+
+  it('does not push the records Operator delivers out of the log, nor they it', () => {
+    let log: DispatchRecord[] = [typed(0), bus(0)]
+    for (let n = 1; n <= 250; n++) log = logRecord(log, bus(n))
+    expect(replyRecorded(log, 'd0')).toBe(true)
+    expect(log.filter((d) => d.overBus).map((d) => d.id)).toEqual(Array.from({ length: 100 }, (_, i) => `bus-${i + 151}`))
+    for (let n = 1; n <= 100; n++) log = logRecord(log, typed(n))
+    expect(log).toHaveLength(200)
+    expect(replyRecorded(log, 'd0')).toBe(false)
+    expect(replyRecorded(log, 'd1')).toBe(true)
+    expect(logRecord(undefined, typed(1))).toEqual([typed(1)])
+  })
+
+  it('is delivered again with the whole text of its task, and not at all once that is gone', () => {
+    const task = { id: 't1', text: 'Fix it\n\nwith all the detail', status: 'abandoned' as const, createdAt: at }
+    expect(withWholeText(bus(1), [task])).toEqual({ id: 'bus-1', at, fromRoleId: 'operator', toRoleId: 'code', task: task.text, taskId: 't1', outcome: 'sent' })
+    expect(withWholeText(bus(1), [])).toBeUndefined()
+    expect(withWholeText(typed(1), undefined)).toEqual(typed(1))
   })
 })

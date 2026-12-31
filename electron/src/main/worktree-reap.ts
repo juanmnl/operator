@@ -28,9 +28,10 @@ import { basename, dirname, join, resolve as resolvePath } from 'node:path'
 import { promisify } from 'node:util'
 import { loadProjects, operatorDir } from './store'
 import type { WorktreeQuickEntry } from '../../../src/shared/types'
+import { submoduleCommitCount, submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import {
   appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, gitEnv, provePairing, regularFile,
-  removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unsavedStatus, type FileReader, type Provenance,
+  removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unpushedInSubmodules, unsavedStatus, UnsavedWorkError, type FileReader, type Provenance,
 } from './worktree'
 
 // Moved to worktree.ts (removal needs them, and worktree.ts cannot import this module); re-exported
@@ -129,6 +130,9 @@ export interface WorktreeFacts {
   /** Commits on HEAD not reachable from any OTHER local branch or any remote-tracking branch.
    *  `undefined` when git could not answer. */
   unsavedCommits?: number
+  /** Submodules with commits that are on no remote (`unpushedInSubmodules`), which go with the
+   *  directory. `null` when git could not answer. */
+  submoduleCommits?: SubmoduleCommits[] | null
   /** The source repo named by provenance, or failing that by the directory's own `.git` pointer.
    *  A hint for grouping and for choosing the removal path — never attribution. */
   sourceRepoHint?: string
@@ -181,7 +185,8 @@ export interface ReapEntry {
   /** Its unsaved work was rescued to this directory and has not changed since. */
   rescuedTo?: string
   unsavedCommits?: number
-  /** Git answered both unsaved-work questions. */
+  submoduleCommits?: SubmoduleCommits[]
+  /** Git answered every unsaved-work question. */
   unsavedKnown: boolean
   /** Manual removal needs the second confirmation: unsaved work, git could not tell, or git does
    *  not vouch for it as a worktree so it is deleted as a plain directory. */
@@ -284,7 +289,13 @@ function describe(cls: ReapClass, f: WorktreeFacts): string {
     case 'live-claimed': return `A lane is open here (${f.liveTerminalId}).`
     case 'merged-clean': return f.uncommittedCount === undefined
       ? 'Merged, but git could not say whether it has uncommitted files — select it to remove it, with confirmation.'
-      : 'Merged and clean — safe to remove; the branch is kept.'
+      : f.unsavedCommits === undefined
+        ? 'Merged, but git could not say whether it has commits that exist only here — select it to remove it, with confirmation.'
+        : f.submoduleCommits === null
+          ? 'Merged, but git could not say whether its submodules have commits that are on no remote — select it to remove it, with confirmation.'
+          : f.submoduleCommits?.length
+            ? `Merged, but it has ${submoduleCommitsText(f.submoduleCommits)}, and removing it deletes them — select it to remove it, with confirmation.`
+            : 'Merged and clean — safe to remove; the branch is kept.'
     case 'merged-dirty': return f.dirtIsNonWork
       ? 'Merged; its only uncommitted files are copies of files that exist elsewhere, or a node_modules link — select it to remove it.'
       : 'Merged, with uncommitted changes — not removed automatically; select it to remove it, with confirmation.'
@@ -316,15 +327,16 @@ function isAuto(cls: ReapClass, f: WorktreeFacts): boolean {
   // Merged and clean, and no unsaved work by the user's definition. A merged branch's commits are
   // on the default branch already; the check is here so the tier cannot drift from the rule.
   // A failed `git status` leaves `dirty` false and the count undefined; that is unknown, not clean.
-  return cls === 'merged-clean' && f.uncommittedCount !== undefined && !unsavedWorkOf(f).any
+  return cls === 'merged-clean' && !needsUnsavedConfirm(unsavedWorkOf(f))
 }
 
 export interface UnsavedWork {
   uncommitted?: number
   unsavedCommits?: number
-  /** Git answered both questions. */
+  submoduleCommits?: SubmoduleCommits[]
+  /** Git answered every question. */
   known: boolean
-  /** Uncommitted files or unsaved commits exist. */
+  /** Uncommitted files or unsaved commits exist, in a submodule too. */
   any: boolean
   /** The uncommitted files are all provably not work, so they are not counted in `any`. */
   uncommittedIsNonWork?: boolean
@@ -334,6 +346,7 @@ export interface UnsavedWork {
 
 /** WHAT WOULD BE LOST. The user's rule: uncommitted changes, or commits not reachable from another
  *  branch or a remote, count as unsaved. A directory git cannot read is UNKNOWN, never "none".
+ *  Commits in a submodule count when no remote has them, also after a rescue, which does not copy them.
  *
  *  Uncommitted files that are PROVABLY not work do not count (`dirtIsNonWork`): a copy of a file
  *  that exists byte for byte somewhere else loses nothing when this directory goes. A TRACKED file
@@ -341,13 +354,15 @@ export interface UnsavedWork {
 export function unsavedWorkOf(f: WorktreeFacts): UnsavedWork {
   if (!f.gitValid) return { known: false, any: false }
   const uncommitted = f.uncommittedCount
-  const known = uncommitted !== undefined && f.unsavedCommits !== undefined
+  const known = uncommitted !== undefined && f.unsavedCommits !== undefined && f.submoduleCommits !== null
+  const inSubmodules = f.submoduleCommits?.length ? f.submoduleCommits : undefined
   const nonWork = !!f.dirtIsNonWork && (uncommitted ?? 0) > 0
   // Rescued and unchanged since: every file and commit that would be lost has a copy under
   // ~/.operator/rescued, so nothing here is the only copy any more.
-  const any = !f.rescuedTo && ((nonWork ? 0 : uncommitted ?? (f.dirty ? 1 : 0)) > 0 || (f.unsavedCommits ?? 0) > 0)
+  const any = !!inSubmodules || !f.rescuedTo && ((nonWork ? 0 : uncommitted ?? (f.dirty ? 1 : 0)) > 0 || (f.unsavedCommits ?? 0) > 0)
   return {
     uncommitted, unsavedCommits: f.unsavedCommits, known, any,
+    ...(inSubmodules ? { submoduleCommits: inSubmodules } : {}),
     ...(nonWork ? { uncommittedIsNonWork: true } : {}),
     ...(f.rescuedTo ? { rescuedTo: f.rescuedTo } : {}),
   }
@@ -397,6 +412,7 @@ export function reapPlanFrom(facts: readonly WorktreeFacts[], sizesOmitted = fal
       uncommittedIsNonWork: unsaved.uncommittedIsNonWork,
       rescuedTo: unsaved.rescuedTo,
       unsavedCommits: unsaved.unsavedCommits,
+      submoduleCommits: unsaved.submoduleCommits,
       unsavedKnown: unsaved.known,
       needsUnsavedConfirm: entryNeedsConfirm(f),
       removedWithoutGit: !gitRepoFor(f),
@@ -867,6 +883,7 @@ export async function gatherFacts(opts: { withSizes?: boolean; refreshSizes?: bo
     const gitValid = head != null
     const branch = gitValid ? (await git(path, ['rev-parse', '--abbrev-ref', 'HEAD'])) ?? undefined : undefined
     const status = gitValid ? await git(path, unsavedStatus()) : null
+    const submoduleCommits = gitValid ? await unpushedInSubmodules(adminEntry ?? join(path, '.git')).catch(() => null) : null
     let unsavedCommits: number | undefined
     let headAt: number | undefined
     if (gitValid) {
@@ -902,11 +919,7 @@ export async function gatherFacts(opts: { withSizes?: boolean; refreshSizes?: bo
 
     // Only asked of a dirty tree: a clean one has nothing to excuse.
     const nonWork = gitValid && status ? await dirtIsNonWork(path, sourceRepoExists ? sourceRepo : undefined) : false
-    // A rescue covers the work as it was when copied. Anything changed since (a new edit, a new
-    // commit, a file rewritten) changes the fingerprint, and the work counts as unsaved again.
-    const rescue = rescues.get(path)
-    const rescuedTo = gitValid && rescue && existsSync(rescue.dir) && (await workFingerprint(path, branch)) === rescue.fingerprint
-      ? rescue.dir : undefined
+    const rescuedTo = gitValid ? await rescuedNow(path, branch, rescues) : undefined
 
     const activity = [prov?.createdAt, headAt, lastActive.get(path)].filter((n): n is number => typeof n === 'number')
     return {
@@ -919,6 +932,7 @@ export async function gatherFacts(opts: { withSizes?: boolean; refreshSizes?: bo
       dirtIsNonWork: nonWork || undefined,
       rescuedTo,
       unsavedCommits,
+      submoduleCommits,
       sourceRepoHint: sourceRepo,
       orphaned: !!(sourceRepo && sourceRepoExists && adminEntry && !registered && !existsSync(adminEntry)),
       lastActivityAt: activity.length ? Math.max(...activity) : undefined,
@@ -1114,7 +1128,9 @@ async function liveClaimNow(path: string): Promise<string | undefined> {
   return undefined
 }
 
-export interface RemoveSelectedResult { removed: string[]; failed: Array<{ path: string; error: string }> }
+/** `unread`: refused because git could not say what is in it, which the user can confirm. The removal
+ *  gives git 30 s and the overview does not, so a folder can be clean there and refused here. */
+export interface RemoveSelectedResult { removed: string[]; failed: Array<{ path: string; error: string; unread?: boolean }> }
 
 /** Remove directories the user picked in Settings. Facts are gathered AGAIN here rather than
  *  trusted from the page, so a lane opened since the page loaded, or work written since, is seen.
@@ -1132,13 +1148,13 @@ export async function removeSelected(paths: readonly string[], confirmedUnsaved:
       const claim = await liveClaimNow(path)
       if (claim) throw new Error(`Refused: ${claim}.`)
       if (decision.kind === 'git') {
-        await removeWorktreeDurably(path, decision.sourceRepo, { branch: f.branch, reason: 'removed from Settings', unreadOk: confirmed.has(path) })
+        await removeWorktreeDurably(path, decision.sourceRepo, { branch: f.branch, reason: 'removed from Settings', lossConfirmed: confirmed.has(path) })
       } else {
         await removePlainDirectory(path)
       }
       result.removed.push(path)
     } catch (e) {
-      result.failed.push({ path, error: e instanceof Error ? e.message : String(e) })
+      result.failed.push({ path, error: e instanceof Error ? e.message : String(e), ...(e instanceof UnsavedWorkError && e.unread ? { unread: true } : {}) })
     }
   }
   return result
@@ -1194,6 +1210,23 @@ export async function workFingerprint(path: string, branch: string | undefined):
   return createHash('sha256').update([head, status, diff, blobs, commits].join('\0')).digest('hex')
 }
 
+/** Where the work in `path` was rescued to. A rescue covers the work as it was when copied. Anything
+ *  changed since (a new edit, a new commit, a file rewritten) changes the fingerprint, and the work
+ *  counts as unsaved again. */
+async function rescuedNow(path: string, branch: string | undefined, rescues: ReadonlyMap<string, RescueRecord>): Promise<string | undefined> {
+  const rescue = rescues.get(path)
+  return rescue && existsSync(rescue.dir) && (await workFingerprint(path, branch)) === rescue.fingerprint ? rescue.dir : undefined
+}
+
+/** Every uncommitted change in `path` exists somewhere else too: copies of files the source checkout
+ *  or the default branch has, or work that was rescued. The two cases `unsavedWorkOf` does not count,
+ *  asked again when the folder is about to go. */
+async function savedElsewhere(path: string, sourceRepo: string): Promise<boolean> {
+  if (await dirtIsNonWork(path, sourceRepo)) return true
+  const branch = (await git(path, ['rev-parse', '--abbrev-ref', 'HEAD'])) ?? undefined
+  return !!await rescuedNow(path, branch, await loadRescues())
+}
+
 export interface RescueResult {
   dir: string
   /** Uncommitted and untracked files copied. */
@@ -1204,8 +1237,8 @@ export interface RescueResult {
    *  while it was being copied, or when something could not be copied (see `skipped`): the copy is
    *  kept, but it does not stand in for the work. */
   preserved: boolean
-  /** Status entries that are directories (a dirty submodule, a nested repository) and were NOT
-   *  copied. Any of these means the rescue is not a complete copy (Review finding 7). */
+  /** Status entries that are directories (a dirty submodule, a nested repository), and submodules
+   *  with commits that are on no remote. They were NOT copied. Any of these means the rescue is not a complete copy (Review finding 7). */
   skipped: string[]
 }
 
@@ -1223,6 +1256,7 @@ export async function rescueWorktree(path: string, now = new Date()): Promise<Re
   const f = (await gatherFacts({ only: [path] }))[0]
   if (!f) throw new Error(`${path} is not a directory under the worktree root.`)
   if (!f.gitValid) throw new Error('git cannot read it, so there is no status or diff to rescue from.')
+  if (!f.submoduleCommits) throw new Error('git could not report what is unsaved in its submodules.')
   const before = await workFingerprint(path, f.branch)
   const status = await gitRaw(path, [...unsavedStatus('all'), '-z'])
   const diff = await gitRaw(path, WORK_DIFF)
@@ -1245,6 +1279,7 @@ export async function rescueWorktree(path: string, now = new Date()): Promise<Re
     else { skipped.push(e.path); continue }
     copied.push(e.path)
   }
+  skipped.push(...f.submoduleCommits.map((s) => s.name).filter((name) => !skipped.includes(name)))
   await writeFile(join(dir, 'changes.patch'), diff)
 
   const commits = unsaved.split('\n').filter(Boolean).length
@@ -1378,7 +1413,7 @@ export async function drainPending(dryRun: boolean, which: (e: PendingRemoval) =
       continue
     }
     try {
-      await removeWorktree(entry.path, entry.sourceRepo)
+      await removeWorktree(entry.path, entry.sourceRepo, { savedElsewhere: () => savedElsewhere(entry.path, entry.sourceRepo) })
       await clearPending(entry.path)
       removed.push(entry.path)
     } catch (e) {
@@ -1554,7 +1589,7 @@ export async function reapOnQuit(armed = AUTO_REAP_ON_TRIGGERS): Promise<void> {
 export async function removeWorktreeDurably(
   path: string,
   sourceRepo: string,
-  opts: { branch?: string; reason?: string; unreadOk?: boolean } = {},
+  opts: { branch?: string; reason?: string; lossConfirmed?: boolean } = {},
 ): Promise<void> {
   await queueRemoval({
     path,
@@ -1564,7 +1599,7 @@ export async function removeWorktreeDurably(
     reason: opts.reason ?? 'lane close',
   })
   try {
-    await removeWorktree(path, sourceRepo, { unreadOk: opts.unreadOk })
+    await removeWorktree(path, sourceRepo, { lossConfirmed: opts.lossConfirmed, savedElsewhere: () => savedElsewhere(path, sourceRepo) })
   } catch (e) {
     // ALREADY GONE IS DONE. A lane released with `worktree_done` is removed by main when its pty
     // exits, and the renderer's close path asks for the same removal moments later; whichever
@@ -1631,18 +1666,29 @@ export function worktreeDoneVerdict(laneCwd: string | undefined, f: WorktreeFact
       ].join('\n'),
     }
   }
-  return { ok: true, path: f.path, branch: f.branch, sourceRepo: f.provenance.sourceRepo }
+  if (!f.submoduleCommits?.length && f.submoduleCommits !== null) {
+    return { ok: true, path: f.path, branch: f.branch, sourceRepo: f.provenance.sourceRepo }
+  }
+  return {
+    ok: false,
+    message: f.submoduleCommits
+      ? `Not released: ${laneCwd} (branch ${f.branch}) has ${submoduleCommitsText(f.submoduleCommits)}. A submodule's repository is removed with the worktree, so ${submoduleCommitCount(f.submoduleCommits) === 1 ? 'it' : 'they'} would be lost. `
+        + `If your task allows it, push ${submoduleCommitCount(f.submoduleCommits) === 1 ? 'it' : 'them'} from the submodule and call worktree_done again; if not, call mcp__operator__report, say so, and do not call worktree_done. ${nothing}`
+      : `git could not say whether the submodules in ${laneCwd} have commits that are on no remote, so it will not be removed. Call mcp__operator__report instead. ${nothing}`,
+  }
 }
 
 /** THE RULE FOR THIS TOOL, and for its exit re-check only (user decision, 2026-09-16). Removal is
  *  blocked by what the removal would LOSE: uncommitted files, a tree git cannot read, or a detached
- *  HEAD (its commits are on no branch). Commits that exist only on the lane's own branch do not
+ *  HEAD (its commits are on no branch), and commits in a submodule that no remote has. Commits that exist only on the lane's own branch do not
  *  block it, because the branch is kept. Settings and the reaper keep the stricter
  *  `unsavedWorkOf` rule, where such commits count as unsaved. `null` = nothing blocks. */
 export function releaseBlocker(f: WorktreeFacts): string | null {
   if (!f.gitValid || f.uncommittedCount === undefined) return 'git could not say whether it has uncommitted files'
   if (!f.branch || f.branch === 'HEAD') return 'HEAD is detached, so no branch would keep its commits'
   if (f.uncommittedCount > 0) return `${f.uncommittedCount} uncommitted file(s) at exit`
+  if (f.submoduleCommits === null) return 'git could not say whether its submodules have commits that are on no remote'
+  if (f.submoduleCommits?.length) return submoduleCommitsText(f.submoduleCommits)
   return null
 }
 

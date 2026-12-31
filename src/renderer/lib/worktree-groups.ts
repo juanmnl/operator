@@ -1,4 +1,5 @@
 import type { ReapClass, ReapEntry } from '../../shared/types'
+import { submoduleCommitsText } from '../../shared/submodule-commits'
 
 // The Worktrees page, grouped by the repository each directory came from. Pure, so the grouping
 // and the selection rules are testable without rendering the page.
@@ -72,10 +73,16 @@ export function unsavedLabel(e: ReapEntry): string {
     const n = `${e.unsavedCommits} commit${e.unsavedCommits === 1 ? '' : 's'}`
     parts.push(isDetached(e) ? `${n} on a detached HEAD, on no branch` : `${n} on no other branch or remote`)
   }
+  if (e.submoduleCommits) parts.push(submoduleCommitsText(e.submoduleCommits))
   if (e.removedWithoutGit) parts.push('git does not recognise it as a worktree')
   if (e.rescuedTo && parts.length) parts.push(`rescued to ${e.rescuedTo.replace(/^.*\/\.operator\//, '~/.operator/')}`)
   return parts.length ? parts.join(' · ') : 'No unsaved work'
 }
+
+/** The rows after a removal that git could not check: those folders now need the confirmation, also
+ *  when the overview had read them as clean (it waits longer for git). */
+export const withUnread = (entries: readonly ReapEntry[], unread: ReadonlySet<string>): ReapEntry[] =>
+  entries.map((e) => (unread.has(e.path) ? { ...e, unsavedKnown: false, needsUnsavedConfirm: true } : e))
 
 /** Rescue is offered where it can stand in for the work: git can read the folder and name what is
  *  unsaved, nothing is open in it, and it has not already been rescued as it is now. */
@@ -93,6 +100,7 @@ export function unsavedConsequence(rows: readonly ReapEntry[]): string {
   if (detached.length) {
     out.push(`${detached.length === 1 ? 'One folder has' : `${detached.length} folders have`} commits on a detached HEAD, on no branch. Those commits will be lost.`)
   }
+  if (rows.some((r) => r.submoduleCommits)) out.push('Commits in a submodule that are on no remote will be lost.')
   const unknown = rows.filter((r) => !r.unsavedKnown || r.removedWithoutGit)
   if (unknown.length) {
     out.push(`Git cannot say what ${unknown.length === 1 ? 'one folder holds' : `${unknown.length} folders hold`}; ${unknown.length === 1 ? 'it is' : 'they are'} deleted outright, and anything not already on a branch is lost.`)
@@ -117,6 +125,8 @@ const CLASS_LABEL: Record<ReapClass, string> = {
  *  claimed to be a leftover (Review finding 2). */
 export function classLabel(e: ReapEntry): string {
   if (e.cls === 'debris' && !e.auto) return 'Small folder, not a worktree'
+  // Clean is said only when git answered, and the row beside it names no unsaved work.
+  if (e.cls === 'merged-clean' && (!e.unsavedKnown || e.submoduleCommits)) return 'Merged'
   // Merged by patch is a NOTE on the class, never a replacement for it (Review finding 8): on a live
   // or unattributed row the class is the reason it cannot be removed. Only "Not merged", which it
   // contradicts, gives way.
