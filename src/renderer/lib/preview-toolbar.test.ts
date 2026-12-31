@@ -112,30 +112,41 @@ describe('fitBar', () => {
     for (const width of [426, 603]) expect(at(width, { ...e, source: 'electron' })).toEqual([2, 'reload window shot source', 'modes view overlays', '', ''])
   })
 
+  // These two walk every width for every case, about 13 000 fits each. The checks are plain
+  // comparisons that collect what is wrong, with one assertion a case: an assertion for every width
+  // took 2.7 s alone and 7.3 s under load, over the 5 s limit (Review #6494 P7).
   it('every control is in exactly one place, at every width', () => {
+    const IN_MORE = ['source', 'back', 'forward', 'shot', 'open', 'root']
     for (const c of cases) {
+      const want = every(c).slice().sort().join(' ')
+      const problems: string[] = []
       for (let width = 300; width <= 1300; width++) {
         const f = fitBar({ ...c, width })
         const placed = [...f.address, ...f.tools, ...f.more, ...f.band]
-        expect(new Set(placed).size, `${width}: twice`).toBe(placed.length)
+        if (new Set(placed).size !== placed.length) problems.push(`${width}: twice`)
         // The readout is text about the chosen width: when it does not fit it is nowhere else.
-        expect([...placed].sort(), `${width}`).toEqual([...every(c), ...(f.tools.includes('readout') ? ['readout' as const] : [])].sort())
+        if (placed.filter((k) => k !== 'readout').sort().join(' ') !== want) problems.push(`${width}: ${placed.join(' ')}`)
         // Only address controls are in More, and only Grid and Redlines are left to the band.
-        for (const k of f.more) expect(['source', 'back', 'forward', 'shot', 'open', 'root'], `${width}: ${k} in More`).toContain(k)
-        for (const k of f.band) expect(k, `${width}`).toBe('overlays')
+        for (const k of f.more) if (!IN_MORE.includes(k)) problems.push(`${width}: ${k} in More`)
+        for (const k of f.band) if (k !== 'overlays') problems.push(`${width}: ${k} left to the band`)
       }
+      expect(problems).toEqual([])
     }
   })
 
   it('the pointer modes and View never move, and the path or the window chip never gets less than its minimum', () => {
     for (const c of cases) {
       const min = c.source === 'web' ? PATH_MIN_W : WINDOW_CHIP_MIN_W
+      const first = c.source === 'web' ? 'reload chip path' : 'reload window'
+      const tools = c.modes ? 'modes view' : 'view'
+      const problems: string[] = []
       for (let width = 360; width <= 1300; width++) {
         const f = fitBar({ ...c, width })
-        expect(f.flexW, `${width}`).toBeGreaterThanOrEqual(min)
-        expect(f.address.slice(0, c.source === 'web' ? 3 : 2), `${width}`).toEqual(c.source === 'web' ? ['reload', 'chip', 'path'] : ['reload', 'window'])
-        expect(f.tools.slice(0, c.modes ? 2 : 1), `${width}`).toEqual(c.modes ? ['modes', 'view'] : ['view'])
+        if (!(f.flexW >= min)) problems.push(`${width}: ${f.flexW} px`)
+        if (f.address.slice(0, c.source === 'web' ? 3 : 2).join(' ') !== first) problems.push(`${width}: ${f.address.join(' ')}`)
+        if (f.tools.slice(0, c.modes ? 2 : 1).join(' ') !== tools) problems.push(`${width}: ${f.tools.join(' ')}`)
       }
+      expect(problems).toEqual([])
     }
   })
 
