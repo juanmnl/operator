@@ -189,6 +189,78 @@ describe('a folder with another repository that holds something of its own', () 
     expect(existsSync(at)).toBe(true)
   })
 
+  // Review #6562 X2: the confirmation said "no commits of its own" about a commit that went with both.
+  describe('and a remote that goes with the folder', () => {
+    const pushed = (clone: string) => { commitIn(clone); git(clone, 'push', '-q', 'origin', 'HEAD:refs/heads/mine'); git(clone, 'fetch', '-q') }
+    const inside = (...at: string[]) => join(lane, 'out', ...at)
+    beforeEach(async () => { await newLane(); mkdirSync(inside()) })
+    const kept = async (why = 'on no remote outside the folder') => {
+      expect((await entry()).blocked).toContain(why)
+      expect((await wt.worktreeStatus(lane, true)).inside?.blocked).toContain(why)
+      expect((await reap.removeSelected([lane], [lane])).removed).toEqual([])
+    }
+
+    it.each([['by its path', (p: string) => p], ['by a relative path', () => '../remote.git'], ['as a file address', (p: string) => `file://${p}`]])('is refused also when confirmed, %s', async (_, address) => {
+      git(inside(), 'init', '-q', '--bare', 'remote.git')
+      const work = inside('work')
+      git(inside(), 'clone', '-q', inside('remote.git'), work)
+      git(work, 'remote', 'set-url', 'origin', address(inside('remote.git')))
+      pushed(work)
+      await kept('with 1 commit that is on no remote outside the folder')
+    })
+
+    it('is refused when commits are pushed to a second address inside', async () => {
+      const clone = cloneInside()
+      git(inside(), 'init', '-q', '--bare', 'remote.git')
+      git(clone, 'config', 'remote.origin.pushurl', inside('remote.git'))
+      commitIn(clone)
+      git(clone, 'push', '-q', 'origin', 'HEAD:refs/heads/mine')
+      await kept()
+    })
+
+    it('is refused for a submodule of the checkout that has such a remote', async () => {
+      git(inside(), 'clone', '-q', '--bare', lib!, 'remote.git')
+      const clone = cloneInside()
+      git(clone, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inside('remote.git'), 'sub')
+      git(clone, 'commit', '-qm', 'sub')
+      git(clone, 'push', '-q', 'origin', 'HEAD:refs/heads/with-inner')
+      git(clone, 'fetch', '-q')
+      await kept()
+    })
+
+    it('is refused as SwiftPM makes them: a mirror, and a checkout that has only the mirror as its remote', async () => {
+      cloneInside(join('out', 'unused'))
+      rmSync(inside('unused'), { recursive: true })
+      mkdirSync(inside('repositories')); mkdirSync(inside('checkouts'))
+      git(inside(), 'clone', '-q', '--mirror', lib!, inside('repositories', 'lib-1'))
+      git(inside(), 'clone', '-q', '--shared', '--no-checkout', inside('repositories', 'lib-1'), inside('checkouts', 'lib'))
+      git(inside('checkouts', 'lib'), 'checkout', '-q', 'v1')
+      for (const [k, v] of [['core.fsmonitor', 'false'], ['core.longpaths', 'true']]) git(inside('checkouts', 'lib'), 'config', k, v)
+      await kept()
+    })
+
+    it('goes with the confirmation when the remote inside has every commit from one outside', async () => {
+      git(inside(), 'clone', '-q', repo, 'first')
+      git(inside(), 'clone', '-q', inside('first'), 'second')
+      expect(await entry()).toMatchObject({ needsUnsavedConfirm: true, checkouts: ['out/first', 'out/second'] })
+      git(inside('first'), 'switch', '-qc', 'theirs')
+      commitIn(inside('first'))
+      git(inside('first'), 'push', '-q', 'origin', 'theirs')
+      git(inside('second'), 'fetch', '-q')
+      expect((await entry()).blocked).toBeUndefined()
+      // Now the first one has a commit that is on no remote.
+      pushed(inside('second'))
+      await kept('with 1 commit that is on no remote')
+      git(repo, 'branch', '-D', 'theirs')
+    })
+
+    it('goes with the confirmation when it is a clone of the lane itself: its commits are in the project', async () => {
+      git(lane, 'clone', '-q', lane, join('out', 'copy'))
+      expect(await entry()).toMatchObject({ needsUnsavedConfirm: true, checkouts: ['out/copy'] })
+      expect((await reap.removeSelected([lane], [lane])).removed).toEqual([lane])
+    })
+  })
+
   // Review #6562 X1: the check runs without a question, when the overview is read and at a lane close.
   describe('and settings or files that name a program', () => {
     let ran: string

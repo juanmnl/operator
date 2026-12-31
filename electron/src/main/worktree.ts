@@ -847,6 +847,8 @@ async function nestedRegisteredWorktree(worktreePath: string, repo: string): Pro
  *  entries it reads: with one, a worktree of more than 4,000 files could never be removed (Review #6533
  *  V2). It stops after the time a git command gets, and then the answer is unknown. */
 async function nestedCheckout(root: string): Promise<Nesting> {
+  // What a removal deletes: the folder, and git's record of it with the submodules' repositories.
+  const gone = [root, gitdirFromGitFile(regularFile(join(root, '.git')) ?? '', root)].filter((p): p is string => !!p)
   const until = Date.now() + diffLimits.timeoutMs
   let unknown: string | undefined
   const checkouts: string[] = []
@@ -874,7 +876,7 @@ async function nestedCheckout(root: string): Promise<Nesting> {
     const kept = await Promise.all(all.slice(i, i + 8).map(async (path) => {
       // A published package can contain a `.git` folder that is not a repository.
       if (installed(path) && !existsSync(join(root, path, '.git', 'HEAD'))) return null
-      const why = installed(path) || ignored.includes(path) ? await keepsCheckout(join(root, path)) : 'that git does not ignore'
+      const why = installed(path) || ignored.includes(path) ? await keepsCheckout(join(root, path), gone) : 'that git does not ignore'
       return why && `a nested checkout (${join(root, path, '.git')}) ${why}`
     }))
     const what = kept.find(Boolean)
@@ -946,9 +948,76 @@ async function plainModules(holder: string): Promise<void> {
   }
 }
 
+/** The repository that git opens for the local path `at`, or undefined when there is none. For a worktree it
+ *  is the one all of them share. */
+function repositoryAt(at: string): string | undefined {
+  for (const p of [join(at, '.git'), at, `${at}.git`, join(`${at}.git`, '.git')]) {
+    const named = regularFile(p)
+    const repo = named === null ? p : gitdirFromGitFile(named, dirname(p))
+    if (!repo || !existsSync(join(repo, 'HEAD'))) continue
+    const common = regularFile(join(repo, 'commondir'))?.trim()
+    return common ? resolvePath(repo, common) : repo
+  }
+}
+
+/** Where a remote's address leads: `null` for another place than the folders `gone`, else the repository in
+ *  them, `''` when there is none. `from` is the folder that a relative path starts at. */
+function deletedRemote(url: string, from: string, gone: readonly string[]): string | null {
+  // A scheme, or `host:path`. `ext::<program>` and other helpers say nothing about a place.
+  if (/^[^/]*::/.test(url)) throw new Error('a remote of it is not an address')
+  const path = /^file:\/\//i.test(url) ? decodeURIComponent(url.replace(/^file:\/\/[^/]*/i, '')) : url
+  if (path === url && /^[^/]*:/.test(url)) return null
+  const at = resolvePath(from, path)
+  const repo = repositoryAt(at)
+  return gone.some((p) => containsPath(p, repo ?? at)) ? repo ?? '' : null
+}
+
+/** How many commits of the repository would exist nowhere once the folders `gone` are deleted, because the
+ *  only remotes that have them are in there too (Review #6562 X2). Zero without such a remote. Such a remote
+ *  still counts when it has the commits from a remote of its own outside: from its remote-tracking refs, so
+ *  a mirror, whose refs say nothing about where a commit came from, does not.
+ *
+ *  `from` is the folder its relative addresses start at. */
+async function onlyOnDeletedRemotes(repo: string, from: string, gone: readonly string[]): Promise<number> {
+  const unborn = await noCommitYet(repo)
+  const all = ['--ignore-missing', '--no-walk', ...(unborn ? [] : ['HEAD']), '--all', ...await leftWithoutBranch(repo, unborn)]
+  // `tips` limits the question to these commits: the ones the checkout asks its remote about.
+  const missing = async (at: string, base: string, tips: readonly string[] | null, depth: number): Promise<number> => {
+    const settings = await plainSettings(at, IN_REPO)
+    const remotes = settings.flatMap(([name, url]) => {
+      const remote = /^remote\.(.+)\.(?:url|pushurl)$/s.exec(name)?.[1]
+      return remote ? [{ remote, inside: deletedRemote(url, base, gone) }] : []
+    })
+    const inside = remotes.filter((r) => r.inside !== null)
+    if (!inside.length && !tips) return 0
+    // One name can stand for the branches of another here.
+    if (remotes.some((r) => /[*?[\\/]/.test(r.remote))) throw new Error('the names of its remotes are not plain')
+    const outside = remotes.filter((r) => !inside.some((i) => i.remote === r.remote)).map((r) => `--remotes=${r.remote}`)
+    const asked = tips ?? (await askRepo(at, ['rev-list', ...all])).split('\n').filter(Boolean)
+    if (!asked.length) return 0
+    const left = Number((await askRepo(at, ['rev-list', '--count', ...asked, ...(outside.length ? ['--not', ...outside] : [])])).trim())
+    if (!left) return 0
+    for (const r of inside) {
+      if (r.inside && depth < 3 && !await missing(r.inside, basename(r.inside) === '.git' ? dirname(r.inside) : r.inside, asked, depth + 1).catch(() => 1)) return 0
+    }
+    return left
+  }
+  return missing(repo, from, null, 0)
+}
+
+/** The same for every submodule repository in `holder`, and in those: the first number that is not zero. */
+async function submodulesOnDeletedRemotes(holder: string, gone: readonly string[]): Promise<number> {
+  for (const repo of await submoduleRepos(join(holder, 'modules'))) {
+    const at = (await plainSettings(repo, IN_REPO)).find(([name]) => name === 'core.worktree')?.[1] ?? '.'
+    const n = await onlyOnDeletedRemotes(repo, resolvePath(repo, at), gone) || await submodulesOnDeletedRemotes(repo, gone)
+    if (n) return n
+  }
+  return 0
+}
+
 /** Why the checkout in `dir` must not go with the worktree around it, or null when it holds nothing that
  *  its remotes do not have: the rule for submodules, and no uncommitted change. In doubt it is kept. */
-async function keepsCheckout(dir: string): Promise<string | null> {
+async function keepsCheckout(dir: string, gone: readonly string[]): Promise<string | null> {
   const repo = join(dir, '.git')
   try {
     if ((await readdir(join(repo, 'worktrees')).catch(() => [])).length) return 'that has worktrees of its own'
@@ -957,6 +1026,8 @@ async function keepsCheckout(dir: string): Promise<string | null> {
     if (changes) return `with ${changes} uncommitted change${changes === 1 ? '' : 's'}`
     const commits = await ownCommits(repo, (await cameFromRemote(repo, new Set())).tags)
     if (commits) return `with ${commits} commit${commits === 1 ? '' : 's'} that ${commits === 1 ? 'is' : 'are'} on no remote`
+    const deleted = await onlyOnDeletedRemotes(repo, dir, gone) || await submodulesOnDeletedRemotes(repo, gone)
+    if (deleted) return `with ${deleted} commit${deleted === 1 ? '' : 's'} that ${deleted === 1 ? 'is' : 'are'} on no remote outside the folder`
     const subs = await unpushedInSubmodules(repo)
     return subs.length ? `with ${submoduleCommitsText(subs)}` : null
   } catch (e) {
