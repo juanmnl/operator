@@ -255,7 +255,8 @@ declare global {
       pickFolder: () => Promise<string | null>
       inspectRepo: (cwd: string) => Promise<RepoInfo>
       worktreeCreate: (cwd: string, branch?: string, laneId?: string) => Promise<WorktreeCreateResult | { error: string }>
-      worktreeStatus: (path: string) => Promise<WorktreeStatus>
+      /** `withInside` also looks for other checkouts in it, which reads every folder. */
+      worktreeStatus: (path: string, withInside?: boolean) => Promise<WorktreeStatus>
       /** What a project IS (derived sources) + what its folder is doing. */
       projectIdentity: (path: string) => Promise<ProjectIdentity>
       /** Does this path still exist as a directory? See `path_exists` in lib.rs for why this
@@ -274,7 +275,7 @@ declare global {
        *  refusal has passed, then commits the worktree (`commitMessage`) and merges. A refusal leaves
        *  it running. */
       worktreeMerge: (worktreePath: string, sourceRoot: string, branch: string, baseBranch: string, ownTerminalId?: string, commitMessage?: string) => Promise<{ ok: boolean; message?: string }>
-      worktreeDiscard: (worktreePath: string, sourceRoot: string, branch: string, ownTerminalId?: string) => Promise<{ ok: boolean; error?: string }>
+      worktreeDiscard: (worktreePath: string, sourceRoot: string, branch: string, ownTerminalId?: string) => Promise<{ ok: boolean; message?: string; error?: string }>
       agentsList: (projectPath?: string) => Promise<AgentDefinition[]>
       agentSave: (def: AgentDefinition, originalPath?: string) => Promise<{ ok: boolean; path?: string; error?: string }>
       agentDelete: (path: string) => Promise<{ ok: boolean; error?: string }>

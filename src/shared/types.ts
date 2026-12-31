@@ -432,6 +432,14 @@ export interface ReapEntry {
   mergedByPatch?: boolean
   /** Its provenance was written by the boot backfill. */
   backfilled?: boolean
+  /** Why no removal is possible, whatever is confirmed: another checkout is inside it. */
+  blocked?: string
+  /** Why it could not be checked for another checkout. A person can confirm the removal. */
+  unchecked?: string
+  /** Checkouts inside it that hold nothing of their own. A person can confirm that they go too. */
+  checkouts?: string[]
+  /** Checkouts in `node_modules` with uncommitted changes, which a person can confirm as well. */
+  changedCheckouts?: string[]
 }
 
 export interface ReapPlan {
@@ -1142,6 +1150,9 @@ export interface WorktreeCreateResult {
   baseBranch?: string
   /** node_modules cloned into the new worktree. `note` is the line for the lane when one was not. */
   dependencies?: { cloned: string[]; skipped: Array<{ rel: string; reason: string }>; ms: number; note?: string }
+  /** Said to the person and to the lane, when `branch` is not the branch that was asked for: git's record
+   *  of the lane's deleted folder still has commits of a submodule, so it was kept with the branch. */
+  note?: string
 }
 
 export interface WorktreeStatus {
@@ -1150,6 +1161,8 @@ export interface WorktreeStatus {
   valid: boolean
   /** Submodules with commits that are on no remote; null when git could not say. */
   submoduleCommits?: SubmoduleCommits[] | null
+  /** Other checkouts in it, when that was asked. */
+  inside?: Pick<ReapEntry, 'blocked' | 'unchecked' | 'checkouts' | 'changedCheckouts'>
 }
 
 export interface FileChange {

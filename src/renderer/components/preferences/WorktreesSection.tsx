@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import type { DevServerProc, ReapEntry, ReapPlan } from '../../../shared/types'
 import { sectionHeader, sectionDesc } from '../settings/PageShell'
-import { canRescue, classLabel, groupWorktrees, isSelectable, pruneSelection, toggleGroup, unsavedConsequence, unsavedLabel, withUnread } from '../../lib/worktree-groups'
+import { canRescue, classLabel, groupWorktrees, isSelectable, onlyCheckouts, pruneSelection, toggleGroup, unsavedConsequence, unsavedLabel, withUnread } from '../../lib/worktree-groups'
 
 // Every directory under ~/.operator/worktrees, grouped by the repository it came from.
 //
@@ -43,14 +43,16 @@ export function WorktreesSection() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   // 0 = not confirming · 1 = the list is shown · 2 = the unsaved-work confirmation is shown.
   const [removeStep, setRemoveStep] = useState<0 | 1 | 2>(0)
-  // Folders a removal was refused for because git did not say what is in them.
+  // Folders the last removal was refused for because it is not known what is in them. The overview may
+  // have read them as clean, so only the plan read right after that removal keeps the mark.
   const [unread, setUnread] = useState<Set<string>>(new Set())
 
-  const load = useCallback((refreshSizes = false) => {
+  const load = useCallback((refreshSizes = false, stillUnread: readonly string[] = []) => {
     setError(null)
     window.operator.worktreeReapPlan({ refreshSizes })
       .then((p) => {
         setPlan(p)
+        setUnread(new Set(stillUnread))
         setSelected((prev) => pruneSelection(prev, p.entries))
       })
       .catch((e) => setError(String(e)))
@@ -94,10 +96,10 @@ export function WorktreesSection() {
       )
       // Git could not check these: the confirmation is offered for them straight away.
       const ask = r.failed.filter((f) => f.unread).map((f) => f.path)
-      setUnread((prev) => new Set([...prev, ...ask]))
+      setUnread(new Set(ask))
       setSelected(new Set(ask))
       if (ask.length) setRemoveStep(2)
-      load()
+      load(false, ask)
     } catch (e) {
       setError(String(e))
     } finally {
@@ -259,8 +261,10 @@ export function WorktreesSection() {
               {removeStep === 2 && (
                 <div style={{ ...boxStyle, padding: '10px 12px' }}>
                   <div style={{ fontSize: 11, color: 'var(--fg)', marginBottom: 8 }}>
-                    {unsaved.length} of these {unsaved.length === 1 ? 'has' : 'have'} unsaved work, or git
-                    cannot tell. {unsavedConsequence(unsaved)}
+                    {onlyCheckouts(unsaved)
+                      ? `${unsaved.length} of these ${unsaved.length === 1 ? 'has another checkout' : 'have other checkouts'} inside.`
+                      : `${unsaved.length} of these ${unsaved.length === 1 ? 'has' : 'have'} unsaved work, or git cannot tell.`}{' '}
+                    {unsavedConsequence(unsaved)}
                   </div>
                   <ConfirmList rows={unsaved} showSize={showSize} />
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10, flexWrap: 'wrap' }}>
@@ -268,7 +272,7 @@ export function WorktreesSection() {
                       onClick={() => runRemoveSelected(chosen.map((e) => e.path), unsaved.map((e) => e.path))}
                       disabled={busy} style={primaryBtn}
                     >
-                      {busy ? 'Removing…' : `Remove all ${chosen.length}, including unsaved work`}
+                      {busy ? 'Removing…' : `Remove all ${chosen.length}, including ${onlyCheckouts(unsaved) ? 'those checkouts' : 'unsaved work'}`}
                     </button>
                     {chosen.length > unsaved.length && (
                       <button

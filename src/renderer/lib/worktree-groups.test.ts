@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { ReapEntry } from '../../shared/types'
-import { canRescue, classLabel, groupWorktrees, isSelectable, pruneSelection, toggleGroup, unsavedConsequence, unsavedLabel } from './worktree-groups'
+import { canRescue, classLabel, groupWorktrees, isSelectable, onlyCheckouts, pruneSelection, toggleGroup, unsavedConsequence, unsavedLabel } from './worktree-groups'
 
 const entry = (over: Partial<ReapEntry> = {}): ReapEntry => ({
   path: '/w/repo-1', cls: 'merged-clean', sizeBytes: 100, auto: true, reason: '',
@@ -35,6 +35,7 @@ describe('selection', () => {
 
   it('never selects a live-claimed row', () => {
     expect(isSelectable(entry({ live: true }))).toBe(false)
+    expect(isSelectable(entry({ blocked: 'it contains a nested checkout (/w/x/.git)' }))).toBe(false)
     expect([...toggleGroup(new Set(), group)].sort()).toEqual(['/w/1', '/w/2'])
   })
 
@@ -116,6 +117,36 @@ describe('canRescue — where the Rescue action is offered', () => {
   it('the row says where it was rescued to', () => {
     expect(unsavedLabel(entry({ uncommitted: 2, rescuedTo: '/Users/x/.operator/rescued/w-2026-09-25' })))
       .toBe('2 uncommitted files · rescued to ~/.operator/rescued/w-2026-09-25')
+  })
+})
+
+describe('another checkout inside the folder (Review #6533 V2)', () => {
+  it('says that it blocks the removal, and that a folder could not be checked', () => {
+    expect(unsavedLabel(entry({ blocked: 'it contains a nested checkout (/w/x/.git)' }))).toBe('Cannot be removed here: it contains a nested checkout (/w/x/.git)')
+    const unchecked = entry({ unchecked: 'cannot read /w/x', needsUnsavedConfirm: true })
+    expect(unsavedLabel(unchecked)).toBe('not checked for another checkout inside it (cannot read /w/x)')
+    expect(unsavedConsequence([unchecked]).replace(/\u00a0/g, ' ')).toBe('A checkout inside a folder that could not be checked is deleted with it.')
+    expect(classLabel(unchecked)).toBe('Merged')
+  })
+
+  // Review #6544 W4.
+  it('names the ones that a confirmed removal deletes too', () => {
+    const paths = ['.build/checkouts/a', '.build/checkouts/b']
+    const spare = entry({ checkouts: paths, needsUnsavedConfirm: true })
+    expect(isSelectable(spare)).toBe(true)
+    expect(unsavedLabel(spare)).toBe('contains 2 other checkouts (.build/checkouts/a, .build/checkouts/b)')
+    expect(unsavedLabel(entry({ checkouts: ['out/a'], uncommitted: 1 }))).toBe('1 uncommitted file · contains another checkout (out/a)')
+    expect(unsavedConsequence([spare]).replace(/\u00a0/g, ' ')).toBe('The other checkouts named below are deleted too. They have no changes and no commits of their own.')
+    expect(classLabel(spare)).toBe('Merged')
+    expect(onlyCheckouts([spare])).toBe(true)
+    const changed = entry({ changedCheckouts: ['node_modules/c'], needsUnsavedConfirm: true })
+    expect(unsavedLabel(changed)).toBe('contains another checkout with uncommitted changes (node_modules/c)')
+    expect(unsavedLabel(entry({ checkouts: ['out/a'], changedCheckouts: ['node_modules/c'] }))).toBe('contains another checkout (out/a) and another checkout with uncommitted changes (node_modules/c)')
+    expect(unsavedConsequence([changed]).replace(/\u00a0/g, ' ')).toBe('Uncommitted changes in the other checkouts named below will be lost.')
+    expect([classLabel(changed), onlyCheckouts([changed])]).toEqual(['Merged', false])
+    for (const other of [{ changedCheckouts: ['node_modules/c'] }, { uncommitted: 1 }, { unsavedKnown: false }, { unchecked: 'x' }, { submoduleCommits: [{ name: 'lib', commits: 1 }] }, { checkouts: undefined, uncommitted: 1 }]) {
+      expect(onlyCheckouts([spare, entry({ ...spare, ...other })]), JSON.stringify(other)).toBe(false)
+    }
   })
 })
 

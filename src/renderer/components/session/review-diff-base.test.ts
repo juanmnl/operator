@@ -144,8 +144,8 @@ describe('Review when the diff cannot be read (Review #6475 M2)', () => {
 
   it('the Discard confirmation counts the uncommitted files again when it opens (Review #6517 U5)', async () => {
     await render('main')
-    Object.assign((window as unknown as { operator: object }).operator, { worktreeStatus: async () => ({ valid: true, changes: 2 }) })
+    Object.assign((window as unknown as { operator: object }).operator, { worktreeStatus: async (_: string, withInside?: boolean) => ({ valid: true, changes: 2, ...(withInside ? { inside: { unchecked: 'cannot read /w/x' } } : {}) }) })
     await act(async () => { [...host.querySelectorAll('button')].find((b) => b.textContent === 'Discard')!.click() })
-    expect(says()).toContain('Also lost: 2 uncommitted files.')
+    expect(says()).toContain('Also lost: 2 uncommitted files. Operator could not check whether another checkout is inside it (cannot read /w/x)')
   })
 })

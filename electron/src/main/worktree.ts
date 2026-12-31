@@ -11,6 +11,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { checkoutsText } from '../../../src/shared/checkouts'
 import { submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import { loadProjects, operatorDir } from './store'
 import { moveToTrash, scheduleSweep } from './worktree-trash'
@@ -98,6 +99,8 @@ export interface WorktreeCreateResult {
   /** What `cloneDependencies` did for this worktree. `note` is the one line for the lane when
    *  something was not cloned. */
   dependencies?: DependencyCloneResult & { note?: string }
+  /** Said to the person and to the lane, when `branch` is not the branch that was asked for. */
+  note?: string
 }
 
 // --- dependencies: clone node_modules into a new worktree --------------------------------------
@@ -321,14 +324,21 @@ async function reattachWorktree(root: string, branch: string): Promise<WorktreeC
   // NOT a bare `worktree prune`: that expires every missing worktree's record at once, including
   // one on a disk that is merely unmounted (see `dropStaleAdminEntry`). Only the record holding
   // THIS branch, and only if its directory is really gone, is dropped.
-  await dropStaleRecordForBranch(root, branch)
+  const kept = await dropStaleRecordForBranch(root, branch)
   const project = basename(root) || 'project'
-  const short = branch.split('/').pop() || shortId()
+  const short = kept ? shortId() : branch.split('/').pop() || shortId()
   const path = join(worktreeRoot(), `${project}-${short}`)
   if (existsSync(path)) return null
   await mkdir(worktreeRoot(), { recursive: true })
+  const baseBranch = (await defaultBase(root)) ?? undefined
+  if (kept) {
+    // The record holds the branch, so the lane goes on from the same commit under another name.
+    const next = `operator/${short}`
+    await git(root, ['worktree', 'add', '-b', next, path, branch])
+    return { path, branch: next, baseBranch, note: `This lane continues on the new branch ${next}, made from ${branch}. ${kept.says}` }
+  }
   if (await gitOk(root, ['worktree', 'add', path, branch]) == null) return null
-  return { path, branch, baseBranch: (await defaultBase(root)) ?? undefined }
+  return { path, branch, baseBranch }
 }
 
 export async function createWorktree(sourceCwd: string, reuseBranch?: string | null, laneId?: string | null): Promise<WorktreeCreateResult> {
@@ -360,12 +370,13 @@ export async function createWorktree(sourceCwd: string, reuseBranch?: string | n
 }
 
 /** `submoduleCommits`: see `unpushedInSubmodules`; null when git could not say. */
-export interface WorktreeStatus { branch?: string; changes: number; valid: boolean; submoduleCommits?: SubmoduleCommits[] | null }
+export interface WorktreeStatus { branch?: string; changes: number; valid: boolean; submoduleCommits?: SubmoduleCommits[] | null; inside?: InsideWorktree }
 
 /** Rejects when git does not answer in time (`diffLimits`), and is not `valid` when git answers with an
  *  error. Neither is "nothing to commit": closing a lane saves its unsaved work before it removes the
- *  worktree only when this counts any. */
-export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
+ *  worktree only when this counts any. `withInside` also looks for other checkouts in it, which reads
+ *  every folder: for the confirmation of Discard. */
+export async function worktreeStatus(path: string, withInside = false): Promise<WorktreeStatus> {
   const porcelain = await diffGitOk(path, unsavedStatus())
   if (porcelain == null) return { valid: false, changes: 0 }
   const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
@@ -374,10 +385,11 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
   return {
     valid: true, branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length,
     ...(subs?.length === 0 ? {} : { submoduleCommits: subs }),
+    ...(withInside ? { inside: insideWords(await checkoutInside(path, path)) } : {}),
   }
 }
 
-/** What the project page and the "Ready for review" notice show about a folder. It only informs, so it
+/** What the project page shows about a folder. It only informs, so it
  *  follows the user's settings for `git status`, and it reads nothing outside the folder: a project
  *  below a home folder that is kept in git would otherwise have all of it read, and macOS asks for
  *  access to Documents (Review #6517 U3). Rejects when git does not answer in time. */
@@ -406,10 +418,10 @@ export const diffLimits = { timeoutMs: 30_000 }
 /** Git for the diff: only reads. `GIT_OPTIONAL_LOCKS=0`, because it runs while the lane works, and
  *  `git status` taking `index.lock` can make the lane's own commit fail. Output is not trimmed: a
  *  porcelain line starts with a space when the change is not staged. */
-async function diffGit(cwd: string, args: string[]): Promise<string> {
+async function diffGit(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   try {
     const { stdout } = await execFileAsync('git', args, {
-      cwd, maxBuffer: DIFF_BUFFER, timeout: diffLimits.timeoutMs, env: gitEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C' }),
+      cwd, maxBuffer: DIFF_BUFFER, timeout: diffLimits.timeoutMs, env: gitEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C', ...env }),
     })
     return stdout
   } catch (e) {
@@ -423,10 +435,11 @@ class DiffTooLarge extends Error {}
 class DiffTimedOut extends Error {}
 /** For a question git may answer with a failure, given as null. Taking too long is no answer: read as
  *  one, it said that the base branch does not exist. */
-const diffGitOk = (cwd: string, args: string[]): Promise<string | null> => diffGit(cwd, args).then((out) => out.trim(), (e) => {
+const answerOrNull = (asked: Promise<string>): Promise<string | null> => asked.then((out) => out.trim(), (e) => {
   if (e instanceof DiffTimedOut) throw e
   return null
 })
+const diffGitOk = (cwd: string, args: string[]): Promise<string | null> => answerOrNull(diffGit(cwd, args))
 
 /** Checkouts with a read of a new file that is past its limit and still running, for example on a
  *  network disk that is gone. Such a read cannot be stopped and holds one of the few threads that all
@@ -799,11 +812,17 @@ export async function projectPathReason(path: string): Promise<string | null> {
   return null
 }
 
-/** Three answers, not two. `null` used to mean four different things — the walk finished, it hit
+/** What is inside a worktree besides its own checkout. `nested`: another checkout that a removal must not
+ *  take, whoever asks. `spare`: only checkouts that hold nothing of their own (`keepsCheckout`), such as the
+ *  dependencies a build downloaded; a person can confirm that they go too, and no automatic removal takes
+ *  them (Review #6544 W4). `changed` are the ones in `node_modules` with an uncommitted change, which a
+ *  person can confirm as well: a build output there is enough for one (Review #6562 X3). `unknown`, with the spare ones that were found before it stopped.
+ *
+ *  The unknown is an answer of its own. `null` used to mean four different things — the walk finished, it hit
  *  a budget, it hit a depth limit, or it could not open a directory. Three of those are "I do
  *  not know" wearing the costume of "nothing is nested", and the lie is in the direction of
- *  deletion. So an unknown is its own answer and the caller refuses on it. */
-type Nesting = { kind: 'clean' } | { kind: 'nested'; what: string } | { kind: 'unknown'; why: string }
+ *  deletion. */
+export type Nesting = { kind: 'clean' } | { kind: 'nested'; what: string } | { kind: 'spare'; paths: string[]; changed?: string[] } | { kind: 'unknown'; why: string; paths?: string[]; changed?: string[] }
 
 /** Registered worktrees of `repo`, straight from git. A THROW when git cannot answer, which is
  *  the point: an empty list would read as "nothing is nested" to every caller. */
@@ -823,30 +842,235 @@ async function nestedRegisteredWorktree(worktreePath: string, repo: string): Pro
   return { kind: 'clean' }
 }
 
-/** A budgeted walk for a `.git` that is not ours. The budget is REPORTED when it runs out —
- *  see the note on Nesting. */
-async function nestedCheckout(root: string, budget = 4000, maxDepth = 8): Promise<Nesting> {
-  let seen = 0
-  const walk = async (dir: string, depth: number): Promise<Nesting> => {
-    if (depth > maxDepth) return { kind: 'unknown', why: `depth limit ${maxDepth} reached under ${dir}` }
-    let entries
-    try { entries = await readdir(dir, { withFileTypes: true }) } catch (e) { return { kind: 'unknown', why: `cannot read ${dir}: ${e}` } }
-    for (const e of entries) {
-      if (++seen > budget) return { kind: 'unknown', why: `scan budget ${budget} exhausted` }
-      if (!e.isDirectory()) continue
-      const p = join(dir, e.name)
-      if (e.name === '.git' && dir !== root) return { kind: 'nested', what: `a nested checkout (${p})` }
-      if (e.name === '.git' || e.name === 'node_modules' || e.name === 'target') continue
-      const r = await walk(p, depth + 1)
-      if (r.kind !== 'clean') return r
+/** A walk of every folder for a `.git` that is not ours, ignored folders too, because a clone can be in one.
+ *  Only `target` is left out by name. A clone in `node_modules` is part of the installed dependencies, so it
+ *  counts only when it holds something of its own: it went without a word (Review #6544 W7). There is no limit on how many
+ *  entries it reads: with one, a worktree of more than 4,000 files could never be removed (Review #6533
+ *  V2). It stops after the time a git command gets, and then the answer is unknown. */
+async function nestedCheckout(root: string): Promise<Nesting> {
+  // What a removal deletes: the folder, and git's record of it with the submodules' repositories.
+  const gone = [root, gitdirFromGitFile(regularFile(join(root, '.git')) ?? '', root)].filter((p): p is string => !!p)
+  const until = Date.now() + diffLimits.timeoutMs
+  let unknown: string | undefined
+  const checkouts: string[] = []
+  let folders = [root]
+  while (folders.length) {
+    if (Date.now() > until) { unknown = `reading its folders took longer than ${diffLimits.timeoutMs / 1000} seconds`; break }
+    const batch = folders.slice(0, 32)
+    folders = folders.slice(32)
+    const read = await Promise.all(batch.map((dir) => readdir(dir, { withFileTypes: true }).then((entries) => ({ dir, entries }), (e) => ({ dir, entries: null, e }))))
+    for (const r of read) {
+      if (!r.entries) { unknown ??= `cannot read ${r.dir}: ${r.e}`; continue }
+      for (const e of r.entries) {
+        if (!e.isDirectory()) continue
+        if (e.name === '.git') { if (r.dir !== root) checkouts.push(r.dir) }
+        else if (e.name !== 'target') folders.push(join(r.dir, e.name))
+      }
     }
-    return { kind: 'clean' }
   }
-  return walk(root, 0)
+  const installed = (path: string) => path.split(sep).includes('node_modules')
+  const all = checkouts.map((dir) => relative(root, dir)).sort()
+  const paths = all.filter((path) => !installed(path))
+  // Fails when it ignores none of them, and when it cannot say. Not `diffGit`, whose literal paths it rejects.
+  const ignored = paths.length ? (await gitOk(root, ['-c', 'core.quotePath=false', 'check-ignore', '--', ...paths]) ?? '').split('\n') : []
+  const changed: string[] = []
+  for (let i = 0; i < all.length; i += 8) {
+    const kept = await Promise.all(all.slice(i, i + 8).map(async (path) => {
+      // A published package can contain a `.git` folder that is not a repository.
+      if (installed(path) && !existsSync(join(root, path, '.git', 'HEAD'))) return null
+      const why = installed(path) || ignored.includes(path)
+        ? await keepsCheckout(join(root, path), gone, installed(path) ? () => { changed.push(path) } : undefined)
+        : 'that git does not ignore'
+      return why && `a nested checkout (${join(root, path, '.git')}) ${why}`
+    }))
+    const what = kept.find(Boolean)
+    if (what) return { kind: 'nested', what }
+  }
+  const more = changed.length ? { changed: changed.sort() } : {}
+  if (unknown) return { kind: 'unknown', why: unknown, ...(paths.length ? { paths } : {}), ...more }
+  return paths.length || changed.length ? { kind: 'spare', paths, ...more } : { kind: 'clean' }
+}
+
+// A REPOSITORY FOUND IN A FOLDER CAN RUN PROGRAMS. Its own settings can name one: a filter for its files, or
+// the command that fetches an object it does not have. `git clone` copies no settings, but an unpacked
+// archive with a `.git` folder brings its own, and this check runs without a question (Review #6562 X1).
+// So its settings are read first, which runs nothing, and git asks nothing more in one with a setting that
+// is not in `PLAIN_SETTING`. That list has the ones known to be harmless, and not the dangerous ones: a
+// setting that a later version of git adds is then refused, not run.
+
+/** For every git command in such a repository, and in the submodules inside it. Given with `-c`, which also
+ *  reaches the git that `git status` starts in a submodule. An older git does not know
+ *  `GIT_NO_LAZY_FETCH`; `PLAIN_SETTING` refuses the settings that make a fetch possible. */
+const RUN_NOTHING = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never']
+const FETCH_NOTHING = { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'none' }
+const careful = (cwd: string, args: string[]): Promise<string> => diffGit(cwd, [...RUN_NOTHING, ...args], FETCH_NOTHING)
+
+/** A question asked in the folder of a checkout. Named, or git answers for the worktree around it when
+ *  this is not a repository. */
+const IN_CHECKOUT = ['--git-dir=.git', '--work-tree=.']
+/** A question asked in the folder of a submodule's repository. Its settings name the folder of the
+ *  submodule, and git fails when that is gone; none of the questions is about the files in it. */
+const IN_REPO = ['--git-dir=.', '--work-tree=.']
+const askRepo = (repo: string, args: string[]): Promise<string> => careful(repo, [...IN_REPO, ...args])
+const askRepoOk = (repo: string, args: string[]): Promise<string | null> => answerOrNull(askRepo(repo, args))
+
+/** Settings that name no program and no other file with settings: what `git clone`, `git submodule`,
+ *  SwiftPM and common editors write. The part between the dots can be anything. */
+const PLAIN_SETTING = new RegExp(`^(${[
+  'core\\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|eol|longpaths|worktree)',
+  'extensions\\.objectformat', 'user\\.(name|email|signingkey)', 'commit\\.gpgsign', 'pull\\.(rebase|ff)', 'push\\.(default|autosetupremote)',
+  'remote\\.(pushdefault|.*\\.(url|pushurl|fetch|tagopt|prune|mirror|gh-resolved))', 'branch\\..*', 'submodule\\.(active|.*\\.(url|active))',
+].join('|')})$`, 's')
+
+/** The settings of a repository, as `name` and value. Throws when one is not harmless. An `include` is not
+ *  followed, and is not harmless. */
+async function plainSettings(cwd: string, where: string[]): Promise<Array<[string, string]>> {
+  const all = (await careful(cwd, [...where, 'config', '--local', '--list', '-z'])).split('\0').filter(Boolean).map((s): [string, string] => {
+    const end = s.indexOf('\n')
+    return end < 0 ? [s, ''] : [s.slice(0, end), s.slice(end + 1)]
+  })
+  const other = all.find(([name, value]) => !PLAIN_SETTING.test(name) && !(name === 'core.fsmonitor' && value === 'false'))
+  if (other) throw new Error(`its git settings have ${JSON.stringify(other[0].slice(0, 80))}, and Operator runs git only where every setting is known to be harmless`)
+  return all
+}
+
+/** Throws unless git can be asked about the checkout in `dir` without running a program that it names.
+ *  `git status` also asks in every submodule that has a checkout, so theirs are read too, through the
+ *  `.git` that git itself would follow; and those of the repositories in its `.git/modules`. */
+async function onlyPlainSettings(dir: string, depth = 0): Promise<void> {
+  if (depth > 10) throw new Error('it has more than 10 levels of submodules')
+  await plainSettings(dir, IN_CHECKOUT)
+  for (const entry of (await careful(dir, [...IN_CHECKOUT, 'ls-files', '--stage', '-z'])).split('\0')) {
+    const sub = /^160000 [^\t]*\t(.+)$/s.exec(entry)?.[1]
+    if (sub && existsSync(join(dir, sub, '.git'))) await onlyPlainSettings(join(dir, sub), depth + 1)
+  }
+  if (depth === 0) await plainModules(join(dir, '.git'))
+}
+async function plainModules(holder: string): Promise<void> {
+  for (const repo of await submoduleRepos(join(holder, 'modules'))) {
+    await plainSettings(repo, IN_REPO)
+    await plainModules(repo)
+  }
+}
+
+/** The repository that git opens for the local path `at`, or undefined when there is none. For a worktree it
+ *  is the one all of them share. */
+function repositoryAt(at: string): string | undefined {
+  for (const p of [join(at, '.git'), at, `${at}.git`, join(`${at}.git`, '.git')]) {
+    const named = regularFile(p)
+    const repo = named === null ? p : gitdirFromGitFile(named, dirname(p))
+    if (!repo || !existsSync(join(repo, 'HEAD'))) continue
+    const common = regularFile(join(repo, 'commondir'))?.trim()
+    return common ? resolvePath(repo, common) : repo
+  }
+}
+
+/** Where a remote's address leads: `null` for another place than the folders `gone`, else the repository in
+ *  them, `''` when there is none. `from` is the folder that a relative path starts at. */
+function deletedRemote(url: string, from: string, gone: readonly string[]): string | null {
+  // A scheme, or `host:path`. `ext::<program>` and other helpers say nothing about a place.
+  if (/^[^/]*::/.test(url)) throw new Error('a remote of it is not an address')
+  const path = /^file:\/\//i.test(url) ? decodeURIComponent(url.replace(/^file:\/\/[^/]*/i, '')) : url
+  if (path === url && /^[^/]*:/.test(url)) return null
+  const at = resolvePath(from, path)
+  const repo = repositoryAt(at)
+  return gone.some((p) => containsPath(p, repo ?? at)) ? repo ?? '' : null
+}
+
+/** How many commits of the repository would exist nowhere once the folders `gone` are deleted, because the
+ *  only remotes that have them are in there too (Review #6562 X2). Zero without such a remote. Such a remote
+ *  still counts when it has the commits from a remote of its own outside: from its remote-tracking refs, so
+ *  a mirror, whose refs say nothing about where a commit came from, does not.
+ *
+ *  `from` is the folder its relative addresses start at. */
+async function onlyOnDeletedRemotes(repo: string, from: string, gone: readonly string[]): Promise<number> {
+  const unborn = await noCommitYet(repo)
+  const all = ['--ignore-missing', '--no-walk', ...(unborn ? [] : ['HEAD']), '--all', ...await leftWithoutBranch(repo, unborn)]
+  // `tips` limits the question to these commits: the ones the checkout asks its remote about.
+  const missing = async (at: string, base: string, tips: readonly string[] | null, depth: number): Promise<number> => {
+    const settings = await plainSettings(at, IN_REPO)
+    const remotes = settings.flatMap(([name, url]) => {
+      const remote = /^remote\.(.+)\.(?:url|pushurl)$/s.exec(name)?.[1]
+      return remote ? [{ remote, inside: deletedRemote(url, base, gone) }] : []
+    })
+    const inside = remotes.filter((r) => r.inside !== null)
+    if (!inside.length && !tips) return 0
+    // One name can stand for the branches of another here.
+    if (remotes.some((r) => /[*?[\\/]/.test(r.remote))) throw new Error('the names of its remotes are not plain')
+    const outside = remotes.filter((r) => !inside.some((i) => i.remote === r.remote)).map((r) => `--remotes=${r.remote}`)
+    const asked = tips ?? (await askRepo(at, ['rev-list', ...all])).split('\n').filter(Boolean)
+    if (!asked.length) return 0
+    const left = Number((await askRepo(at, ['rev-list', '--count', ...asked, ...(outside.length ? ['--not', ...outside] : [])])).trim())
+    if (!left) return 0
+    for (const r of inside) {
+      if (r.inside && depth < 3 && !await missing(r.inside, basename(r.inside) === '.git' ? dirname(r.inside) : r.inside, asked, depth + 1).catch(() => 1)) return 0
+    }
+    return left
+  }
+  return missing(repo, from, null, 0)
+}
+
+/** The same for every submodule repository in `holder`, and in those: the first number that is not zero. */
+async function submodulesOnDeletedRemotes(holder: string, gone: readonly string[]): Promise<number> {
+  for (const repo of await submoduleRepos(join(holder, 'modules'))) {
+    const at = (await plainSettings(repo, IN_REPO)).find(([name]) => name === 'core.worktree')?.[1] ?? '.'
+    const n = await onlyOnDeletedRemotes(repo, resolvePath(repo, at), gone) || await submodulesOnDeletedRemotes(repo, gone)
+    if (n) return n
+  }
+  return 0
+}
+
+/** Why the checkout in `dir` must not go with the worktree around it, or null when it holds nothing that
+ *  its remotes do not have: the rule for submodules, and no uncommitted change. In doubt it is kept. With
+ *  `onChanges`, a change is told to it and is no reason. */
+async function keepsCheckout(dir: string, gone: readonly string[], onChanges?: () => void): Promise<string | null> {
+  const repo = join(dir, '.git')
+  try {
+    if ((await readdir(join(repo, 'worktrees')).catch(() => [])).length) return 'that has worktrees of its own'
+    await onlyPlainSettings(dir)
+    const changes = (await careful(dir, [...IN_CHECKOUT, ...unsavedStatus()])).split('\n').filter(Boolean).length
+    if (changes && !onChanges) return `with ${changes} uncommitted change${changes === 1 ? '' : 's'}`
+    const commits = await ownCommits(repo, (await cameFromRemote(repo, new Set())).tags)
+    if (commits) return `with ${commits} commit${commits === 1 ? '' : 's'} that ${commits === 1 ? 'is' : 'are'} on no remote`
+    const deleted = await onlyOnDeletedRemotes(repo, dir, gone) || await submodulesOnDeletedRemotes(repo, gone)
+    if (deleted) return `with ${deleted} commit${deleted === 1 ? '' : 's'} that ${deleted === 1 ? 'is' : 'are'} on no remote outside the folder`
+    const subs = await unpushedInSubmodules(repo)
+    if (subs.length) return `with ${submoduleCommitsText(subs)}`
+    if (changes) onChanges?.()
+    return null
+  } catch (e) {
+    return `that git could not check: ${e instanceof Error ? e.message : e}`
+  }
+}
+
+/** Another checkout inside a folder, for its removal and for the overview: `nested` is refused whoever asks,
+ *  `spare` and `unknown` need a person's confirmation. */
+export async function checkoutInside(path: string, repo?: string): Promise<Nesting> {
+  const registered = repo ? await nestedRegisteredWorktree(path, repo) : undefined
+  return registered && registered.kind !== 'clean' ? registered : nestedCheckout(path)
+}
+
+/** The same for the renderer: why no removal is possible, why it is not known, and which checkouts a
+ *  confirmed removal deletes too. */
+export interface InsideWorktree { blocked?: string; unchecked?: string; checkouts?: string[]; changedCheckouts?: string[] }
+export const insideWords = (n: Nesting): InsideWorktree => ({
+  ...(n.kind === 'nested' ? { blocked: `it contains ${n.what}` } : {}),
+  ...(n.kind === 'unknown' ? { unchecked: n.why } : {}),
+  ...('paths' in n && n.paths?.length ? { checkouts: n.paths } : {}),
+  ...('changed' in n && n.changed ? { changedCheckouts: n.changed } : {}),
+})
+
+/** Throws unless the checkouts inside a folder, or the missing answer about them, let it be removed. */
+async function refuseCheckouts(path: string, repo: string | undefined, confirmed: boolean): Promise<void> {
+  const scan = await checkoutInside(path, repo)
+  if (scan.kind === 'nested') throw new Error(`Refusing to remove worktree ${path}: it contains ${scan.what}`)
+  if (confirmed) return
+  if (scan.kind === 'spare') throw new UnsavedWorkError(path, `it contains ${checkoutsText(scan.paths, scan.changed)}`, false)
+  if (scan.kind === 'unknown') throw new UnsavedWorkError(path, `Operator could not check it for another checkout: ${scan.why}`, true)
 }
 
 /** A removal refused because of what it would lose. `left` says what, as the end of a sentence;
- *  `unread` is set when git could not say. */
+ *  `unread` is set when that is not known. */
 export class UnsavedWorkError extends Error {
   constructor(path: string, readonly left: string, readonly unread: boolean) {
     super(`Refusing to remove worktree ${path}: ${left}`)
@@ -866,9 +1090,9 @@ async function unsavedLeft(path: string, admin: string, savedElsewhere?: () => P
   return subs.length ? { what: `it has ${submoduleCommitsText(subs)}` } : null
 }
 
-/** Every submodule repository below `<admin>/modules`. A submodule's name can have slashes, and its
- *  own submodules are in a `modules` folder inside its repository. One the worktree no longer checks
- *  out is still there. */
+/** Every submodule repository in `modules`, not the ones inside those: a submodule keeps its own in a
+ *  `modules` folder in its repository. A submodule's name can have slashes. One the worktree no longer
+ *  checks out is still there. */
 async function submoduleRepos(modules: string): Promise<string[]> {
   let entries
   try { entries = await readdir(modules, { withFileTypes: true }) } catch (e) {
@@ -879,27 +1103,122 @@ async function submoduleRepos(modules: string): Promise<string[]> {
   for (const e of entries) {
     if (!e.isDirectory()) continue
     const dir = join(modules, e.name)
-    if (existsSync(join(dir, 'HEAD'))) found.push(dir, ...await submoduleRepos(join(dir, 'modules')))
+    if (existsSync(join(dir, 'HEAD'))) found.push(dir)
     else found.push(...await submoduleRepos(dir))
   }
   return found
 }
 
+/** The first two lines of HEAD's log in a repository or in git's record of a worktree. */
+const firstMoves = async (repo: string): Promise<string[]> =>
+  (await readFile(join(repo, 'logs', 'HEAD'), 'utf8').catch(() => '')).split('\n', 2)
+
+/** The commits that `commit` has its submodules at. */
+async function pinnedIn(repo: string, commit: string | undefined): Promise<Set<string>> {
+  const tree = commit && await askRepoOk(repo, ['ls-tree', '-r', commit])
+  return new Set([...(tree || '').matchAll(/^160000 commit ([0-9a-f]+)/gm)].map((m) => m[1]))
+}
+
+/** What a submodule's repository has from its remote besides the remote's branches: the tags, and the
+ *  commit the project points at. Both can be on no branch there (Review #6533 V1).
+ *
+ *  `pin`: `git submodule update` clones and then checks the commit out by its full id, which is the second
+ *  line of HEAD's log. After `git submodule add` that line is the first checkout the lane makes, which can
+ *  be a commit of its own, so the id must also be in `pinned`: what the project pointed at before the lane
+ *  did anything (Review #6544 W1). The time between the lines says nothing, because git clones every
+ *  submodule before it checks out the first. */
+async function cameFromRemote(repo: string, pinned: ReadonlySet<string>): Promise<{ pin?: string; tags: string[] }> {
+  const [cloned, moved] = await firstMoves(repo)
+  if (!/^0+ .*\tclone: /.test(cloned)) return { tags: [] }
+  const at = /^[0-9a-f]+ ([0-9a-f]+) .*\tcheckout: moving from .* to ([0-9a-f]+)$/.exec(moved ?? '')
+  return { pin: at && at[1] === at[2] && pinned.has(at[1]) ? at[1] : undefined, tags: await tagsOfClone(repo) }
+}
+
+/** The commits of the tags the clone wrote to `packed-refs`. It does that before it makes the folder for
+ *  the logs, which is never made again; a file written later can hold a tag made here. Compared by the
+ *  file system's own times: in whole seconds, a tag packed right after the checkout was taken for the
+ *  remote's (Review #6544 W5). */
+async function tagsOfClone(repo: string): Promise<string[]> {
+  const packed = join(repo, 'packed-refs')
+  const [file, logs] = await Promise.all([packed, join(repo, 'logs')].map((p) => stat(p, { bigint: true }).catch(() => null)))
+  if (!file || !logs || file.ctimeNs > logs.birthtimeNs) return []
+  return [...(await readFile(packed, 'utf8')).matchAll(/^([0-9a-f]+) refs\/tags\//gm)].map((m) => m[1])
+}
+
+/** HEAD names a branch that does not exist yet, so there is no commit to ask about: a submodule whose
+ *  download was interrupted. A branch git has a record of but cannot read is not that. */
+async function noCommitYet(repo: string): Promise<boolean> {
+  if (await askRepoOk(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) != null) return false
+  const branch = await askRepoOk(repo, ['symbolic-ref', '--quiet', 'HEAD'])
+  if (!branch || existsSync(join(repo, branch))) return false
+  return !(await readFile(join(repo, 'packed-refs'), 'utf8').catch(() => '')).includes(` ${branch}\n`)
+}
+
 /** The submodules of a worktree with commits that none of their remotes has. Removing the worktree
  *  deletes git's record of it, `admin`, and the submodules' repositories are in there: the branch
- *  would then name a submodule commit that no longer exists (Review #6517 U2). Decided from the
- *  remote-tracking refs, without the network, so a commit that a remote has but no ref here shows
- *  (a shallow submodule's) counts too. Rejects when git cannot say for one of them. */
+ *  would then name a submodule commit that no longer exists (Review #6517 U2). Decided without the
+ *  network, from the remote-tracking refs and from what the clone brought (`cameFromRemote`), so a
+ *  commit fetched later that is on no branch of the remote counts too. Rejects when git cannot say for
+ *  one of them. */
 export async function unpushedInSubmodules(admin: string): Promise<SubmoduleCommits[]> {
-  const modules = join(admin, 'modules')
+  // The first line of a worktree's log is the commit it was made at.
+  const made = /^0+ ([0-9a-f]+) /.exec((await firstMoves(admin))[0])?.[1]
   const found: SubmoduleCommits[] = []
-  for (const repo of await submoduleRepos(modules)) {
-    // `--all` includes the stash; HEAD is named because it is usually detached.
-    const count = (await diffGit(repo, ['--git-dir=.', 'rev-list', '--count', 'HEAD', '--all', '--not', '--remotes'])).trim()
-    if (!/^\d+$/.test(count)) throw new Error(`git gave no number of commits for ${repo}`)
-    if (count !== '0') found.push({ name: relative(modules, repo), commits: Number(count) })
-  }
+  await collectUnpushed(admin, join(admin, 'modules'), made, found)
   return found
+}
+
+/** Add the submodules of `holder`, which had them as they are in its commit `at`, and theirs. */
+async function collectUnpushed(holder: string, top: string, at: string | undefined, found: SubmoduleCommits[]): Promise<void> {
+  const repos = await submoduleRepos(join(holder, 'modules'))
+  if (!repos.length) return
+  const pinned = await pinnedIn(holder, at)
+  for (const repo of repos) {
+    const { pin, tags } = await cameFromRemote(repo, pinned)
+    const commits = await ownCommits(repo, pin ? [pin, ...tags] : tags)
+    if (commits) found.push({ name: relative(top, repo), commits })
+    await collectUnpushed(repo, top, pin, found)
+  }
+}
+
+/** The commits HEAD was at when it was moved away without a branch: `git checkout <other>` on a detached
+ *  HEAD, or a switch to a new branch without a commit (`unborn` when it still has none). Only HEAD's log
+ *  names them, and the lane may have committed a pointer to one (Review #6544 W6). Commits that an amend,
+ *  a rebase or a reset replaced are not listed: the lane replaced those on purpose. */
+async function leftWithoutBranch(repo: string, unborn: boolean): Promise<string[]> {
+  const log = await readFile(join(repo, 'logs', 'HEAD'), 'utf8').catch(() => '')
+  const left = new Set<string>()
+  let at: string | undefined
+  for (const line of log.split('\n')) {
+    const m = /^([0-9a-f]+) ([0-9a-f]+) .*?\t(.*)$/.exec(line)
+    if (!m) continue
+    if (at && (/^0+$/.test(m[1]) || m[3].startsWith(`checkout: moving from ${m[1]} to `))) left.add(at)
+    at = m[2]
+  }
+  if (at && unborn) left.add(at)
+  if (!left.size) return []
+  // Git deletes such a commit after some time, and refuses a question that names one it does not have.
+  return (await askRepo(repo, ['rev-list', '--ignore-missing', '--no-walk', ...left, '--'])).split('\n').filter(Boolean)
+}
+
+/** How many commits a repository has that no remote branch and none of `fromRemote` contains. */
+async function ownCommits(repo: string, fromRemote: readonly string[]): Promise<number> {
+  const unborn = await noCommitYet(repo)
+  // `--all` includes the stash; HEAD is named because it is usually detached.
+  const from = [...(unborn ? [] : ['HEAD']), '--all', ...await leftWithoutBranch(repo, unborn)]
+  const count = (await askRepo(repo, ['rev-list', '--count', ...from, '--not', '--remotes', ...new Set(fromRemote)])).trim()
+  if (!/^\d+$/.test(count)) throw new Error(`git gave no number of commits for ${repo}`)
+  return Number(count)
+}
+
+/** Git's record of a worktree that can be removed. Throws when it is not one, or holds another checkout. */
+async function removable(path: string, sourceRoot: string, confirmed: boolean): Promise<Extract<Vouch, { ok: true }>> {
+  const reason = dangerousRemovalReason(path, sourceRoot) ?? await projectPathReason(path)
+  if (reason) throw new Error(`Refusing to remove worktree ${path}: ${reason}`)
+  const vouched = await gitVouches(path, sourceRoot)
+  if (!vouched.ok) throw new Error(`Refusing to remove worktree ${path}: ${vouched.why}`)
+  await refuseCheckouts(path, sourceRoot, confirmed)
+  return vouched
 }
 
 /** Remove the DIRECTORY. The branch always survives — that is what lets a suspended lane's
@@ -918,6 +1237,8 @@ export async function unpushedInSubmodules(admin: string): Promise<SubmoduleComm
  *  that no remote has are unsaved work too (`unpushedInSubmodules`). `lossConfirmed` is for a
  *  person who confirmed that loss: a removal in Settings, or Discard. `savedElsewhere` is asked only
  *  about a worktree that has changes, and says whether all of them exist somewhere else.
+ *  `lossConfirmed` also passes a check for other checkouts that could not be finished, and checkouts with
+ *  nothing of their own (`Nesting`). Any other one is refused whoever asks.
  *
  *  THE GUARD BELOW IS UNTOUCHED. Every rule in it exists because some path shape would otherwise
  *  have taken something that was not a worktree, and the lifecycle audit named it the one piece
@@ -926,14 +1247,7 @@ export async function unpushedInSubmodules(admin: string): Promise<SubmoduleComm
  *  The durable half of a lane close lives in `worktree-reap.ts`, not here — see
  *  `removeWorktreeDurably` below for why this function is not the one the renderer should call. */
 export async function removeWorktree(path: string, sourceRoot: string, opts: { lossConfirmed?: boolean; savedElsewhere?: () => Promise<boolean> } = {}): Promise<void> {
-  const reason = dangerousRemovalReason(path, sourceRoot) ?? await projectPathReason(path)
-  if (reason) throw new Error(`Refusing to remove worktree ${path}: ${reason}`)
-  const vouched = await gitVouches(path, sourceRoot)
-  if (!vouched.ok) throw new Error(`Refusing to remove worktree ${path}: ${vouched.why}`)
-  for (const scan of [await nestedRegisteredWorktree(path, sourceRoot), await nestedCheckout(path)]) {
-    if (scan.kind === 'nested') throw new Error(`Refusing to remove worktree ${path}: it contains ${scan.what}`)
-    if (scan.kind === 'unknown') throw new Error(`Refusing to remove worktree ${path}: cannot rule out a nested checkout — ${scan.why}`)
-  }
+  const vouched = await removable(path, sourceRoot, !!opts.lossConfirmed)
   // Last, so nothing slow runs between this answer and the move.
   if (!opts.lossConfirmed) {
     const left = await unsavedLeft(path, vouched.admin, opts.savedElsewhere)
@@ -1021,9 +1335,12 @@ async function dropStaleAdminEntry(admin: string, worktreesDir: string, expected
   await rm(admin, { recursive: true, force: true })
 }
 
-/** Reattach: drop the stale record that still holds `branch`, so `worktree add` accepts it. Only a
- *  record whose directory is gone; a present directory means the branch is really checked out. */
-async function dropStaleRecordForBranch(root: string, branch: string): Promise<void> {
+/** Reattach and Discard: drop the stale record that still holds `branch`, so that git lets go of it. Only
+ *  a record whose directory is gone; a present directory means the branch is really checked out.
+ *
+ *  A record that is the last place with commits of a submodule, or may be, is KEPT, and `says` tells a
+ *  person so. Deleting it lost them without a word (Review #6533, point 6). */
+async function dropStaleRecordForBranch(root: string, branch: string): Promise<{ admin: string; says: string } | undefined> {
   const out = await gitOk(root, ['worktree', 'list', '--porcelain'])
   const common = await gitOk(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   if (out == null || !common) return
@@ -1038,6 +1355,10 @@ async function dropStaleRecordForBranch(root: string, branch: string): Promise<v
       const admin = join(worktreesDir, name)
       const back = regularFile(join(admin, 'gitdir'))?.split('\n')[0]?.trim()
       if (back && resolvePath(admin, back) === join(wtPath, '.git')) {
+        const subs = await unpushedInSubmodules(admin).catch(() => null)
+        if (!subs || subs.length) {
+          return { admin, says: `The folder ${wtPath} is gone, and git's record of it ${subs ? `still has ${submoduleCommitsText(subs)}` : 'could not be read for commits in its submodules'}. That record was kept: ${admin}` }
+        }
         await dropStaleAdminEntry(admin, worktreesDir, join(wtPath, '.git')).catch(() => {})
       }
     }
@@ -1047,7 +1368,7 @@ async function dropStaleRecordForBranch(root: string, branch: string): Promise<v
 /** Remove a directory under the worktree root WITHOUT git — for a directory whose source repo is
  *  gone, or that git cannot read. Same guard, same nested-checkout walk, same trash path. Refuses
  *  anything that is not a direct child of `~/.operator/worktrees`. */
-export async function removePlainDirectory(path: string): Promise<void> {
+export async function removePlainDirectory(path: string, opts: { lossConfirmed?: boolean } = {}): Promise<void> {
   const root = worktreeRoot()
   const real = realOf(path)
   if (realOf(resolvePath(real, '..')) !== realOf(root)) {
@@ -1055,9 +1376,7 @@ export async function removePlainDirectory(path: string): Promise<void> {
   }
   const reason = dangerousRemovalReason(path) ?? await projectPathReason(path)
   if (reason) throw new Error(`Refusing to remove ${path}: ${reason}`)
-  const scan = await nestedCheckout(path)
-  if (scan.kind === 'nested') throw new Error(`Refusing to remove ${path}: it contains ${scan.what}`)
-  if (scan.kind === 'unknown') throw new Error(`Refusing to remove ${path}: cannot rule out a nested checkout — ${scan.why}`)
+  await refuseCheckouts(path, undefined, !!opts.lossConfirmed)
   await moveToTrash(path)
   void scheduleSweep()
 }
@@ -1226,13 +1545,29 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
     : { ok: true }
 }
 
-export async function discardBranch(worktreePath: string, sourceRoot: string, branch: string, guard: LiveGuard, lane: LaneStop = {}): Promise<void> {
+/** Throws when the worktree or the branch is still there afterwards, and says which: both used to be
+ *  reported as discarded (Review #6533 V2). A folder that is already gone is not a refusal. When git's
+ *  record of it is the last place with commits of a submodule, the record stays, and the answer says what
+ *  is left and where (Review #6562 X5). */
+export async function discardBranch(worktreePath: string, sourceRoot: string, branch: string, guard: LiveGuard, lane: LaneStop = {}): Promise<string | undefined> {
   // Refusal first; the lane being discarded is stopped only once nothing can refuse (Review N1).
   const blocking = await liveLaneBlocking(worktreePath, sourceRoot, branch, guard)
   if (blocking) throw new Error(liveLaneRefusal('discard', blocking, branch))
+  if (existsSync(worktreePath)) await removable(worktreePath, sourceRoot, true)
+  const kept = existsSync(worktreePath) ? undefined : await dropStaleRecordForBranch(sourceRoot, branch)
   if (lane.stopLane) await lane.stopLane()
-  await removeWorktree(worktreePath, sourceRoot, { lossConfirmed: true }).catch(() => {})
-  await gitOk(sourceRoot, ['branch', '-D', branch])
+  if (kept) {
+    // Git does not delete a branch that a record holds, so the record holds the commit instead: that one
+    // names the submodule's commits.
+    const at = await gitOk(sourceRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])
+    if (at) await git(kept.admin, ['--git-dir=.', 'update-ref', '--no-deref', 'HEAD', at])
+  }
+  if (existsSync(worktreePath)) await removeWorktree(worktreePath, sourceRoot, { lossConfirmed: true })
+  const why = await git(sourceRoot, ['branch', '-D', branch]).then(() => null, (e: Error) => e.message)
+  if (why && await gitOk(sourceRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) != null) {
+    throw new Error(`The worktree was removed, but the branch ${branch} was kept: ${why}`)
+  }
+  return kept && `The branch ${branch} was deleted. ${kept.says}. Delete that folder when you no longer need the commits; git deletes it by itself after about three months.`
 }
 
 /** Which of these commits the project's main branch contains: what `git merge-base --is-ancestor` says of

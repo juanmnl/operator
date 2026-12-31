@@ -422,6 +422,29 @@ describe('rescueWorktree', () => {
     expect(existsSync(lane.path)).toBe(true)
   })
 
+  it('counts only while everything the rescue copied is still there (Review #6533 V4)', async () => {
+    const { lane } = await busyLane()
+    const { dir } = await reap.rescueWorktree(lane.path)
+    const report = join(dir, 'files', 'dev', 'results', 'report.md')
+    const losses: Array<[file: string, lose: (file: string) => void]> = [
+      [report, (f) => rmSync(f)],
+      [report, (f) => writeFileSync(f, '')],
+      [join(dir, 'changes.patch'), (f) => rmSync(f)],
+      [join(dir, 'commits.bundle'), (f) => rmSync(f)],
+      [join(dir, 'commits.bundle'), (f) => writeFileSync(f, '')],
+      [join(dir, 'manifest.json'), (f) => rmSync(f)],
+    ]
+    for (const [file, lose] of losses) {
+      const whole = readFileSync(file)
+      lose(file)
+      expect(await entryFor(lane.path), file).toMatchObject({ needsUnsavedConfirm: true, rescuedTo: undefined })
+      writeFileSync(file, whole)
+    }
+    expect((await entryFor(lane.path)).rescuedTo).toBe(dir)
+    rmSync(report)
+    expect((await reap.removeSelected([lane.path], [])).removed).toEqual([])
+  })
+
   it('does not mark a folder preserved when a status entry is a directory it could not copy (Review finding 7)', async () => {
     const repo = scratchRepo()
     const lane = await wt.createWorktree(repo)

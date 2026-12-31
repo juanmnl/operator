@@ -29,6 +29,10 @@ export function restoreCwdPlan(
   return saved.worktreeBranch && saved.sourceCwd ? 'rebuild' : 'as-is'
 }
 
+/** The toast for a lane that could not go back on its own branch (`WorktreeCreateResult.note`). */
+export const newBranchToast = (note: string, projectId: string | undefined, roleId: string | undefined) =>
+  ({ about: { projectId, roleId }, kind: 'info' as const, text: 'Resumed on a new\u00a0branch', detail: note })
+
 /** Run `restore` for `key` unless that lane is live or another restore of it is under way.
  *  `inFlight` is shared by every caller; the key is released when `restore` settles. */
 export async function restoreOnce(

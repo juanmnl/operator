@@ -9,11 +9,12 @@
 // (`mergeBranch` in electron/src/main/worktree.ts). Discard is the same.
 
 import type { WorktreeStatus } from '../../shared/types'
+import { checkoutsText } from '../../shared/checkouts'
 import { submoduleCommitsText } from '../../shared/submodule-commits'
 
 export interface LaneMergeCalls {
   merge: (path: string, sourceRoot: string, branch: string, baseBranch: string, ownTerminalId?: string, commitMessage?: string) => Promise<{ ok: boolean; message?: string }>
-  discard: (path: string, sourceRoot: string, branch: string, ownTerminalId?: string) => Promise<{ ok: boolean; error?: string }>
+  discard: (path: string, sourceRoot: string, branch: string, ownTerminalId?: string) => Promise<{ ok: boolean; message?: string; error?: string }>
 }
 
 export interface LaneRef {
@@ -37,7 +38,7 @@ export async function mergeLane(calls: LaneMergeCalls, lane: LaneRef, baseBranch
 
 export async function discardLane(calls: LaneMergeCalls, lane: LaneRef): Promise<StepResult> {
   const r = await calls.discard(lane.worktreePath, lane.sourceRoot, lane.branch, ownId(lane))
-  return r.ok ? { ok: true } : { ok: false, error: r.error || 'Discard failed' }
+  return r.ok ? { ok: true, message: r.message } : { ok: false, error: r.error || 'Discard failed' }
 }
 
 /** What the worktree holds besides the branch, as the confirmation says it. `status` is null until git
@@ -52,10 +53,23 @@ function alsoLost(status: WorktreeStatus | null | 'unknown'): string {
     + (status.submoduleCommits === null ? ' Git could not say whether its submodules have commits that are on no\u00a0remote.' : '')
 }
 
+/** What is known about other checkouts in the worktree. Discard asks for it when it is pressed; until the
+ *  answer is there the confirmation says that it is missing. */
+function checkoutsInside(status: WorktreeStatus | null | 'unknown'): string {
+  if (status === 'unknown') return ' Operator could not check whether another checkout is inside\u00a0it.'
+  const inside = status?.inside
+  if (!inside) return ' Operator has not checked yet whether another checkout is inside\u00a0it.'
+  if (inside.blocked) return ` Discard will refuse, because ${inside.blocked}.`
+  return (inside.checkouts ? ` Also deleted: ${checkoutsText(inside.checkouts)}, with no changes and no commits of ${inside.checkouts.length === 1 ? 'its' : 'their'}\u00a0own.` : '')
+    + (inside.changedCheckouts ? ` Also deleted: ${checkoutsText([], inside.changedCheckouts)}.` : '')
+    + (inside.unchecked ? ` Operator could not check whether another checkout is inside it (${inside.unchecked}); one would be deleted with\u00a0it.` : '')
+}
+
 /** The confirmation Discard shows first: it deletes the branch and what is in the worktree, and the
  *  lane may be running. */
 export function discardConfirmText(branch: string, laneRunning: boolean, status: WorktreeStatus | null | 'unknown'): string {
   return `Delete branch ${branch} and its worktree? Commits only on that branch are lost.`
     + alsoLost(status)
+    + checkoutsInside(status)
     + (laneRunning ? ' The lane is still running; it will be stopped once nothing refuses the discard.' : '')
 }

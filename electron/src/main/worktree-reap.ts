@@ -28,10 +28,11 @@ import { basename, dirname, join, resolve as resolvePath } from 'node:path'
 import { promisify } from 'node:util'
 import { loadProjects, operatorDir } from './store'
 import type { WorktreeQuickEntry } from '../../../src/shared/types'
+import { checkoutsText } from '../../../src/shared/checkouts'
 import { submoduleCommitCount, submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import {
   appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, gitEnv, provePairing, regularFile,
-  removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unpushedInSubmodules, unsavedStatus, UnsavedWorkError, type FileReader, type Provenance,
+  checkoutInside, insideWords, removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unpushedInSubmodules, unsavedStatus, UnsavedWorkError, type Nesting, type FileReader, type Provenance,
 } from './worktree'
 
 // Moved to worktree.ts (removal needs them, and worktree.ts cannot import this module); re-exported
@@ -164,6 +165,9 @@ export interface WorktreeFacts {
   liveTerminalId?: string
   /** `dangerousRemovalReason(path, sourceRepo)` — reused untouched from `worktree.ts`. */
   guardReason: string | null
+  /** Other checkouts inside it (`checkoutInside`), which an automatic removal refuses. It reads every folder, so
+   *  it is only asked for the overview, with the sizes; the removal always asks. */
+  inside?: Nesting
 }
 
 export interface ReapEntry {
@@ -199,6 +203,14 @@ export interface ReapEntry {
   /** Merged by squash or rebase (every patch is in the default branch). Label only. */
   mergedByPatch?: boolean
   backfilled?: boolean
+  /** Why no removal is possible, whatever is confirmed: another checkout is inside it. */
+  blocked?: string
+  /** Why it could not be checked for another checkout. A person can confirm the removal. */
+  unchecked?: string
+  /** Checkouts inside it that hold nothing of their own. A person can confirm that they go too. */
+  checkouts?: string[]
+  /** Checkouts in `node_modules` with uncommitted changes, which a person can confirm as well. */
+  changedCheckouts?: string[]
 }
 
 export interface ReapPlan {
@@ -295,7 +307,11 @@ function describe(cls: ReapClass, f: WorktreeFacts): string {
           ? 'Merged, but git could not say whether its submodules have commits that are on no remote — select it to remove it, with confirmation.'
           : f.submoduleCommits?.length
             ? `Merged, but it has ${submoduleCommitsText(f.submoduleCommits)}, and removing it deletes them — select it to remove it, with confirmation.`
-            : 'Merged and clean — safe to remove; the branch is kept.'
+            : f.inside?.kind === 'spare'
+              ? `Merged, but it contains ${checkoutsText(f.inside.paths, f.inside.changed)}, and removing it deletes ${f.inside.paths.length + (f.inside.changed?.length ?? 0) === 1 ? 'it' : 'them'} — select it to remove it, with confirmation.`
+              : f.inside?.kind === 'unknown'
+                ? 'Merged, but Operator could not check it for another checkout — select it to remove it, with confirmation.'
+                : 'Merged and clean — safe to remove; the branch is kept.'
     case 'merged-dirty': return f.dirtIsNonWork
       ? 'Merged; its only uncommitted files are copies of files that exist elsewhere, or a node_modules link — select it to remove it.'
       : 'Merged, with uncommitted changes — not removed automatically; select it to remove it, with confirmation.'
@@ -321,6 +337,7 @@ function describe(cls: ReapClass, f: WorktreeFacts): string {
 function isAuto(cls: ReapClass, f: WorktreeFacts): boolean {
   if (f.guardReason) return false
   if (f.liveTerminalId) return false
+  if (f.inside && f.inside.kind !== 'clean') return false
   // Only the proved shape. Anything else small and git-less could be a lane's own scratch folder,
   // and goes through Settings selection with the plain-path confirmation (Review finding 2).
   if (cls === 'debris') return !!f.interruptedCreate
@@ -378,7 +395,7 @@ export const needsUnsavedConfirm = (u: UnsavedWork): boolean => u.any || !u.know
  *  Merge state is not a condition: a branch with no unsaved commits has nothing that exists only
  *  here, and the branch is kept either way. */
 export function wouldAutoRemove(f: WorktreeFacts, now: number): string | null {
-  if (f.liveTerminalId || f.guardReason || !f.provenance) return null
+  if (f.liveTerminalId || f.guardReason || !f.provenance || (f.inside && f.inside.kind !== 'clean')) return null
   // Git-orphaned folders are NOT taken (user decision, 2026-09-16): git cannot read them, so their
   // unsaved state is unknown. They are shown for manual removal with the confirmation only.
   if (!f.gitValid || !f.sourceRepoExists) return null
@@ -405,7 +422,7 @@ export function reapPlanFrom(facts: readonly WorktreeFacts[], sizesOmitted = fal
       auto,
       // The guard's own sentence wins when it is the blocker: it is more specific than anything
       // the class could say, and it is the reason a human most needs to see.
-      reason: f.guardReason ? `Refused: ${f.guardReason}` : describe(cls, f),
+      reason: f.guardReason ? `Refused: ${f.guardReason}` : f.inside?.kind === 'nested' ? `Refused: it contains ${f.inside.what}` : describe(cls, f),
       repo: f.provenance?.sourceRepo ?? f.sourceRepoHint,
       live: !!f.liveTerminalId,
       uncommitted: unsaved.uncommitted,
@@ -419,6 +436,7 @@ export function reapPlanFrom(facts: readonly WorktreeFacts[], sizesOmitted = fal
       wouldRemove: wouldAutoRemove(f, now) ?? undefined,
       backfilled: f.backfilled,
       ...(f.mergedByPatch ? { mergedByPatch: true } : {}),
+      ...(f.inside ? insideWords(f.inside) : {}),
     }
   })
   const auto = entries.filter((e) => e.auto)
@@ -467,7 +485,7 @@ export function removalDecision(f: WorktreeFacts, unsavedConfirmed: boolean): Re
   return repo ? { kind: 'git', sourceRepo: repo } : { kind: 'plain' }
 }
 
-const entryNeedsConfirm = (f: WorktreeFacts): boolean => needsUnsavedConfirm(unsavedWorkOf(f)) || !gitRepoFor(f)
+const entryNeedsConfirm = (f: WorktreeFacts): boolean => needsUnsavedConfirm(unsavedWorkOf(f)) || f.inside?.kind === 'unknown' || f.inside?.kind === 'spare' || !gitRepoFor(f)
 
 // ── gathering the facts ──────────────────────────────────────────────────────────────────────
 
@@ -946,6 +964,7 @@ export async function gatherFacts(opts: { withSizes?: boolean; refreshSizes?: bo
       // REUSED UNTOUCHED from worktree.ts. It is the one piece of this system the audit calls
       // already solid, and the plan asks it the same question the removal will ask.
       guardReason: dangerousRemovalReason(path, sourceRepo),
+      ...(opts.withSizes ? { inside: await checkoutInside(path, registered ? sourceRepo : undefined) } : {}),
     }
   }))
 
@@ -1128,7 +1147,7 @@ async function liveClaimNow(path: string): Promise<string | undefined> {
   return undefined
 }
 
-/** `unread`: refused because git could not say what is in it, which the user can confirm. The removal
+/** `unread`: refused because what is in it is not known, which the user can confirm. The removal
  *  gives git 30 s and the overview does not, so a folder can be clean there and refused here. */
 export interface RemoveSelectedResult { removed: string[]; failed: Array<{ path: string; error: string; unread?: boolean }> }
 
@@ -1150,7 +1169,7 @@ export async function removeSelected(paths: readonly string[], confirmedUnsaved:
       if (decision.kind === 'git') {
         await removeWorktreeDurably(path, decision.sourceRepo, { branch: f.branch, reason: 'removed from Settings', lossConfirmed: confirmed.has(path) })
       } else {
-        await removePlainDirectory(path)
+        await removePlainDirectory(path, { lossConfirmed: confirmed.has(path) })
       }
       result.removed.push(path)
     } catch (e) {
@@ -1215,7 +1234,24 @@ export async function workFingerprint(path: string, branch: string | undefined):
  *  counts as unsaved again. */
 async function rescuedNow(path: string, branch: string | undefined, rescues: ReadonlyMap<string, RescueRecord>): Promise<string | undefined> {
   const rescue = rescues.get(path)
-  return rescue && existsSync(rescue.dir) && (await workFingerprint(path, branch)) === rescue.fingerprint ? rescue.dir : undefined
+  return rescue && await rescueIsWhole(rescue.dir, path) && (await workFingerprint(path, branch)) === rescue.fingerprint ? rescue.dir : undefined
+}
+
+/** The rescue folder still has everything its manifest lists, and each file the size it has in the
+ *  worktree. The folder alone was taken for the copy, also when it had been emptied (Review #6533 V4). */
+async function rescueIsWhole(dir: string, path: string): Promise<boolean> {
+  try {
+    const m = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as { files: string[]; patch: string; bundle?: string }
+    await lstat(join(dir, m.patch))
+    // Git writes no empty bundle, but the patch is empty when only new files were rescued.
+    if (m.bundle && !(await lstat(join(dir, m.bundle))).size) return false
+    for (const f of m.files) {
+      if ((await lstat(join(dir, 'files', f))).size !== (await lstat(join(path, f))).size) return false
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Every uncommitted change in `path` exists somewhere else too: copies of files the source checkout
@@ -1673,7 +1709,7 @@ export function worktreeDoneVerdict(laneCwd: string | undefined, f: WorktreeFact
     ok: false,
     message: f.submoduleCommits
       ? `Not released: ${laneCwd} (branch ${f.branch}) has ${submoduleCommitsText(f.submoduleCommits)}. A submodule's repository is removed with the worktree, so ${submoduleCommitCount(f.submoduleCommits) === 1 ? 'it' : 'they'} would be lost. `
-        + `If your task allows it, push ${submoduleCommitCount(f.submoduleCommits) === 1 ? 'it' : 'them'} from the submodule and call worktree_done again; if not, call mcp__operator__report, say so, and do not call worktree_done. ${nothing}`
+        + `Push only commits that you made in this session, and only if your task allows it; then call worktree_done again. Otherwise call mcp__operator__report, say so, and do not call worktree_done. ${nothing}`
       : `git could not say whether the submodules in ${laneCwd} have commits that are on no remote, so it will not be removed. Call mcp__operator__report instead. ${nothing}`,
   }
 }
