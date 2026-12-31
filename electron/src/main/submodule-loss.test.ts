@@ -179,3 +179,79 @@ describe('changes that exist somewhere else', () => {
     expect((await removeSelected([])).removed).toEqual([lane])
   })
 })
+
+// A library that releases on tags: the release commit is on no branch (Review #6533 V1).
+describe('a submodule whose remote has a release tag on no branch', () => {
+  let lib: string
+  let release: string
+  beforeEach(() => {
+    lib = git(sub, 'remote', 'get-url', 'origin')
+    git(lib, 'switch', '-q', '--detach')
+    writeFileSync(join(lib, 's.txt'), 'released\n')
+    git(lib, 'commit', '-qam', 'release')
+    git(lib, 'tag', '-a', 'v1', '-m', 'v1')
+    release = git(lib, 'rev-parse', 'HEAD')
+    git(lib, 'switch', '-q', 'elsewhere')
+  })
+  /** A new lane, whose submodule is cloned with that tag, at `commit`. */
+  const newLane = async (commit = 'main') => {
+    const source = join(repo, 'vendor', 'lib')
+    git(source, 'fetch', '-q', '--tags')
+    git(source, 'checkout', '-q', commit)
+    git(repo, 'commit', '-q', '--allow-empty', '-am', 'pin')
+    ;({ path: lane, branch } = await wt.createWorktree(repo))
+    git(lane, 'submodule', '--quiet', 'update', '--init')
+    sub = join(lane, 'vendor', 'lib')
+  }
+  const counted = async () => (await facts()).submoduleCommits
+  const commitInSub = (text: string) => { writeFileSync(join(sub, 's.txt'), text); git(sub, 'commit', '-qam', text.trim()) }
+  const point = () => { git(lane, 'commit', '-qam', 'point at it') }
+
+  it('closes unchanged, on the branch and pinned to the tag', async () => {
+    for (const commit of ['main', 'v1']) {
+      await newLane(commit)
+      expect(git(sub, 'tag')).toBe('v1')
+      expect(git(sub, 'rev-parse', 'HEAD') === release).toBe(commit === 'v1')
+      expect(await counted()).toEqual([])
+      expect((await worktreeDone()).isError).toBeFalsy()
+      await reap.removeWorktreeDurably(lane, repo)
+      expect(existsSync(lane)).toBe(false)
+    }
+  })
+
+  it('closes unchanged when it is pinned to a commit that no ref names any more', async () => {
+    git(repo, 'config', '--global', 'uploadpack.allowAnySHA1InWant', 'true')
+    await newLane('v1')
+    git(lib, 'tag', '-d', 'v1')
+    ;({ path: lane, branch } = await wt.createWorktree(repo))
+    git(lane, 'submodule', '--quiet', 'update', '--init')
+    sub = join(lane, 'vendor', 'lib')
+    expect(git(sub, 'tag')).toBe('')
+    expect(git(sub, 'rev-parse', 'HEAD')).toBe(release)
+    expect(await counted()).toEqual([])
+  })
+
+  it('still counts the commit a lane made on it, tagged or not, and says to push only its own', async () => {
+    await newLane('v1')
+    commitInSub('mine\n')
+    point()
+    expect(await counted()).toEqual([{ name: 'vendor/lib', commits: 1 }])
+    git(sub, 'tag', 'mine')
+    git(sub, 'checkout', '-q', 'v1') // now only the lane's tag names it
+    git(lane, 'commit', '-qam', 'back')
+    expect(await counted()).toEqual([{ name: 'vendor/lib', commits: 1 }])
+    await expect(reap.removeWorktreeDurably(lane, repo)).rejects.toMatchObject({ left: 'it has 1 commit in the submodule vendor/lib that is on no remote' })
+    expect((await worktreeDone()).content[0].text).toContain('Push only commits that you made in this session')
+  })
+
+  it('counts the lane\'s tag also after git packed the tags, and then the remote\'s as well', async () => {
+    await newLane()
+    // The checkout's time is kept in whole seconds.
+    await new Promise((r) => setTimeout(r, 1100))
+    commitInSub('mine\n')
+    git(sub, 'tag', 'mine')
+    git(sub, 'checkout', '-q', 'main')
+    git(sub, 'pack-refs', '--all')
+    expect((await counted())![0].commits).toBe(2)
+  })
+})

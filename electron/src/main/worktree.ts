@@ -885,17 +885,34 @@ async function submoduleRepos(modules: string): Promise<string[]> {
   return found
 }
 
+/** What a submodule's repository had when git had just checked it out, besides its remote's branches:
+ *  the tags, and the commit the project points at. All of it came from the remote, and both can be on no
+ *  branch there (Review #6533 V1). `git submodule update` clones, which writes the tags to `packed-refs`,
+ *  and then checks the commit out, which is the second line of HEAD's log. A file written after that can
+ *  hold a tag made here, and is not used. Nothing is answered when the log does not start that way. */
+async function hadAtCheckout(repo: string): Promise<string[]> {
+  const log = await readFile(join(repo, 'logs', 'HEAD'), 'utf8').catch(() => '')
+  const [cloned, checkedOut] = log.split('\n', 2)
+  const at = /^[0-9a-f]+ ([0-9a-f]+) .*> (\d+) [-+]\d+\tcheckout: /.exec(checkedOut ?? '')
+  if (!at || !/^0+ .*\tclone: /.test(cloned)) return []
+  const packed = join(repo, 'packed-refs')
+  const written = await stat(packed).then((s) => Math.floor(s.mtimeMs / 1000), () => Infinity)
+  const tags = written <= Number(at[2]) ? (await readFile(packed, 'utf8')).matchAll(/^([0-9a-f]+) refs\/tags\//gm) : []
+  return [...new Set([at[1], ...[...tags].map((m) => m[1])])]
+}
+
 /** The submodules of a worktree with commits that none of their remotes has. Removing the worktree
  *  deletes git's record of it, `admin`, and the submodules' repositories are in there: the branch
- *  would then name a submodule commit that no longer exists (Review #6517 U2). Decided from the
- *  remote-tracking refs, without the network, so a commit that a remote has but no ref here shows
- *  (a shallow submodule's) counts too. Rejects when git cannot say for one of them. */
+ *  would then name a submodule commit that no longer exists (Review #6517 U2). Decided without the
+ *  network, from the remote-tracking refs and from what was there at the checkout (`hadAtCheckout`), so a
+ *  commit fetched later that is on no branch of the remote counts too. Rejects when git cannot say for
+ *  one of them. */
 export async function unpushedInSubmodules(admin: string): Promise<SubmoduleCommits[]> {
   const modules = join(admin, 'modules')
   const found: SubmoduleCommits[] = []
   for (const repo of await submoduleRepos(modules)) {
     // `--all` includes the stash; HEAD is named because it is usually detached.
-    const count = (await diffGit(repo, ['--git-dir=.', 'rev-list', '--count', 'HEAD', '--all', '--not', '--remotes'])).trim()
+    const count = (await diffGit(repo, ['--git-dir=.', 'rev-list', '--count', 'HEAD', '--all', '--not', '--remotes', ...await hadAtCheckout(repo)])).trim()
     if (!/^\d+$/.test(count)) throw new Error(`git gave no number of commits for ${repo}`)
     if (count !== '0') found.push({ name: relative(modules, repo), commits: Number(count) })
   }

@@ -1673,7 +1673,7 @@ export function worktreeDoneVerdict(laneCwd: string | undefined, f: WorktreeFact
     ok: false,
     message: f.submoduleCommits
       ? `Not released: ${laneCwd} (branch ${f.branch}) has ${submoduleCommitsText(f.submoduleCommits)}. A submodule's repository is removed with the worktree, so ${submoduleCommitCount(f.submoduleCommits) === 1 ? 'it' : 'they'} would be lost. `
-        + `If your task allows it, push ${submoduleCommitCount(f.submoduleCommits) === 1 ? 'it' : 'them'} from the submodule and call worktree_done again; if not, call mcp__operator__report, say so, and do not call worktree_done. ${nothing}`
+        + `Push only commits that you made in this session, and only if your task allows it; then call worktree_done again. Otherwise call mcp__operator__report, say so, and do not call worktree_done. ${nothing}`
       : `git could not say whether the submodules in ${laneCwd} have commits that are on no remote, so it will not be removed. Call mcp__operator__report instead. ${nothing}`,
   }
 }
