@@ -1030,14 +1030,14 @@ describe('the data that is not recorded yet', () => {
     expect($('[data-work-report]')!.dataset.workReport).toBe('415')
     await click($('[data-work-report-back]'))
     await click(node('r:415'))
-    expect($('[data-work-card-branch]')!.textContent).toBe('operator/list-key · 4c1d0aa')
-    expect($('[data-work-card-branch]')!.parentElement!.textContent).toBe('lane folder\u2019s\u00a0branchoperator/list-key · 4c1d0aacommit in local main')
+    expect([$('[data-work-card-branch]')!.textContent, $('[data-work-card-commit]')!.textContent]).toEqual(['operator/list-key', '4c1d0aa'])
+    expect($('[data-work-card-branch]')!.parentElement!.parentElement!.textContent).toBe('lane folder\u2019s\u00a0branchoperator/list-key4c1d0aacommit in local main')
     expect([$('[data-work-card-state]')!.textContent, $('[data-work-card-verdict]')!.textContent, card()!.textContent!.toLowerCase().includes('merged')]).toEqual(['Report', 'Verdict: pass', false])
-    // "Report for" is the task the report names; the #N citations stay in "Cited by".
+    // "For task" is the task the report names; the #N citations stay in "Cited by".
     expect($('[data-work-card-for]')!.dataset.workChip).toBe('t:t2')
     // A report from the main checkout is in main from the start: nothing is said.
     await click(node('r:412'))
-    expect([$('[data-work-card-branch]')!.textContent, $('[data-work-card-base]')]).toEqual(['main · 91be7f3', null])
+    expect([$('[data-work-card-branch]')!.textContent, $('[data-work-card-commit]')!.textContent, $('[data-work-card-base]')]).toEqual(['main', '91be7f3', null])
     await click($('[data-work-card-for]'))
     expect(card()!.dataset.workCard).toBe('t:t1')
     // The rows are where they were without those fields.

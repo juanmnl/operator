@@ -69,7 +69,9 @@ export const WorkCard = forwardRef<HTMLDivElement, {
       )}
       {forTask && (
         <div style={row}>
-          <span style={labelStyle}>Report for</span>
+          {/* "For task", not "Report for": the label column fits eight letters, and the longer one
+              broke over two lines at every panel width. */}
+          <span style={labelStyle}>For task</span>
           <button className="work-chip" data-work-chip={forTask.key} data-work-card-for title={forTask.title} onClick={() => onSelect(forTask.key)} style={chipStyle}>{clock(forTask.ms)} <span style={{ color: laneTextColor(laneOf(forTask.lane)?.accent) }}>{laneName(forTask.lane)}</span></button>
         </div>
       )}
@@ -109,11 +111,19 @@ export const WorkCard = forwardRef<HTMLDivElement, {
           another folder is stamped with its own, so it is not worded as the work's branch. The
           commit check says where the commit is, never "merged": see lib/work-graph `inBase`. */}
       {node.kind === 'report' && (node.branch || node.head) && (
-        <div style={row}>
-          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', whiteSpace: 'nowrap' }}>{node.branch ? <>lane folder&rsquo;s&nbsp;branch</> : <>lane folder&rsquo;s&nbsp;commit</>}</span>
-          <span data-work-card-branch title={node.branch ?? node.head} style={{ ...MONO, fontSize: 'var(--text-xs)', color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{[node.branch, node.head?.slice(0, 7)].filter(Boolean).join(' · ')}</span>
-          {node.inBase === 'in' && <span data-work-card-base style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', whiteSpace: 'nowrap' }}>commit in {base}</span>}
-          {node.inBase === 'out' && <span data-work-card-base title="A squash or rebase merge also reads this way" style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', whiteSpace: 'nowrap' }}>commit not in {base}</span>}
+        // Two parts that wrap as wholes: the branch, which is cut with an ellipsis when it is
+        // longer than the line, and the commit with its check, which are never cut. On one line
+        // the branch took the cut for all three and the commit was not shown at 360 px.
+        <div style={{ ...row, flexWrap: 'wrap', rowGap: 'var(--sp-1)' }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-3)', minWidth: 0, maxWidth: '100%' }}>
+            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', whiteSpace: 'nowrap' }}>{node.branch ? <>lane folder&rsquo;s&nbsp;branch</> : <>lane folder&rsquo;s&nbsp;commit</>}</span>
+            {node.branch && <span data-work-card-branch title={node.branch} style={{ ...MONO, fontSize: 'var(--text-xs)', color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node.branch}</span>}
+          </span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-3)', flexShrink: 0, whiteSpace: 'nowrap' }}>
+            {node.head && <span data-work-card-commit title={node.head} style={{ ...MONO, fontSize: 'var(--text-xs)', color: 'var(--fg)' }}>{node.head.slice(0, 7)}</span>}
+            {node.inBase === 'in' && <span data-work-card-base style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)' }}>commit in {base}</span>}
+            {node.inBase === 'out' && <span data-work-card-base title="A squash or rebase merge also reads this way" style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)' }}>commit not in {base}</span>}
+          </span>
         </div>
       )}
       {note && <div data-work-card-note style={{ fontSize: 'var(--text-sm)', lineHeight: 1.4, color: 'var(--fg-muted)' }}>{note}</div>}
