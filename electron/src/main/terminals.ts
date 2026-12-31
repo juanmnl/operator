@@ -114,6 +114,12 @@ interface Managed {
   olderBytes: number
   /** A block of `older` was dropped, so what is kept does not start at the lane's first byte. */
   olderDropped: boolean
+  /** All output so far: received from the pty, and sent on (the rest waits in `out`). */
+  receivedBytes: number
+  sentBytes: number
+  /** Each size the pty was given and how much output had arrived by then, for a capture. Only as far
+   *  back as the kept output. */
+  sizes: Array<{ at: number; cols: number; rows: number; received: number }>
   devPort?: number
   /** Chrome DevTools Protocol port for an Electron project's app (preview-cdp-port.ts). */
   cdpPort?: number
@@ -419,7 +425,7 @@ export class TerminalManager {
     const cols = clamp(o.cols, 20, 500) ?? DEFAULT_COLS
     const rows = clamp(o.rows, 5, 200) ?? DEFAULT_ROWS
 
-    const managed: Managed = { id, laneKey: o.laneKey, projectId: o.projectId ?? undefined, startedAt: new Date().toISOString(), cwd: o.cwd, sessionId: o.sessionId, pty: null, pending: null, history: [], historyBytes: 0, older: [], olderBytes: 0, olderDropped: false, devPort, cdpPort, sniffedPorts: new Set(), claudeVersion: o.claudeVersion ?? null, roleId: o.roleId ?? undefined, out: this.outputFor(() => managed), exited: false, mcpInput: { env, enabledPlugins: o.enabledPlugins } }
+    const managed: Managed = { id, laneKey: o.laneKey, projectId: o.projectId ?? undefined, startedAt: new Date().toISOString(), cwd: o.cwd, sessionId: o.sessionId, pty: null, pending: null, history: [], historyBytes: 0, older: [], olderBytes: 0, olderDropped: false, receivedBytes: 0, sentBytes: 0, sizes: [], devPort, cdpPort, sniffedPorts: new Set(), claudeVersion: o.claudeVersion ?? null, roleId: o.roleId ?? undefined, out: this.outputFor(() => managed), exited: false, mcpInput: { env, enabledPlugins: o.enabledPlugins } }
     this.terminals.set(id, managed)
     if (cdpPort) this.cdpReserving.delete(cdpPort)
 
@@ -428,6 +434,7 @@ export class TerminalManager {
       if (managed.pending) { clearTimeout(managed.pending.timer); managed.pending = null }
       const p = ptySpawn(shell, argv, { name: 'xterm-256color', cols: c, rows: r, cwd: o.cwd, env: env as Record<string, string> })
       managed.pty = p
+      this.noteSize(managed, c, r)
       // The lease goes to disk HERE, not at `spawn()`: until the pty is exec'd there is no tree
       // to orphan. Not awaited — a lane must not wait on a file write to start, and the only
       // reader is the next boot.
@@ -445,7 +452,9 @@ export class TerminalManager {
       // TextDecoder would have made of them too.
       p.onData((chunk) => {
         managed.lastActivityAt = Date.now()
-        managed.out.push(Buffer.from(chunk, 'utf8'))
+        const buf = Buffer.from(chunk, 'utf8')
+        managed.receivedBytes += buf.length
+        managed.out.push(buf)
       })
       p.onExit(({ exitCode, signal }) => {
         managed.exited = true
@@ -474,7 +483,7 @@ export class TerminalManager {
    *  is no startup banner wrapped to the wrong width to protect. */
   spawnShell(cwd: string): string {
     const id = this.nextId('sh')
-    const managed: Managed = { id, cwd, pty: null, pending: null, history: [], historyBytes: 0, older: [], olderBytes: 0, olderDropped: false, sniffedPorts: new Set(), claudeVersion: null, out: this.outputFor(() => managed), exited: false }
+    const managed: Managed = { id, cwd, pty: null, pending: null, history: [], historyBytes: 0, older: [], olderBytes: 0, olderDropped: false, receivedBytes: 0, sentBytes: 0, sizes: [], sniffedPorts: new Set(), claudeVersion: null, out: this.outputFor(() => managed), exited: false }
     this.terminals.set(id, managed)
     const shell = loginShell()
     const p = ptySpawn(shell, ['-il'], {
@@ -482,9 +491,12 @@ export class TerminalManager {
       env: { ...stripNestedSessionEnv(process.env), TERM: 'xterm-256color', COLORTERM: 'truecolor' } as Record<string, string>,
     })
     managed.pty = p
+    this.noteSize(managed, DEFAULT_COLS, DEFAULT_ROWS)
     p.onData((chunk) => {
       managed.lastActivityAt = Date.now()
-      managed.out.push(Buffer.from(chunk, 'utf8'))
+      const buf = Buffer.from(chunk, 'utf8')
+      managed.receivedBytes += buf.length
+      managed.out.push(buf)
     })
     p.onExit(({ exitCode, signal }) => {
       managed.exited = true
@@ -560,7 +572,8 @@ export class TerminalManager {
     if (!t?.pty) return
     // node-pty throws on a zero/NaN dimension; a pane mid-teardown can produce one.
     if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols < 1 || rows < 1) return
-    try { t.pty.resize(Math.floor(cols), Math.floor(rows)) } catch { /* pty can race teardown */ }
+    try { t.pty.resize(Math.floor(cols), Math.floor(rows)) } catch { return /* pty can race teardown */ }
+    this.noteSize(t, Math.floor(cols), Math.floor(rows))
   }
 
   /** End a lane AND everything it started.
@@ -757,9 +770,10 @@ export class TerminalManager {
    *  Output still waiting in the batcher is left there: flushing it would change its delivery. */
   keptOutput(id: string): KeptOutput {
     const t = this.terminals.get(id)
+    const start = t ? this.keptFrom(t) : 0
     return t
-      ? { bytes: Buffer.concat([...t.older, ...t.history]), trimmed: t.olderDropped, lastOutputAt: t.lastActivityAt ? new Date(t.lastActivityAt).toISOString() : null, claudeVersion: t.claudeVersion }
-      : { bytes: null, trimmed: false, lastOutputAt: null, claudeVersion: null }
+      ? { bytes: Buffer.concat([...t.older, ...t.history]), sizes: t.sizes.map((s) => ({ at: new Date(s.at).toISOString(), cols: s.cols, rows: s.rows, fromByte: Math.max(0, s.received - start) })), trimmed: t.olderDropped, lastOutputAt: t.lastActivityAt ? new Date(t.lastActivityAt).toISOString() : null, claudeVersion: t.claudeVersion }
+      : { bytes: null, sizes: [], trimmed: false, lastOutputAt: null, claudeVersion: null }
   }
 
   /** Record a dev-server port sniffed from this session's own terminal output.
@@ -1017,7 +1031,21 @@ export class TerminalManager {
     })
   }
 
+  /** How much output came before the oldest byte that is kept. */
+  private keptFrom(t: Managed): number {
+    return t.sentBytes - t.olderBytes - t.historyBytes
+  }
+
+  private noteSize(t: Managed, cols: number, rows: number): void {
+    const last = t.sizes[t.sizes.length - 1]
+    if (last?.cols === cols && last.rows === rows) return
+    t.sizes.push({ at: Date.now(), cols, rows, received: t.receivedBytes })
+    // The size at the oldest kept byte is still needed, those before it are not.
+    while (t.sizes.length > 1 && t.sizes[1].received <= this.keptFrom(t)) t.sizes.shift()
+  }
+
   private pushHistory(t: Managed, buf: Buffer): void {
+    t.sentBytes += buf.length
     t.history.push(buf)
     t.historyBytes += buf.length
     if (t.historyBytes <= REPLAY_CAP * 2) return

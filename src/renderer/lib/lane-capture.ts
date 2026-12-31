@@ -44,13 +44,18 @@ function readBuffer(buf: IBuffer): LaneCaptureBuffer {
 }
 
 export function readPane(term: Terminal, state: { active: boolean; heldOutput: string }): LaneCapturePane {
+  const b = term.buffer.active
+  const box = term.element?.parentElement
   return {
     readAt: new Date().toISOString(),
     unparsedChars: unparsedChars(term),
     cols: term.cols,
     rows: term.rows,
     scrollback: term.options.scrollback ?? null,
-    bufferType: term.buffer.active.type,
+    bufferType: b.type,
+    atBottom: b.viewportY === b.baseY,
+    mouseTracking: term.modes.mouseTrackingMode,
+    sizePx: box ? { width: box.offsetWidth, height: box.offsetHeight } : null,
     active: state.active,
     heldOutput: state.heldOutput,
     buffers: { normal: readBuffer(term.buffer.normal), alternate: readBuffer(term.buffer.alternate) },

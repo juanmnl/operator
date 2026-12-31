@@ -75,7 +75,7 @@ describe('Capture lane output', () => {
     expect(written).toBe(true)
     expect(captures()).toHaveLength(1)
     expect(captures()[0].lane).toMatch(/\S/)
-    expect(captures()[0].pane).toMatchObject({ active: true, bufferType: 'normal' })
+    expect(captures()[0].pane).toMatchObject({ active: true, bufferType: 'normal', atBottom: true, sizePx: { width: expect.any(Number), height: expect.any(Number) } })
     expect(named(...TOUCHES)).toEqual([])
     expect(document.activeElement).toBe(focused)
     expect(calls.map(([fn]) => fn).filter((fn) => ['written', 'revealPath'].includes(fn))).toEqual(['written', 'revealPath'])

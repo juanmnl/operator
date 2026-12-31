@@ -1508,6 +1508,12 @@ export interface LaneCapturePane {
   /** The `scrollback` setting, in lines. */
   scrollback: number | null
   bufferType: 'normal' | 'alternate'
+  /** The view was at the bottom, so new output moved it. */
+  atBottom: boolean
+  /** What the app asked for: with any mode but `none`, clicks go to the app. */
+  mouseTracking: 'none' | 'x10' | 'vt200' | 'drag' | 'any'
+  /** The pane's box in CSS px, or null when it is not in the page. */
+  sizePx: { width: number; height: number } | null
   /** The pane was on screen. A hidden pane keeps less scrollback and holds its new output back. */
   active: boolean
   /** Output that arrived while the pane was hidden and is not in the buffer yet. */

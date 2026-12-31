@@ -31,6 +31,15 @@ describe('reading a pane', () => {
     expect(p.buffers.alternate.text).not.toContain('normal')
   })
 
+  it('records the mouse mode, and whether the view was at the bottom', async () => {
+    const t = make()
+    await write(t, 'row\r\n'.repeat(30))
+    expect(readPane(t, state)).toMatchObject({ mouseTracking: 'none', atBottom: true, sizePx: null })
+    await write(t, '\x1b[?1003h')
+    t.scrollLines(-3)
+    expect(readPane(t, state)).toMatchObject({ mouseTracking: 'any', atBottom: false })
+  })
+
   it('changes nothing: size, scroll position, and output a hidden pane holds', async () => {
     const t = make()
     const events: string[] = []

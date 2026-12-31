@@ -23,6 +23,10 @@ export function safeLaneName(name: string): string {
   return plain.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+/, '').slice(0, NAME_MAX).replace(/[-.]+$/, '') || 'lane'
 }
 
+/** `fromByte` is the offset in history.bin of the first output that arrived after the size was set. A few
+ *  bytes from there on can still be in the old size: the app learns of the change a moment later. */
+export interface PtySize { at: string; cols: number; rows: number; fromByte: number }
+
 /** What main holds for the lane. `bytes` is null when it has no such terminal: suspending or closing a
  *  lane drops them, while a suspended lane's pane stays. */
 export interface KeptOutput {
@@ -32,6 +36,8 @@ export interface KeptOutput {
   /** ISO time of the lane's newest output. Later than the pane's `readAt`: history.bin has rows the buffers
    *  do not. */
   lastOutputAt: string | null
+  /** The pty's sizes while the kept output was printed, oldest first. */
+  sizes: PtySize[]
   claudeVersion: string | null
 }
 
@@ -63,7 +69,7 @@ export async function writeLaneCapture(req: LaneCaptureRequest, kept: KeptOutput
       heldOutputChars: heldOutput.length,
     } : null,
     history: kept.bytes
-      ? { bytes: kept.bytes.length, olderOutputDropped: kept.trimmed, lastOutputAt: kept.lastOutputAt }
+      ? { bytes: kept.bytes.length, olderOutputDropped: kept.trimmed, lastOutputAt: kept.lastOutputAt, sizes: kept.sizes }
       : { gone: 'Operator had already dropped this lane\'s raw output, as it does when a lane is suspended or closed. Only what its pane held was written.' },
     files: {
       ...(kept.bytes ? { 'history.bin': 'The bytes main keeps for this lane, oldest first, undecoded.' } : {}),

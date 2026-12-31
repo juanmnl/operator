@@ -8,6 +8,7 @@ import type { LaneCaptureRequest } from '../../../src/shared/types'
 import { safeLaneName, writeLaneCapture } from './lane-capture'
 import { FLUSH_MS } from './pty-batch'
 
+let mayResize = false
 const ptys: Array<{ data: (s: string) => void; exit: (code: number) => void }> = []
 vi.mock('electron', () => ({ app: { isPackaged: false, getAppPath: () => '/tmp', getPath: () => '/tmp' } }))
 vi.mock('node-pty', () => ({
@@ -17,7 +18,7 @@ vi.mock('node-pty', () => ({
     ptys.push({ data: (s) => onData(s), exit: (exitCode) => onExit({ exitCode }) })
     return {
       pid: 0, onData: (cb: typeof onData) => { onData = cb }, onExit: (cb: typeof onExit) => { onExit = cb },
-      kill: () => { throw new Error('a capture must not kill') }, write: () => { throw new Error('a capture must not write') }, resize: () => { throw new Error('a capture must not resize') },
+      kill: () => { throw new Error('a capture must not kill') }, write: () => { throw new Error('a capture must not write') }, resize: () => { if (!mayResize) throw new Error('a capture must not resize') },
     }
   },
 }))
@@ -25,7 +26,7 @@ vi.mock('./login-shell', () => ({ loginShell: () => '/bin/sh' }))
 
 const savedDir = process.env.OPERATOR_DIR
 let home: string
-beforeEach(() => { ptys.length = 0; home = mkdtempSync(join(tmpdir(), 'lane-capture-')); process.env.OPERATOR_DIR = home })
+beforeEach(() => { ptys.length = 0; mayResize = false; home = mkdtempSync(join(tmpdir(), 'lane-capture-')); process.env.OPERATOR_DIR = home })
 afterEach(() => {
   vi.useRealTimers()
   if (savedDir === undefined) delete process.env.OPERATOR_DIR
@@ -36,10 +37,10 @@ afterEach(() => {
 const buffer = (text: string) => ({ length: 1, ybase: 0, ydisp: 0, text })
 const request = (over: Partial<LaneCaptureRequest> = {}): LaneCaptureRequest => ({
   terminalId: 't1', lane: 'Code',
-  pane: { readAt: '2026-12-30T18:00:01.000Z', unparsedChars: 0, cols: 80, rows: 24, scrollback: 10000, bufferType: 'normal', active: true, heldOutput: '', buffers: { normal: buffer('  hello\n'), alternate: buffer('') } },
+  pane: { readAt: '2026-12-30T18:00:01.000Z', unparsedChars: 0, cols: 80, rows: 24, scrollback: 10000, bufferType: 'normal', atBottom: true, mouseTracking: 'any', sizePx: { width: 800, height: 560 }, active: true, heldOutput: '', buffers: { normal: buffer('  hello\n'), alternate: buffer('') } },
   ...over,
 })
-const kept = (bytes: Buffer | null, trimmed = false) => ({ bytes, trimmed, lastOutputAt: '2026-12-30T18:00:00.500Z', claudeVersion: '2.1.358' })
+const kept = (bytes: Buffer | null, trimmed = false) => ({ bytes, trimmed, sizes: [{ at: '2026-12-30T17:00:00.000Z', cols: 80, rows: 24, fromByte: 0 }], lastOutputAt: '2026-12-30T18:00:00.500Z', claudeVersion: '2.1.358' })
 const mode = (p: string) => (statSync(p).mode & 0o777).toString(8)
 
 describe('the capture folder', () => {
@@ -55,8 +56,8 @@ describe('the capture folder', () => {
     const info = JSON.parse(readFileSync(join(dir, 'capture.json'), 'utf8'))
     expect(info).toMatchObject({
       lane: 'Code', terminalId: 't1', capturedAt: at.toISOString(), operatorVersion: '0.33.0', claudeCodeVersion: '2.1.358',
-      pane: { cols: 80, rows: 24, scrollback: 10000, bufferType: 'normal', active: true, heldOutputChars: 0, readAt: '2026-12-30T18:00:01.000Z', unparsedChars: 0, normal: { length: 1, ybase: 0, ydisp: 0 } },
-      history: { bytes: 3, olderOutputDropped: true, lastOutputAt: '2026-12-30T18:00:00.500Z' },
+      pane: { cols: 80, rows: 24, scrollback: 10000, bufferType: 'normal', atBottom: true, mouseTracking: 'any', sizePx: { width: 800, height: 560 }, active: true, heldOutputChars: 0, readAt: '2026-12-30T18:00:01.000Z', unparsedChars: 0, normal: { length: 1, ybase: 0, ydisp: 0 } },
+      history: { bytes: 3, olderOutputDropped: true, sizes: [{ cols: 80, rows: 24, fromByte: 0 }], lastOutputAt: '2026-12-30T18:00:00.500Z' },
     })
     // The rows are in the text files, not repeated here.
     expect(JSON.stringify(info)).not.toContain('hello')
@@ -193,12 +194,34 @@ describe('what main keeps for a lane', () => {
     expect(new Set(await Promise.all(captured.writes)).size).toBe(6)
   }, 30_000)
 
+  it('comes with the sizes it was printed at, by offset in the bytes', async () => {
+    vi.useFakeTimers()
+    const { tm, id, pty } = await manager()
+    mayResize = true
+    const first = tm.keptOutput(id).sizes
+    expect(first).toMatchObject([{ fromByte: 0 }])
+    pty.data('at the first size '); pty.data('still ✳') // the second read waits in the batcher
+    tm.resize(id, 72, 30); tm.resize(id, 72, 30)
+    pty.data('narrow'); vi.advanceTimersByTime(FLUSH_MS)
+    const { bytes, sizes } = tm.keptOutput(id)
+    expect(sizes).toMatchObject([{ cols: first[0].cols }, { cols: 72, rows: 30 }])
+    expect(bytes!.subarray(sizes[1].fromByte).toString()).toBe('narrow')
+    // Once the older output is dropped, only the sizes of what is kept are left.
+    for (let i = 0; i < 80; i++) { pty.data('x'.repeat(64 * 1024)); vi.advanceTimersByTime(FLUSH_MS) }
+    tm.resize(id, 130, 30)
+    pty.data('wide'); vi.advanceTimersByTime(FLUSH_MS)
+    const late = tm.keptOutput(id)
+    expect(late.trimmed).toBe(true)
+    expect(late.sizes).toMatchObject([{ cols: 72, fromByte: 0 }, { cols: 130 }])
+    expect(late.bytes!.subarray(late.sizes[1].fromByte).toString()).toBe('wide')
+  })
+
   it('is still there after the process exits, and is nothing for a terminal it does not know', async () => {
     const { tm, id, pty } = await manager()
     expect(tm.keptOutput(id).lastOutputAt).toBeNull()
     pty.data('last words'); pty.exit(0)
     expect(Math.abs(Date.now() - Date.parse(tm.keptOutput(id).lastOutputAt!))).toBeLessThan(5000)
     expect(tm.keptOutput(id).bytes!.toString()).toBe('last words')
-    expect(tm.keptOutput('suspended:lane-1')).toEqual({ bytes: null, trimmed: false, lastOutputAt: null, claudeVersion: null })
+    expect(tm.keptOutput('suspended:lane-1')).toEqual({ bytes: null, sizes: [], trimmed: false, lastOutputAt: null, claudeVersion: null })
   })
 })
