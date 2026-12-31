@@ -2,6 +2,8 @@
 
 Date: 2026-12-30. Branch `operator/terminal-links-list`, from main `988632d`. Not pushed, not merged.
 
+**Updated after Review #6449 (HOLD): see "Fixes for Review #6449" at the end. Where that section and the text above disagree, that section is current.**
+
 The side panel has a new tab, **Artifacts**, for the shown lane. It lists every image path and
 http(s) address the lane's terminal printed, newest first. The tab was first built as "Links" and
 renamed on the user's instruction; the file names of the detection code (`lane-links*.ts`) kept
@@ -189,3 +191,168 @@ opened.
   instead of the reload time.
 - Design lane, small: cut the folder from its start at narrow widths so the last folders stay
   visible.
+
+## Fixes for Review #6449
+
+Head after the fixes: the commit that adds this section, on top of `fbc5b93`. One commit per
+finding. Each has a test that fails on the code before it; I ran each test against the earlier
+code to confirm that, except K5 and the label nit, whose tests use a control and a prop that did
+not exist before.
+
+| Finding | Commit | What changed |
+| --- | --- | --- |
+| K1 | `f68ffe5` | Half-written only when drawn in the same place |
+| K2 | `8d6df00` | The address on its row is always listed |
+| K3 | `151d2dd` | Relative-path rule and line limit bounded |
+| K4 | `306a757` | Items keep their own strings |
+| K5 | `442cd9e` | Files outside the lane's folders are read on request |
+| Nit | `4ca52cb` | An unchanged image is not read again |
+| Nit | `3d5ab7b` | "Back to Artifacts" only where leaving returns there |
+| Nits | `7479aab` | `panelToggleBlocked` removed; old names in comments fixed |
+| Tests | `fbc5b93` and this commit | Longer limits for two slow tests |
+
+### K1: a real address dropped when a longer one follows
+
+The scanner now records the text before each address on its row (`FoundLink.before`, the last 160
+characters). The store drops a recently seen address as half-written only when a later drawing
+brings a longer address that starts with it **and has the same text before it**. For an OSC 8
+hyperlink, which Claude Code writes for every address, the text before it is the row up to the
+hyperlink.
+
+- `Local: http://localhost:5173/` then a redraw then `Open http://localhost:5173/admin`: both
+  listed. Same for `https://api.x.dev/v1` and `/v1/users`.
+- The streamed reply from the real bytes still gives one item, as plain text and as hyperlinks.
+
+Remaining case: two addresses, one the start of the other, printed within 10 seconds with
+identical text before them (for example two list items that both start `- `), with a redraw
+between them that does not print the short one again. The short one is then dropped until it is
+printed again. Telling these apart needs the row each was drawn on, which the scanner does not
+track.
+
+### K2: an address near the right edge joined to the next word
+
+Rule chosen:
+
+1. An address at the end of a row is **always listed as it stands on that row**, at once.
+2. The joined address is listed **as well** only with evidence that the address continues:
+   the row ended at exactly the last column, or it ended within 4 columns of it and the next
+   row's first word holds a path or query character (`/ ? & = % # _ ~`, or a dot before a letter
+   or digit).
+3. With no evidence nothing is joined.
+
+Consequence: a hard-wrapped address that is not a hyperlink now gives two items, the cut one and
+the whole one. Before, it gave only the whole one. This is the price of never replacing a printed
+address with a guess. Claude Code writes addresses as OSC 8 hyperlinks, whose address is taken
+whole from the sequence, so this case needs output that does not use hyperlinks.
+
+Measured with Review's method (word-wrapped prose, one address per text, 20,000 texts per width;
+generator in `src/renderer/lib/lane-links-wrap.test.ts`, about 6% of words hold address
+characters, half the texts have indented continuation rows):
+
+| Columns | Before: printed address missing, wrong one listed | Now: printed address missing | Now: a second, wrong address beside the right one |
+| --- | --- | --- | --- |
+| 80 | 5.12% | 0 | 1.34% |
+| 120 | 2.46% | 0 | 0.75% |
+| 160 | 1.32% | 0 | 0.36% |
+
+My generator is not Review's, so the "before" column (5.12 / 2.46 / 1.32) differs from Review's
+4.1 / 2.6 / 1.4. The test in the suite runs 3,000 texts per width and requires 0 missing.
+
+The join of an image path wrapped at a space is unchanged: it lists a path only when the joined
+text ends in an image extension.
+
+### K3: quadratic time
+
+A relative path now names at most 16 folders of at most 128 characters each, so the rule reads a
+bounded length from each starting point. The scanner checks the 8,192 limit before it adds a run
+of text, and cuts a longer run into lines of that length. The test times the rule on chains of
+6,000 and 48,000 characters and requires the longer one to take less than 24 times the shorter
+(quadratic would be 64) and under 250 ms; on the old rule it took 3.0 s.
+
+Consequence: a relative path deeper than 16 folders, or with a name over 128 characters, is not
+listed as a relative path.
+
+### K4: memory
+
+The store copies the strings of each new item and of the half-written candidates
+(`own()`, a JSON round trip), so nothing it keeps points into the output text.
+
+Memory for 500 items, each read from its own 64 K chunk (32 MB of text read in total), measured
+in the test after a forced collection:
+
+| | Kept |
+| --- | --- |
+| Before | 17.3 MB |
+| After | 389 KB |
+
+Review measured 65.8 MB for the same case; my chunks are one byte per character and the scanner
+cuts them into lines, which is the likely difference. The test requires under 1 MB.
+
+### K5: image files read without a click
+
+`mayPreviewUnasked(path, laneFolders)` in `lib/lane-links.ts` decides. A thumbnail is read
+without asking only when the resolved path is:
+
+- inside the lane's working folder (its worktree) or its project folder, or
+- under `/tmp`, `/var/folders` or `/var/tmp` (with or without the `/private` prefix).
+
+`..` is resolved before the check. Any other image row, from a relative or an absolute path,
+shows a **Show** button in place of the thumbnail (label and tooltip "Show preview") and the line
+"Not read: outside this lane's folder". The file is read when the user presses it. Opening the
+row in the Image tab reads the file as before, since that is a click.
+
+Not covered: a symlink inside the lane's folder that points outside it. The check is on the
+path's text; main resolves symlinks when it reads.
+
+### Nits
+
+- **Re-read:** main's `imageInfo` and `imagePreview` now return the file's modified time. When a
+  path is printed again, the list calls `imageInfo` and reads the file only if size or modified
+  time changed.
+- **Visit label:** `AppPreviewPanel` takes `visitReturnsToList`. DashboardView sets it only for
+  the Preview in the side panel. In the main view the button reads "Back to the lane's address".
+- **`panelToggleBlocked`:** removed with its two uses in `DashboardView.tsx`, the toolbar's
+  `panelToggleDisabled` prop and the disabled styling. The layout test now checks directly that
+  every state has a panel tab that is not the main view's surface.
+- **Comments:** `links` tab in `session-layout.ts` and `LinksPanel` in `lane-links.ts` corrected.
+
+### Checks after the fixes
+
+- Root typecheck and both electron typechecks: clean.
+- Renderer suite, one run after the last fix: 188 files, 3122 tests, 3121 passed. The one
+  failure was the new K4 memory test timing out at 5 s under load (its measurement was 390 KB).
+  It now has a 30 s limit and passes alone and with the touched files. The suite was not run a
+  second time.
+- Touched tests after that: 9 files, 237 tests; one timeout under load in the 500-row panel test,
+  which now has a 20 s limit and passes (21 of 21 in its file).
+- `electron/src/main/image-preview.test.ts`: 32 passed. The full electron suite was not rerun;
+  the only electron change is the added `mtimeMs` field.
+
+### Seen running after the fixes
+
+Isolated dev instance on port 1433, fresh `OPERATOR_DIR`, one real lane (Claude Code 2.1.358),
+light theme.
+
+- **K1:** the lane printed `Local: http://localhost:5173/`, `Open http://localhost:5173/admin`,
+  `API https://api.x.dev/v1`, `Users: https://api.x.dev/v1/users` in one streamed reply. All four
+  are listed.
+- **K2:** the lane printed a paragraph with 14 addresses at shifting positions. One row ended in
+  `…/pull/104` at column 82 of 84 with `in` starting the next row. The list holds the 14 printed
+  addresses and no joined one. Claude Code wrote these as hyperlinks, so this run shows the list
+  is right for a real lane but does not exercise the visible-text join rule; that rule is covered
+  by the tests and the simulation.
+- **K5:** a path under `/Users/Shared` showed the Show button and "Not read: outside this lane's
+  folder" and was not read; a path under the temporary folder showed its thumbnail unasked.
+  Pressing Show read the file (it did not exist: "File not found"). At 360 px nothing is outside
+  the panel. Capture: `08-show-preview-360-light.png`.
+
+Not seen running after the fixes: K3 and K4 (tests only), the re-read nit, the visit label in the
+main view, the toolbar without its disabled state in the Preview-in-main-view layout, dark theme
+for the Show button.
+
+### Notes
+
+- The folder line shows `/Users/Shared/artifacts-test` as `~/artifacts-test`. That is the
+  existing `tildePath` helper, not changed here.
+- For the later merge: `operator/lane-capture-fixes` conflicts with this branch in
+  `dev/mock-bridge.ts`. Not resolved here, as instructed.

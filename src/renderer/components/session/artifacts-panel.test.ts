@@ -374,5 +374,6 @@ describe('what the list does not do', () => {
     await print('t1', Array.from({ length: 510 }, (_, i) => `https://example.com/${i}\r\n`).join(''))
     expect(text(host, '[data-artifacts-notes]')).toContain('Showing the latest 500. 11 older artifacts were\u00a0dropped.')
     expect(rows()).toHaveLength(500)
-  })
+    // 500 rows are rendered: about 2.5 s alone, and past 5 s when other suites run beside it.
+  }, 20_000)
 })
