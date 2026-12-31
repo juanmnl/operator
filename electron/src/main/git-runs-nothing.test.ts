@@ -239,16 +239,59 @@ describe('a repository inside a lane\'s worktree', () => {
     await refused(lane)
   })
 
-  it('keeps the lane\'s worktree after a merge, and the merge itself is done', async () => {
-    const { lane, config } = await submodule()
-    const branch = git(lane, 'branch', '--show-current')
-    writeFileSync(join(lane, 's.txt'), 'mine\n')
-    expect(await wt.commitAll(lane, 'mine')).toBe(git(lane, 'rev-parse', 'HEAD'))
-    filter(config)
-    change(join(lane, 'lib'))
-    didRun()
-    expect(await wt.mergeBranch(lane, repo, branch, 'main', { ptys: [] })).toMatchObject({ ok: true, message: expect.stringContaining('git could not read its status') })
-    expect(git(repo, 'show', 'HEAD:s.txt')).toBe('mine')
-    expect([existsSync(lane), didRun()]).toEqual([true, false])
+  // Review #6606 G1. The Diff tab always sends a message, and the lane to stop.
+  describe('and a merge from the Diff tab', () => {
+    let lane = '', config = '', branch = '', stopped = 0, whenStopped = () => {}
+    const merge = () => wt.mergeBranch(lane, repo, branch, 'main', { ptys: [] }, { commitMessage: 'from the panel', stopLane: async () => { stopped++; whenStopped() } })
+    beforeEach(async () => {
+      ({ lane, config } = await submodule())
+      branch = git(lane, 'branch', '--show-current')
+      stopped = 0
+      whenStopped = () => {}
+      writeFileSync(join(lane, 's.txt'), 'mine\n')
+      await wt.commitAll(lane, 'mine')
+      writeFileSync(join(repo, 'untracked.txt'), 'n') // the project's folder usually has some
+    })
+    const mergedAndKept = async () => {
+      expect(await merge()).toEqual({ ok: true, message: `Merged ${branch} into main. The worktree was kept, because the submodule lib was not read: ${NAMED}, and Operator runs git only where every setting is known to be harmless: ${lane}` })
+      expect([git(repo, 'show', 'HEAD:s.txt'), existsSync(lane), stopped, didRun()]).toEqual(['mine', true, 1, false])
+    }
+
+    it('merges what is committed, and keeps the worktree', async () => {
+      filter(config)
+      change(join(lane, 'lib'))
+      await mergedAndKept()
+    })
+
+    it('does the same when the setting appears while the lane is stopped', async () => {
+      whenStopped = () => filter(config)
+      await mergedAndKept()
+    })
+
+    it.each<[string, string, () => void]>([
+      ['a changed file', NAMED, () => writeFileSync(join(lane, 's.txt'), 'more\n')],
+      ['a new file', NAMED, () => writeFileSync(join(lane, 'new.txt'), 'n')],
+      ['another commit of the submodule', NAMED, () => { git(join(lane, 'lib'), 'commit', '-q', '--allow-empty', '-m', 'two') }],
+      ['a new repository that must not be read', 'the repository inner was not read', () => {
+        git(SANDBOX, 'clone', '-q', newRepo(), join(lane, 'inner'))
+        filter(join(lane, 'inner', '.git', 'config'))
+        git(SANDBOX, 'config', '--file', config, '--remove-section', 'filter.x')
+      }],
+    ])('is refused before the lane is stopped with %s to commit', async (_, what, set) => {
+      filter(config)
+      set()
+      const head = git(repo, 'rev-parse', 'HEAD')
+      const { ok, message } = await merge()
+      expect(ok).toBe(false)
+      expect(message).toContain('Nothing was merged, because the worktree has 1 uncommitted change that Operator cannot commit: ')
+      expect(message).toContain(what)
+      expect([git(repo, 'rev-parse', 'HEAD'), existsSync(lane), stopped, didRun()]).toEqual([head, true, 0, false])
+    })
+
+    it('commits, merges and removes the worktree when the settings are harmless', async () => {
+      writeFileSync(join(lane, 's.txt'), 'more\n')
+      expect(await merge()).toEqual({ ok: true })
+      expect([git(repo, 'show', 'HEAD:s.txt'), existsSync(lane), stopped]).toEqual(['more', false, 1])
+    })
   })
 })

@@ -1022,12 +1022,14 @@ async function onlyPlainSettings(dir: string, depth = 0): Promise<void> {
 /** The repository of the checkout in `dir`: its `.git`, or the folder that a `.git` file names. */
 const repositoryOf = (dir: string): string => gitdirFromGitFile(regularFile(join(dir, '.git')) ?? '', dir) ?? join(dir, '.git')
 async function plainLinks(top: string, where: string[], depth: number, timeout?: number): Promise<void> {
-  for (const sub of await gitlinks(top, where, timeout)) {
-    await onlyPlainSettings(join(top, sub), depth + 1).catch((e) => {
-      throw e instanceof DiffTimedOut ? e : new Error(`the submodule ${sub} was not read: ${e instanceof Error ? e.message : e}`)
-    })
-  }
+  for (const sub of await gitlinks(top, where, timeout)) await plainRepository(top, sub, 'submodule', depth)
 }
+const plainRepository = (top: string, at: string, what: string, depth: number): Promise<void> =>
+  onlyPlainSettings(join(top, at), depth + 1).catch((e) => {
+    throw e instanceof DiffTimedOut ? e : new NotRead(`the ${what} ${at} was not read: ${e instanceof Error ? e.message : e}`)
+  })
+/** A repository inside a lane's worktree that git was not asked about. The message names it and the reason. */
+class NotRead extends Error {}
 
 /** Throws when git, asked about the lane's worktree at `path`, would go into a submodule, or another
  *  repository tracked as a link, whose settings are not all harmless. Ask it before every command that looks at
@@ -1042,7 +1044,7 @@ export async function plainInside(path: string, { adding = false, noLimit = fals
   if (!adding) return
   // A repository in it is listed with a slash at the end.
   for (const found of (await diffGit(top, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')) {
-    if (found.endsWith('/') && existsSync(join(top, found, '.git'))) await onlyPlainSettings(join(top, found), 1)
+    if (found.endsWith('/') && existsSync(join(top, found, '.git'))) await plainRepository(top, found.slice(0, -1), 'repository', 0)
   }
 }
 async function plainModules(holder: string): Promise<void> {
@@ -1631,7 +1633,20 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
       return { ok: false, message: `Branch ${ref} does not exist in ${sourceRoot}.` }
     }
   }
-  const blocked = await sourceBlocksMerge(worktreePath, sourceRoot, branch, baseBranch, lane.commitMessage !== undefined)
+  // A repository inside the worktree that must not be read makes the commit below impossible. Found only
+  // there, the lane was stopped for a merge that then failed, also with nothing to commit (Review #6606 G1).
+  // `dirty`: git compares the commit of a submodule and does not go into it.
+  let commits = lane.commitMessage !== undefined && !!worktreePath && existsSync(worktreePath)
+  const unread = commits ? await plainInside(worktreePath, { adding: true }).then(() => null, (e: Error) => e.message) : null
+  if (unread) {
+    const left = await diffGitOk(worktreePath, unsavedStatus().map((a) => (a === '--ignore-submodules=none' ? '--ignore-submodules=dirty' : a))).catch(() => null)
+    if (left !== '') {
+      const n = left?.split('\n').length
+      return { ok: false, message: `Nothing was merged, because the worktree ${n === undefined ? 'could not be checked for uncommitted work' : `has ${n} uncommitted change${n === 1 ? '' : 's'} that Operator cannot commit`}: ${unread}. Commit in the lane, then merge\u00a0again.` }
+    }
+    commits = false
+  }
+  const blocked = await sourceBlocksMerge(worktreePath, sourceRoot, branch, baseBranch, commits)
   if (blocked) return { ok: false, message: blocked }
   const current = await readGitOk(sourceRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])
   if (current && current !== baseBranch) {
@@ -1641,9 +1656,10 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
   // Nothing refuses from here on. Stop the lane, then commit what the worktree holds NOW — anything it
   // wrote up to the moment it stopped — so the merge takes all of it (Review finding 1).
   if (lane.stopLane) await lane.stopLane()
-  if (lane.commitMessage !== undefined && worktreePath && existsSync(worktreePath)) {
-    try { await commitAll(worktreePath, lane.commitMessage) } catch (e) {
-      return { ok: false, message: `Commit failed: ${e}` }
+  if (commits) {
+    try { await commitAll(worktreePath, lane.commitMessage!) } catch (e) {
+      // Such a repository appeared since the check: what is committed is merged, and the worktree stays.
+      if (!(e instanceof NotRead)) return { ok: false, message: `Commit failed: ${e}` }
     }
   }
   try {
@@ -1657,12 +1673,13 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
   // was committed; removing the directory now would send anything written since into the trash. A
   // status git cannot read counts as uncommitted.
   if (worktreePath && existsSync(worktreePath)) {
-    const left = await plainInside(worktreePath).then(() => readGitOk(worktreePath, unsavedStatus()), () => null)
+    let why = 'git could not read its status'
+    const left = await plainInside(worktreePath, { adding: true }).then(() => readGitOk(worktreePath, unsavedStatus()), (e) => { if (e instanceof NotRead) why = e.message; return null })
     if (left == null || left) {
       const n = left ? left.split('\n').filter(Boolean).length : undefined
       return {
         ok: true,
-        message: `Merged ${branch} into ${baseBranch}. The worktree was kept, because ${n === undefined ? 'git could not read its status' : `it has ${n} uncommitted file${n === 1 ? '' : 's'}`}: ${worktreePath}`,
+        message: `Merged ${branch} into ${baseBranch}. The worktree was kept, because ${n === undefined ? why : `it has ${n} uncommitted file${n === 1 ? '' : 's'}`}: ${worktreePath}`,
       }
     }
   }
