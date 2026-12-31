@@ -2,7 +2,7 @@
 // file `ran`. Operator must not run it when it only reads. Each case first shows that plain git does.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -101,6 +101,28 @@ describe('a lane and its project', () => {
     await reap.reapPlan({ withSizes: false })
     expect(didRun()).toBe(false)
   })
+})
+
+it('a merge that is refused runs no file monitor and no hook', async () => {
+  const lane = await wt.createWorktree(repo)
+  writeFileSync(join(lane.path, 's.txt'), 'two\n')
+  await wt.commitAll(lane.path, 'two')
+  monitor(repo)
+  const hooks = join(repo, '.git', 'hooks')
+  mkdirSync(hooks, { recursive: true })
+  writeFileSync(join(hooks, 'post-index-change'), `#!/bin/sh\ntouch ${ran}\n`)
+  chmodSync(join(hooks, 'post-index-change'), 0o755)
+  const merge = () => wt.mergeBranch(lane.path, repo, lane.branch, 'main', { ptys: [] }, { commitMessage: 'm' })
+  writeFileSync(join(repo, 's.txt'), 'mine\n')
+  plainGit(repo, 'status')
+  expect(didRun()).toBe(true)
+  expect(await merge()).toMatchObject({ ok: false, message: expect.stringContaining('uncommitted changes (s.txt)') })
+  git(repo, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', 'checkout', 's.txt')
+  writeFileSync(join(repo, 'other.txt'), 'n') // untracked: what the merge writes is asked as well
+  writeFileSync(join(lane.path, 'other.txt'), 'n')
+  didRun()
+  expect(await merge()).toMatchObject({ ok: false, message: expect.stringContaining('overwrite untracked file') })
+  expect(didRun()).toBe(false)
 })
 
 describe('the Diff tab of a real partial clone', () => {

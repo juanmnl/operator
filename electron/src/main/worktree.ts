@@ -341,7 +341,7 @@ export async function appendProvenance(entries: Provenance[]): Promise<void> {
  *  leaves an admin record, and that record alone makes `worktree add` refuse the branch as
  *  already checked out. */
 async function reattachWorktree(root: string, branch: string): Promise<WorktreeCreateResult | null> {
-  if (await gitOk(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) == null) return null
+  if (await readGitOk(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) == null) return null
   // NOT a bare `worktree prune`: that expires every missing worktree's record at once, including
   // one on a disk that is merely unmounted (see `dropStaleAdminEntry`). Only the record holding
   // THIS branch, and only if its directory is really gone, is dropped.
@@ -366,7 +366,7 @@ export async function createWorktree(sourceCwd: string, reuseBranch?: string | n
   const info = await inspectRepo(sourceCwd)
   if (!info.isRepo || !info.root) throw new Error('Not a git repository')
   const root = info.root
-  if (await gitOk(root, ['rev-parse', 'HEAD']) == null) {
+  if (await readGitOk(root, ['rev-parse', 'HEAD']) == null) {
     throw new Error('Repository has no commits yet — make an initial commit before using worktrees')
   }
 
@@ -1558,9 +1558,11 @@ async function liveLaneBlocking(worktreePath: string, sourceRoot: string, branch
   return liveLaneIn([worktreePath, ...await checkoutsOf(sourceRoot, branch)], guard)
 }
 
-/** `git` without trimming: `-z` status output starts with a status column that may be a space. */
-const gitRawOk = async (cwd: string, args: string[]): Promise<string | null> =>
-  execFileAsync('git', args, { cwd, maxBuffer: 16 * 1024 * 1024, env: gitEnv() }).then((r) => r.stdout, () => null)
+/** `readGitOk` without trimming: `-z` status output starts with a status column that may be a space. */
+const gitRawOk = async (cwd: string, asked: string[]): Promise<string | null> => {
+  const { args, env } = readOnly(asked)
+  return execFileAsync('git', args, { cwd, maxBuffer: 16 * 1024 * 1024, env }).then((r) => r.stdout, () => null)
+}
 
 /** `status --porcelain=v1 -z`: each entry's XY and path; a rename's source path is skipped. */
 function statusEntries(out: string): Array<{ xy: string; path: string }> {
@@ -1578,7 +1580,7 @@ function statusEntries(out: string): Array<{ xy: string; path: string }> {
 /** Every path a merge of `branch` would write into the source checkout, plus the worktree's
  *  uncommitted files when they are about to be committed into it. `null` when git cannot say. */
 async function pathsTheMergeWrites(worktreePath: string, sourceRoot: string, branch: string, baseBranch: string, withPending: boolean): Promise<Set<string> | null> {
-  const committed = await gitOk(sourceRoot, ['diff', '--name-only', '--no-renames', `${baseBranch}...${branch}`])
+  const committed = await readGitOk(sourceRoot, ['diff', '--name-only', '--no-renames', `${baseBranch}...${branch}`])
   if (committed == null) return null
   const paths = new Set(committed.split('\n').filter(Boolean))
   if (withPending && worktreePath && existsSync(worktreePath)) {
@@ -1625,13 +1627,13 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
   const blocking = await liveLaneBlocking(worktreePath, sourceRoot, branch, guard)
   if (blocking) return { ok: false, message: liveLaneRefusal('merge', blocking, branch) }
   for (const ref of [branch, baseBranch]) {
-    if (await gitOk(sourceRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${ref}`]) == null) {
+    if (await readGitOk(sourceRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${ref}`]) == null) {
       return { ok: false, message: `Branch ${ref} does not exist in ${sourceRoot}.` }
     }
   }
   const blocked = await sourceBlocksMerge(worktreePath, sourceRoot, branch, baseBranch, lane.commitMessage !== undefined)
   if (blocked) return { ok: false, message: blocked }
-  const current = await gitOk(sourceRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  const current = await readGitOk(sourceRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])
   if (current && current !== baseBranch) {
     try { await git(sourceRoot, ['checkout', baseBranch]) } catch (e) { return { ok: false, message: `Could not switch to ${baseBranch}: ${e}` } }
   }
@@ -1655,7 +1657,7 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
   // was committed; removing the directory now would send anything written since into the trash. A
   // status git cannot read counts as uncommitted.
   if (worktreePath && existsSync(worktreePath)) {
-    const left = await plainInside(worktreePath).then(() => gitOk(worktreePath, unsavedStatus()), () => null)
+    const left = await plainInside(worktreePath).then(() => readGitOk(worktreePath, unsavedStatus()), () => null)
     if (left == null || left) {
       const n = left ? left.split('\n').filter(Boolean).length : undefined
       return {
@@ -1686,12 +1688,12 @@ export async function discardBranch(worktreePath: string, sourceRoot: string, br
   if (kept) {
     // Git does not delete a branch that a record holds, so the record holds the commit instead: that one
     // names the submodule's commits.
-    const at = await gitOk(sourceRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])
+    const at = await readGitOk(sourceRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])
     if (at) await git(kept.admin, ['--git-dir=.', 'update-ref', '--no-deref', 'HEAD', at])
   }
   if (existsSync(worktreePath)) await removeWorktree(worktreePath, sourceRoot, { lossConfirmed: true })
   const why = await git(sourceRoot, ['branch', '-D', branch]).then(() => null, (e: Error) => e.message)
-  if (why && await gitOk(sourceRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) != null) {
+  if (why && await readGitOk(sourceRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) != null) {
     throw new Error(`The worktree was removed, but the branch ${branch} was kept: ${why}`)
   }
   return kept && `The branch ${branch} was deleted. ${kept.says}. Delete that folder when you no longer need the commits; git deletes it by itself after about three months.`
