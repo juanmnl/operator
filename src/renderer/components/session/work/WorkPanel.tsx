@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { ArtifactReport, ReportHeadline } from '../../../../shared/types'
 import { PANEL_SUBHEAD_H } from '../../../lib/chrome'
-import { buildWorkGraph, cameFrom, cameOf, chainOf, dayKey, dayLabel, daysOf, needsYou, shownDays, type WorkDispatch, type WorkTask } from '../../../lib/work-graph'
+import { buildWorkGraph, cameFrom, cameOf, chainOf, dayKey, dayLabel, daysOf, needsYou, shownWork, type WorkDispatch, type WorkTask } from '../../../lib/work-graph'
 import { alongColumn, layoutWork, WORK_HEAD_H, WORK_ROW_H } from '../../../lib/work-graph-layout'
-import type { WorkLaneRow } from '../../../lib/work-lanes'
+import { ASK_WORDS, type WorkLaneRow } from '../../../lib/work-lanes'
 import { ToolbarTabs } from '../../ToolbarTabs'
 import { WorkCard } from './WorkCard'
 import { WorkGraphView, type WorkFilter } from './WorkGraphView'
 import { WorkList } from './WorkList'
+import { WorkMark } from './WorkMark'
 import { WorkReportView } from './WorkReportView'
 import { MONO, btnStyle } from './styles'
 
@@ -17,7 +18,8 @@ import { MONO, btnStyle } from './styles'
 //
 // WHAT IS HELD WHERE
 //   - Graph or List, and the filter: per PROJECT, in localStorage.
-//   - The selection, the open card, the days added, the report being read: per LANE SHOWN. They
+//   - The selection, the open card, the days added, the older open tasks unfolded and the report
+//     being read: per LANE SHOWN. They
 //     are state tagged with the lane, so a change of lane starts them empty without this
 //     component being mounted again.
 //
@@ -50,8 +52,8 @@ function loadSeen(projectId: string): number | null {
 /** How many report headlines one read asks for, and by how many more when an earlier day needs them. */
 const REPORTS_STEP = 600
 
-interface Ui { scope: string; selected: string | null; card: boolean; extra: number; reading: number | null; limit: number }
-const freshUi = (scope: string): Ui => ({ scope, selected: null, card: false, extra: 0, reading: null, limit: REPORTS_STEP })
+interface Ui { scope: string; selected: string | null; card: boolean; extra: number; allOpen: boolean; reading: number | null; limit: number }
+const freshUi = (scope: string): Ui => ({ scope, selected: null, card: false, extra: 0, allOpen: false, reading: null, limit: REPORTS_STEP })
 
 export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispatches, reportsRev, onOpenLane, api, now = Date.now, width: widthProp }: {
   projectId: string
@@ -94,7 +96,9 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
   const patch = useCallback((p: Partial<Ui>) => setUi((prev) => ({ ...(prev.scope === scope ? prev : freshUi(scope)), ...p })), [scope])
 
   // What ended or was filed since the tab was last looked at is "not seen". The time of the last
-  // look is read once per showing and written when the showing ends.
+  // look is read once per showing. It is written when the showing ends, and also when the window
+  // is hidden or the page goes away, because a quit or a reload with the tab open ends the showing
+  // without any of this running.
   const seen = useRef(new Map<string, number | null>())
   if (!seen.current.has(scope)) seen.current.set(scope, loadSeen(projectId))
   const seenThrough = seen.current.get(scope) ?? null
@@ -102,8 +106,14 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
   if (!tall.current.has(scope)) tall.current.set(scope, new Set())
   useEffect(() => {
     const seenMap = seen.current, tallMap = tall.current
+    const write = () => { try { localStorage.setItem(SEEN_KEY(projectId), String(now())) } catch { /* quota */ } }
+    const onHidden = () => { if (document.hidden) write() }
+    window.addEventListener('pagehide', write)
+    document.addEventListener('visibilitychange', onHidden)
     return () => {
-      try { localStorage.setItem(SEEN_KEY(projectId), String(now())) } catch { /* quota */ }
+      window.removeEventListener('pagehide', write)
+      document.removeEventListener('visibilitychange', onHidden)
+      write()
       seenMap.delete(scope)
       tallMap.delete(scope)
     }
@@ -131,13 +141,13 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
 
   // --- the graph --------------------------------------------------------------------------------
   const graph = useMemo(() => buildWorkGraph({ tasks, dispatches, reports: reports.rows, lanes, coordinator, seenThrough }), [tasks, dispatches, reports.rows, lanes, coordinator, seenThrough])
-  const days = useMemo(() => shownDays(graph.nodes, ui.extra), [graph, ui.extra])
-  const nodes = useMemo(() => { const shown = new Set(days.shown); return graph.nodes.filter((n) => shown.has(n.day)) }, [graph, days])
+  const days = useMemo(() => shownWork(graph.nodes, { extra: ui.extra, selected: ui.selected, allOpen: ui.allOpen }), [graph, ui.extra, ui.selected, ui.allOpen])
+  const nodes = days.nodes
   // An earlier day was asked for and the reports fetched do not reach it: fetch more.
   useEffect(() => {
-    if (reports.status !== 'ok' || reports.rows.length < ui.limit || !days.shown.length) return
+    if (reports.status !== 'ok' || reports.rows.length < ui.limit || !days.days.length) return
     const oldest = reports.rows[reports.rows.length - 1]
-    if (oldest && dayKey(Date.parse(oldest.at)) >= days.shown[0]) patch({ limit: ui.limit + REPORTS_STEP })
+    if (oldest && dayKey(Date.parse(oldest.at)) >= days.days[0]) patch({ limit: ui.limit + REPORTS_STEP })
   }, [reports, ui.limit, days, patch])
 
   const [measured, setMeasured] = useState(0)
@@ -156,10 +166,15 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
   const selected = selectedNode && nodes.includes(selectedNode) ? selectedNode.key : null
   const laneIds = useMemo(() => lanes.map((l) => l.roleId), [lanes])
   const tallRows = tall.current.get(scope)!
-  const layout = useMemo(() => layoutWork({ nodes, lanes: laneIds, width: Math.max(width, 1), earlier: !!days.earlier, tall: tallRows, selected }), [nodes, laneIds, width, days.earlier, tallRows, selected])
+  /** A `Show <day>` or an `N older open tasks` button is drawn above the first day. */
+  const above = !!days.earlier || days.olderOpen > 0
+  const layout = useMemo(() => layoutWork({ nodes, lanes: laneIds, width: Math.max(width, 1), earlier: above, tall: tallRows, selected }), [nodes, laneIds, width, above, tallRows, selected])
   for (const r of layout.rows) if (r.under) tallRows.add(r.key)
   const chain = useMemo(() => (selected ? chainOf(graph, selected) : null), [graph, selected])
   const needing = useMemo(() => nodes.filter(needsYou), [nodes])
+  // Lanes that wait on the user and hold no open task have no node; they are counted with them.
+  const asking = graph.asking
+  const needCount = needing.length + asking.length
   const listNodes = prefs.filter === 'needs' ? needing : nodes
   const tabKey = selected ?? nodes[nodes.length - 1]?.key ?? null
 
@@ -202,55 +217,94 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
   const atBottom = useRef(true)
   const placed = useRef('')
   const prepend = useRef<number | null>(null)
-  const count = useRef(0)
+  const newest = useRef<string | null>(null)
   const [newBelow, setNewBelow] = useState(false)
   const cardOpen = ui.card && !!selected
+  // THE ROW THAT STAYS PUT while the view is scrolled up: the first row on screen, and how far it
+  // is from the top. Whatever is added above it (an earlier day, a report read a few seconds
+  // after it was filed, an older open task) moves the scroll position by its own height.
+  const anchor = useRef<{ key: string; off: number } | null>(null)
+  const layoutNow = useRef(layout)
+  layoutNow.current = layout
+  const viewNow = useRef(prefs.view)
+  viewNow.current = prefs.view
+  const setAnchor = useCallback(() => {
+    const el = scroller.current
+    if (!el || viewNow.current !== 'graph') { anchor.current = null; return }
+    const top = el.scrollTop
+    const row = layoutNow.current.rows.find((r) => r.top + r.h > top)
+    anchor.current = row ? { key: row.key, off: row.top - top } : null
+  }, [])
   useLayoutEffect(() => {
     const el = scroller.current
     if (!el) return
     const first = `${scope}:${prefs.view}`
+    const last = nodes[nodes.length - 1]?.key ?? null
     if (placed.current !== first) {
       placed.current = first
-      count.current = nodes.length
       el.scrollTop = el.scrollHeight
       atBottom.current = true
       if (selected) { reveal(selected); atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24 }
-      return
-    }
-    if (prepend.current !== null) {
-      el.scrollTop += el.scrollHeight - prepend.current
-      prepend.current = null
     } else if (atBottom.current) {
       el.scrollTop = el.scrollHeight
-    } else if (nodes.length > count.current) {
-      setNewBelow(true)
+    } else {
+      const kept = anchor.current ? layout.byKey.get(anchor.current.key) : undefined
+      if (anchor.current && kept) el.scrollTop = kept.top - anchor.current.off
+      else if (prepend.current !== null) el.scrollTop += el.scrollHeight - prepend.current
+      if (last !== newest.current && last !== null) setNewBelow(true)
     }
-    count.current = nodes.length
+    prepend.current = null
+    newest.current = last
+    setAnchor()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope, prefs.view, layout.height, nodes.length, cardOpen, width])
+  }, [scope, prefs.view, layout, nodes.length, cardOpen, width])
   const onScroll = () => {
     const el = scroller.current
     if (!el) return
     atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+    setAnchor()
     if (atBottom.current && newBelow) setNewBelow(false)
   }
   const toLatest = () => { const el = scroller.current; if (el) { el.scrollTop = el.scrollHeight; atBottom.current = true } setNewBelow(false) }
   const showEarlier = () => { prepend.current = scroller.current?.scrollHeight ?? null; patch({ extra: ui.extra + 1 }) }
+  const showOlderOpen = () => { prepend.current = scroller.current?.scrollHeight ?? null; patch({ allOpen: true }) }
 
-  // After a selection made by keyboard or by a chip: the node has the focus and is on screen.
+  // THE FOCUS IS NEVER LEFT ON NOTHING. Several controls remove themselves when pressed (a chip
+  // of the card, `Show <day>`, `N older open tasks`, Latest, Read again). The focus then falls to
+  // the page, and Escape and the arrow keys reach nothing in the tab. `held` says the focus was
+  // inside the tab; when it is found on the page after a render, it is put on the card, else on
+  // the graph's node, else on the tab itself.
+  const held = useRef(false)
   useEffect(() => {
-    if (focusCard.current && cardOpen) { focusCard.current = false; card.current?.focus() }
-    if (!focusNode.current || !selected) return
-    focusNode.current = false
-    reveal(selected)
+    const outside = (e: Event) => { if (!(e.target instanceof Node) || !root.current?.contains(e.target)) held.current = false }
+    window.addEventListener('focusin', outside)
+    window.addEventListener('pointerdown', outside, true)
+    return () => { window.removeEventListener('focusin', outside); window.removeEventListener('pointerdown', outside, true) }
+  }, [])
+  // After a selection made by keyboard or by a chip: the node, or the card, has the focus.
+  useEffect(() => {
+    if (focusCard.current && cardOpen) { focusCard.current = false; focusNode.current = false; card.current?.focus(); return }
+    if (focusNode.current && selected) {
+      focusNode.current = false
+      reveal(selected)
+      const attr = prefs.view === 'list' ? 'data-work-row' : 'data-work-node'
+      find(attr, selected)?.focus({ preventScroll: true })
+      return
+    }
+    const active = document.activeElement
+    if (!held.current || ui.reading !== null || (active && active !== document.body)) return
     const attr = prefs.view === 'list' ? 'data-work-row' : 'data-work-node'
-    find(attr, selected)?.focus({ preventScroll: true })
+    const to = (cardOpen ? card.current : null) ?? (tabKey ? find(attr, tabKey) : null) ?? root.current
+    to?.focus({ preventScroll: true })
   })
   // The Needs you filter in the graph removes nothing; it shows the newest match.
   const setFilter = (filter: WorkFilter) => {
     setPrefs({ filter })
     if (filter === 'needs' && prefs.view === 'graph' && needing.length) reveal(needing[needing.length - 1].key)
   }
+  /** A chip of the card selects another node. The chip is gone with the card's old content, so
+   *  the card takes the focus. */
+  const selectFromCard = (key: string) => { focusCard.current = true; select(key, { card: true }) }
 
   // --- keyboard ---------------------------------------------------------------------------------
   const [focusRing, setFocusRing] = useState<string | null>(null)
@@ -303,6 +357,14 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
     window.addEventListener('pointerdown', onPointer, true)
     return () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerdown', onPointer, true) }
   }, [])
+  /** Keys while the focus is on the tab itself, which is where a click on its text leaves it. */
+  const onRootKey = (e: KeyboardEvent) => {
+    if (e.target !== e.currentTarget || ui.reading !== null) return
+    if (escape(e, true)) return
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) || !tabKey) return
+    e.preventDefault()
+    find(prefs.view === 'list' ? 'data-work-row' : 'data-work-node', tabKey)?.focus({ preventScroll: true })
+  }
   const onNodeFocus = (key: string | null) => {
     setFocusRing(key && byKeyboard.current ? key : null)
     if (key && byKeyboard.current && key !== selected) patch({ selected: key })
@@ -311,20 +373,20 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
   const readReport = useCallback((id: number) => (bridge.workReport ? bridge.workReport(projectId, id) : Promise.reject(new Error('no report read'))), [bridge, projectId])
   const readingNode = ui.reading !== null ? graph.byKey.get(`r:${ui.reading}`) : undefined
   const laneName = (id: string | undefined) => lanes.find((l) => l.roleId === id)?.name ?? id ?? ''
-  const newestDay = days.shown[days.shown.length - 1]
+  const newestDay = days.days[days.days.length - 1]
   const empty = graph.nodes.length === 0
   const reading = ui.reading !== null
 
   return (
-    <div ref={root} data-work-panel={projectId} style={{ position: 'relative', flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--bg-terminal)', color: 'var(--fg)', fontFamily: 'var(--font-body)' }}>
+    <div ref={root} data-work-panel={projectId} tabIndex={-1} onFocusCapture={() => { held.current = true }} onKeyDown={onRootKey} style={{ outline: 'none', position: 'relative', flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--bg-terminal)', color: 'var(--fg)', fontFamily: 'var(--font-body)' }}>
       <div style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', visibility: reading ? 'hidden' : undefined }} aria-hidden={reading || undefined}>
         <div data-work-bar style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 'var(--sp-3)', height: PANEL_SUBHEAD_H, boxSizing: 'border-box', padding: '0 var(--sp-3)', borderBottom: '1px solid var(--border)', minWidth: 0, overflow: 'hidden' }}>
           <ToolbarTabs<View> tabs={[{ id: 'graph', label: 'Graph' }, { id: 'list', label: 'List' }]} active={prefs.view} onSelect={(view) => setPrefs({ view })} dataAttr="data-work-view" />
           <i style={{ width: 1, height: 12, background: 'var(--border)', flexShrink: 0 }} />
           <ToolbarTabs<WorkFilter>
             tabs={[
-              { id: 'all', label: 'All', suffix: <span data-work-count="all" style={{ marginLeft: 'var(--sp-3)' }}>{nodes.length}</span>, title: 'Everything of the days shown' },
-              { id: 'needs', label: 'Needs you', suffix: <span data-work-count="needs" style={{ marginLeft: 'var(--sp-3)' }}>{needing.length}</span>, title: 'A lane that asks, a blocked task, a dispatch held for approval' },
+              { id: 'all', label: 'All', suffix: <span data-work-count="all" style={{ marginLeft: 'var(--sp-3)' }}>{nodes.length}</span>, title: 'Everything of the days shown, and the open work of earlier days' },
+              { id: 'needs', label: 'Needs you', suffix: <span data-work-count="needs" style={{ marginLeft: 'var(--sp-3)' }}>{needCount}</span>, title: 'A lane that waits on you, a blocked task, a dispatch held for approval' },
             ]}
             active={prefs.filter} onSelect={setFilter} dataAttr="data-work-filter"
           />
@@ -334,7 +396,7 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
 
         {reports.status === 'failed' && (
           <div data-work-failed role="status" style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 'var(--sp-4)', padding: 'var(--sp-3) var(--sp-5)', borderBottom: '1px solid var(--border)', background: 'var(--bg-surface)' }}>
-            <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--text-sm)', lineHeight: 1.4, color: 'var(--fg)' }}>The reports could not be read. Tasks&nbsp;are shown without&nbsp;them.</span>
+            <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--text-sm)', lineHeight: 1.4, color: 'var(--fg)' }}>{reports.rows.length ? <>The reports could not be read again. Those&nbsp;read before are&nbsp;shown.</> : <>The reports could not be read. Tasks&nbsp;are shown without&nbsp;them.</>}</span>
             <button className="work-btn" data-work-retry onClick={() => setAgain((n) => n + 1)} style={btnStyle(false)}>Read again</button>
           </div>
         )}
@@ -343,6 +405,18 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
         )}
         {lanes.length === 1 && !empty && (
           <div data-work-one-lane style={{ flexShrink: 0, padding: 'var(--sp-3) var(--sp-5)', fontSize: 'var(--text-sm)', lineHeight: 1.4, color: 'var(--fg-muted)', borderBottom: '1px solid var(--border)' }}>This project has one lane. The&nbsp;graph shows work handed from lane to&nbsp;lane.</div>
+        )}
+
+        {asking.length > 0 && (
+          <div data-work-asking-lanes style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', borderBottom: '1px solid var(--border)', maxHeight: 88, overflowY: 'auto' }}>
+            {asking.map((a) => (
+              <button key={a.terminalId} className="work-btn" data-work-asking={a.terminalId} title={`Show the ${laneName(a.roleId)} lane`} onClick={() => onOpenLane(a.terminalId)}
+                style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-3)', minWidth: 0, padding: 'var(--sp-2) var(--sp-5)', border: 'none', background: 'transparent', color: 'var(--fg)', cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit', fontSize: 'var(--text-sm)' }}>
+                <WorkMark kind="task" state="needs-you" />
+                <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{laneName(a.roleId)} lane {ASK_WORDS[a.asks]}</span>
+              </button>
+            ))}
+          </div>
         )}
 
         {empty ? (
@@ -358,10 +432,10 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
           <div style={{ position: 'relative', flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
             <div ref={scroller} data-work-scroll onScroll={onScroll} style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'auto', overscrollBehavior: 'contain' }}>
               {prefs.view === 'graph'
-                ? width > 0 && <WorkGraphView layout={layout} graph={graph} lanes={lanes} selected={selected} chain={chain} filter={prefs.filter} focusRing={focusRing} tabKey={tabKey} earlier={days.earlier} onShowEarlier={showEarlier} onSelect={(key) => select(key, { card: true })} onNodeKey={onNodeKey} onNodeFocus={onNodeFocus} />
+                ? width > 0 && <WorkGraphView layout={layout} graph={graph} lanes={lanes} selected={selected} chain={chain} filter={prefs.filter} focusRing={focusRing} tabKey={tabKey} earlier={days.earlier} onShowEarlier={showEarlier} olderOpen={days.olderOpen} onShowOlderOpen={showOlderOpen} onSelect={(key) => select(key, { card: true })} onNodeKey={onNodeKey} onNodeFocus={onNodeFocus} />
                 : listNodes.length
-                  ? <WorkList nodes={listNodes} lanes={lanes} selected={selected} tabKey={listNodes.some((n) => n.key === tabKey) ? tabKey : listNodes[listNodes.length - 1].key} earlier={days.earlier} onShowEarlier={showEarlier} onSelect={(key) => select(key, { card: true })} onRowKey={onRowKey} />
-                  : <div data-work-none style={{ padding: 'var(--sp-7)', textAlign: 'center', fontSize: 'var(--text-sm)', color: 'var(--fg-muted)' }}>No lane needs you in the days&nbsp;shown.</div>}
+                  ? <WorkList nodes={listNodes} lanes={lanes} selected={selected} tabKey={listNodes.some((n) => n.key === tabKey) ? tabKey : listNodes[listNodes.length - 1].key} earlier={days.earlier} onShowEarlier={showEarlier} olderOpen={days.olderOpen} onShowOlderOpen={showOlderOpen} onSelect={(key) => select(key, { card: true })} onRowKey={onRowKey} />
+                  : asking.length ? null : <div data-work-none style={{ padding: 'var(--sp-7)', textAlign: 'center', fontSize: 'var(--text-sm)', color: 'var(--fg-muted)' }}>No work needs you right&nbsp;now.</div>}
             </div>
             {newBelow && (
               <button className="work-btn" data-work-latest onClick={toLatest} style={{ ...btnStyle(false), position: 'absolute', right: 'var(--sp-5)', bottom: 'var(--sp-4)', background: 'var(--bg-surface)', zIndex: 5 }}>Latest</button>
@@ -372,7 +446,7 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
         {cardOpen && selectedNode && (
           <WorkCard
             ref={card} node={selectedNode} graph={graph} lanes={lanes}
-            onSelect={(key) => select(key, { card: true })}
+            onSelect={selectFromCard}
             onClose={() => { focusNode.current = true; patch({ card: false }) }}
             onOpenLane={onOpenLane}
             onOpenReport={(id) => patch({ reading: id })}

@@ -2,8 +2,9 @@
 // and the links between them out. Spec: dev/results/process-graph-spec-2026-12-30.md.
 //
 // A NODE IS A TASK, A REPORT OR A DISPATCH THAT DID NOT ARRIVE. A task belongs to the lane that
-// received it, a report to the lane that filed it. Lanes are named by ROLE, so a restarted lane
-// and several instances of one role are one lane here.
+// received it, a report to the lane that filed it. A COLUMN is a ROLE, so a restarted lane and
+// several lanes of one role share a column. A task's STATE is read from the one open lane that
+// holds it (`laneOfTask`), not from the role.
 //
 // TWO LINKS:
 //   - a report and a task that cites it: `#N` in the task's text, where N is a report of this
@@ -28,6 +29,10 @@ export interface WorkTask {
   createdAt: string
   startedAt?: string
   doneAt?: string
+  /** The lane the task was handed to: its Claude session id, which stays across a restart, and
+   *  its terminal id, which does not (a restart numbers terminals again). */
+  terminalId?: string
+  claudeSessionId?: string
   /** Later: the number of the report that answers this task. */
   reportId?: number
 }
@@ -57,15 +62,46 @@ export interface WorkReport {
   merged?: boolean | null
 }
 
-/** A lane as the graph needs it: its role, and what it is doing now. */
+/** Why an open lane waits on the user, as the Work tab counts it (lib/work-lanes `laneAsks`). */
+export type WorkAsk = 'asking' | 'approval' | 'startup' | 'stranded'
+
+/** One open lane of a role. */
+export interface WorkLaneOpen {
+  terminalId: string
+  claudeSessionId?: string
+  /** The lane's phase now (`SessionPhase`). */
+  phase?: string
+  /** It waits on the user, and why. */
+  asks?: WorkAsk | null
+}
+
+/** A column: a role, and the lanes of that role that are open now. */
 export interface WorkLane {
   roleId: string
   name: string
   accent?: string
-  /** The lane's phase now (`SessionPhase`), absent when no lane of the role is open. */
-  phase?: string
-  /** The lane needs the user now (lib/needs-you). */
-  needsYou?: boolean
+  /** The open lanes of the role. Absent or empty: none is open. */
+  lanes?: readonly WorkLaneOpen[]
+}
+
+/** WHICH OPEN LANE HOLDS A TASK. One rule, in one place.
+ *    1. the open lane with the task's Claude session id;
+ *    2. else the open lane with the task's terminal id, when the task has no session id or that
+ *       lane's session id is not known. A terminal id alone is not trusted against a lane whose
+ *       session id is known and differs: terminal ids are numbered again after a restart, so the
+ *       same number can be another lane;
+ *    3. else the role's only open lane;
+ *    4. else null: several lanes of the role are open and nothing says which has the task. */
+export function laneOfTask(task: Pick<WorkTask, 'terminalId' | 'claudeSessionId'>, open: readonly WorkLaneOpen[]): WorkLaneOpen | null {
+  if (task.claudeSessionId) {
+    const bySession = open.find((l) => l.claudeSessionId === task.claudeSessionId)
+    if (bySession) return bySession
+  }
+  if (task.terminalId) {
+    const byTerminal = open.find((l) => l.terminalId === task.terminalId && (!task.claudeSessionId || !l.claudeSessionId))
+    if (byTerminal) return byTerminal
+  }
+  return open.length === 1 ? open[0] : null
 }
 
 export type WorkKind = 'task' | 'report' | 'held' | 'stopped'
@@ -81,7 +117,9 @@ export interface WorkNode {
   state: WorkState
   /** The role of the lane whose column it is in. */
   lane: string
-  /** The role of the lane it came from (a task, a dispatch), or null when the user sent it. */
+  /** The role of the lane it came from (a task, a dispatch). Null: no sender is recorded. That is
+   *  a task the user started, and also every task stored before the sender was recorded, so null
+   *  is never shown as "you". */
   from: string | null
   at: string
   ms: number
@@ -99,12 +137,26 @@ export interface WorkNode {
   branch?: string
   head?: string
   merged?: boolean
+  /** An open task: the open lane that holds it, for its state and for Open lane. Absent when no
+   *  lane of the role is open, or when several are and nothing says which (`laneUnknown`). */
+  terminalId?: string
+  laneUnknown?: boolean
+  /** An open task whose lane holds more than one open task. Which of them the lane is on is not
+   *  recorded: the newest is drawn with the lane's state and the others waiting. A guess. */
+  guess?: boolean
+  /** A task whose lane was closed before the task was finished. Nothing says its turn ended. */
+  abandoned?: boolean
 }
+
+/** An open lane that waits on the user and holds no open task: counted in Needs you beside the
+ *  nodes, and drawn above the graph, because it has no row of its own. */
+export interface WorkAsking { roleId: string; terminalId: string; asks: WorkAsk }
 
 export interface WorkGraph {
   /** Oldest first. */
   nodes: WorkNode[]
   byKey: Map<string, WorkNode>
+  asking: WorkAsking[]
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -193,33 +245,48 @@ export function buildWorkGraph(i: WorkInput): WorkGraph {
   const ownReport = new Map<string, number>()
   for (const r of reports.values()) if (r.taskId) ownReport.set(r.taskId, r.id)
 
-  // Which open task is the lane on? Not recorded: the newest one is taken as the one it works on,
-  // and any older open one as waiting.
-  const newestOpen = new Map<string, string>()
+  // Each open task and the open lane that holds it. A lane with several open tasks: which one it
+  // is on is not recorded, so the one started last is taken as the one it works on and the others
+  // as waiting. That is a guess, and the node says so (`guess`).
+  const held = new Map<string, { lane: WorkLaneOpen | null; group: string }>()
+  const groups = new Map<string, WorkTask[]>()
   for (const t of i.tasks) {
-    if (!t.roleId || t.status !== 'running') continue
-    const ms = at(t.startedAt ?? t.createdAt) ?? 0
-    const cur = newestOpen.get(t.roleId)
-    const curMs = cur ? at(i.tasks.find((x) => x.id === cur)?.startedAt ?? i.tasks.find((x) => x.id === cur)?.createdAt) ?? 0 : -1
-    if (ms >= curMs) newestOpen.set(t.roleId, t.id)
+    if (!t.roleId || t.status !== 'running' || !lanes.has(t.roleId)) continue
+    const open = lanes.get(t.roleId)!.lanes ?? []
+    const lane = laneOfTask(t, open)
+    const group = `${t.roleId}\n${lane ? lane.terminalId : ''}`
+    held.set(t.id, { lane, group })
+    groups.set(group, [...(groups.get(group) ?? []), t])
   }
+  const started = (t: WorkTask) => at(t.startedAt ?? t.createdAt) ?? 0
+  const current = new Map<string, string>()
+  for (const [group, list] of groups) current.set(group, list.reduce((a, b) => (started(b) >= started(a) ? b : a)).id)
+  const withTask = new Set<string>()
 
   for (const t of i.tasks) {
     if (!t.roleId || !lanes.has(t.roleId)) continue
-    const ms = at(t.startedAt ?? t.createdAt)
+    // Placed by when it was handed out, which never changes. A task that waits in the queue and
+    // starts later keeps its row.
+    const ms = at(t.createdAt) ?? at(t.startedAt)
     if (ms === null) continue
-    const lane = lanes.get(t.roleId)!
+    const open = lanes.get(t.roleId)!.lanes ?? []
+    const h = held.get(t.id)
     let state: WorkState
     if (t.status === 'done' || t.status === 'abandoned') state = unseen(at(t.doneAt)) ? 'unseen' : 'ended'
     else if (t.status === 'running' && t.blockedAt) state = 'blocked'
-    else if (t.status === 'running' && newestOpen.get(t.roleId) === t.id) state = lane.needsYou ? 'needs-you' : BUSY.has(lane.phase ?? '') ? 'running' : 'waiting'
+    else if (t.status === 'running' && h?.lane && current.get(h.group) === t.id) state = h.lane.asks ? 'needs-you' : BUSY.has(h.lane.phase ?? '') ? 'running' : 'waiting'
     else state = 'waiting'
+    if (h?.lane) withTask.add(h.lane.terminalId)
     const own = t.reportId ?? ownReport.get(t.id)
     nodes.push({
       key: `t:${t.id}`, kind: 'task', state, lane: t.roleId, from: t.fromRoleId && lanes.has(t.fromRoleId) ? t.fromRoleId : null,
       at: new Date(ms).toISOString(), ms, day: dayKey(ms), open: t.status === 'running', title: firstLine(t.text),
       reportId: own !== undefined && reports.has(own) ? own : undefined,
       cites: citedIn(t.text).filter((n) => { const r = reports.get(n); return !!r && (at(r.at) ?? Infinity) <= ms && n !== own }).sort((a, b) => a - b),
+      terminalId: h?.lane?.terminalId,
+      laneUnknown: (t.status === 'running' && !h?.lane && open.length > 1) || undefined,
+      guess: (h && (groups.get(h.group)?.length ?? 0) > 1) || undefined,
+      abandoned: t.status === 'abandoned' || undefined,
     })
   }
   for (const r of reports.values()) {
@@ -246,7 +313,10 @@ export function buildWorkGraph(i: WorkInput): WorkGraph {
   // order never depends on the order of the inputs.
   const rank = (n: WorkNode) => (n.kind === 'report' ? 0 : 1)
   nodes.sort((a, b) => a.ms - b.ms || rank(a) - rank(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-  return { nodes, byKey: new Map(nodes.map((n) => [n.key, n])) }
+  // A lane that waits on the user and holds no open task has no node to carry that.
+  const asking: WorkAsking[] = []
+  for (const l of i.lanes) for (const o of l.lanes ?? []) if (o.asks && !withTask.has(o.terminalId)) asking.push({ roleId: l.roleId, terminalId: o.terminalId, asks: o.asks })
+  return { nodes, byKey: new Map(nodes.map((n) => [n.key, n])), asking }
 }
 
 export const reportKey = (id: number) => `r:${id}`
@@ -318,15 +388,64 @@ export function shownDays(nodes: readonly WorkNode[], extra: number): { shown: s
   return { shown: days.slice(from), earlier: before ? { day: before, count: count(before) } : null }
 }
 
+/** The most open tasks of days before the ones shown that are drawn without being asked for. */
+export const WORK_OLD_OPEN_MAX = 8
+
+export interface WorkShown {
+  /** The nodes drawn, oldest first. */
+  nodes: WorkNode[]
+  /** The days shown whole, oldest first. */
+  days: string[]
+  /** The day `Show <day>` adds, and how many of its nodes are not drawn yet. */
+  earlier: { day: string; count: number } | null
+  /** Open tasks of earlier days that are not drawn: `N older open tasks` draws them. */
+  olderOpen: number
+}
+
+/** WHAT IS DRAWN. One rule, in one place.
+ *    1. The days shown whole: the last day with records and `extra` days before it (`shownDays`).
+ *    2. From every day before those, the work that is still open, under its own day's separator:
+ *       a task not finished and a dispatch held for approval. A new day therefore hides nothing
+ *       that is open, and Needs you counts every node that needs the user, whatever its day.
+ *    3. The selected node, whatever its day, so that a new day does not close its card.
+ *    4. THE BOUND. Work that needs the user (`needsYou`) and the selected node are always drawn.
+ *       Of the other open tasks of earlier days, the WORK_OLD_OPEN_MAX newest are drawn and the
+ *       rest are folded into `olderOpen` until `allOpen`. An open task can be weeks old (its lane
+ *       is still open and was never told to stop), and a project can hold many of them. */
+export function shownWork(nodes: readonly WorkNode[], o: { extra: number; selected?: string | null; allOpen?: boolean }): WorkShown {
+  const { shown, earlier } = shownDays(nodes, o.extra)
+  if (!shown.length) return { nodes: [], days: [], earlier: null, olderOpen: 0 }
+  const first = shown[0]
+  const keep = new Set<string>()
+  const foldable: WorkNode[] = []
+  for (const n of nodes) {
+    if (n.day >= first) continue
+    if (n.key === o.selected || needsYou(n)) keep.add(n.key)
+    else if (n.open) foldable.push(n)
+  }
+  const drawn = o.allOpen ? foldable : foldable.slice(Math.max(0, foldable.length - WORK_OLD_OPEN_MAX))
+  for (const n of drawn) keep.add(n.key)
+  const out = nodes.filter((n) => n.day >= first || keep.has(n.key))
+  const left = earlier ? nodes.reduce((k, n) => k + (n.day === earlier.day && !keep.has(n.key) ? 1 : 0), 0) : 0
+  return { nodes: out, days: shown, earlier: earlier ? { day: earlier.day, count: left } : null, olderOpen: foldable.length - drawn.length }
+}
+
 /** The state in words, for the card, the list and a node's name. */
 export const STATE_WORD: Record<WorkState, string> = {
   running: 'Running', waiting: 'Waiting', ended: 'Turn ended', unseen: 'Ended, not seen', 'needs-you': 'Needs you', blocked: 'Blocked',
   filed: 'Report', 'report-unseen': 'Report, not seen', merged: 'Merged', held: 'Held for approval', stopped: 'Not delivered',
 }
 
+/** A node's state in words. A task whose lane was closed before it finished says that, because
+ *  nothing records that its turn ended. */
+export function stateWord(node: Pick<WorkNode, 'state' | 'abandoned'>): string {
+  if (node.abandoned) return node.state === 'unseen' ? 'Lane closed, not seen' : 'Lane closed'
+  return STATE_WORD[node.state]
+}
+
 /** A node's accessible name: `Task to Code, running, 11:18: Build the …`. */
 export function nodeName(node: WorkNode, laneName: string): string {
   const what = node.kind === 'report' ? `Report #${node.reportId} from ${laneName}` : node.kind === 'task' ? `Task to ${laneName}` : `Dispatch to ${laneName}`
-  const state = node.kind === 'report' && node.state === 'filed' ? '' : `, ${STATE_WORD[node.state].toLowerCase()}`
+  const state = node.kind === 'report' && node.state === 'filed' ? '' : `, ${stateWord(node).toLowerCase()}`
   return `${what}${state}, ${clock(node.ms)}: ${node.title}`
 }

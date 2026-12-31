@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { workLanesOf } from './work-lanes'
+import { laneAsks, workLanesOf } from './work-lanes'
 
 const ROSTER = [{ id: 'research', name: 'Research', accent: '#5ac8fa' }, { id: 'operator', name: 'Operator' }, { id: 'code', name: 'Code' }, { id: 'review', name: 'Review' }]
 
@@ -8,16 +8,30 @@ describe('workLanesOf', () => {
     expect(workLanesOf(ROSTER, 'operator', 'p1', [], []).map((l) => l.roleId)).toEqual(['operator', 'research', 'code', 'review'])
   })
 
-  it('a role with no open lane has no phase and no lane to open', () => {
+  it('a role with no open lane has no lanes and no lane to open; an ended lane and another project\'s are not counted', () => {
     expect(workLanesOf(ROSTER, 'operator', 'p1', [{ id: 't1', projectId: 'p1', roleId: 'code', ended: true }, { id: 't2', projectId: 'p2', roleId: 'code' }], [{ terminalId: 't1', phase: 'running' }, { terminalId: 't2', phase: 'running' }])[2])
-      .toEqual({ roleId: 'code', name: 'Code', accent: undefined, phase: undefined, needsYou: false, terminalId: null, open: 0 })
+      .toEqual({ roleId: 'code', name: 'Code', accent: undefined, lanes: [], terminalId: null, open: 0 })
   })
 
-  it('several lanes of one role are one row: it asks when one asks, and is busy when one is busy', () => {
+  it('several lanes of one role are one row that keeps each lane apart, with its session id, its phase and whether it asks', () => {
     const tabs = [{ id: 't1', projectId: 'p1', roleId: 'code' }, { id: 't2', projectId: 'p1', roleId: 'code' }, { id: 't3', projectId: 'p1', roleId: 'review' }, { id: 't4', projectId: 'p1', roleId: 'research' }]
-    const rows = workLanesOf(ROSTER, 'operator', 'p1', tabs, [{ terminalId: 't1', phase: 'waiting' }, { terminalId: 't2', phase: 'running' }, { terminalId: 't3', phase: 'approval' }, { terminalId: 't4', phase: 'idle', startupScreen: true }])
-    expect(rows.map((r) => [r.roleId, r.phase, r.needsYou, r.terminalId, r.open])).toEqual([
-      ['operator', undefined, false, null, 0], ['research', 'idle', true, 't4', 1], ['code', 'running', false, 't1', 2], ['review', 'approval', true, 't3', 1],
-    ])
+    const rows = workLanesOf(ROSTER, 'operator', 'p1', tabs, [{ terminalId: 't1', phase: 'waiting' }, { terminalId: 't2', phase: 'asking' }, { terminalId: 't3', phase: 'approval' }, { terminalId: 't4', phase: 'idle', startupScreen: true }], (id) => `s-${id}`)
+    expect(rows[2]).toEqual({
+      roleId: 'code', name: 'Code', accent: undefined, terminalId: 't2', open: 2,
+      lanes: [{ terminalId: 't1', claudeSessionId: 's-t1', phase: 'waiting', asks: null }, { terminalId: 't2', claudeSessionId: 's-t2', phase: 'asking', asks: 'asking' }],
+    })
+    expect(rows.map((r) => [r.roleId, r.terminalId, r.lanes.map((l) => l.asks)])).toEqual([['operator', null, []], ['research', 't4', ['startup']], ['code', 't2', [null, 'asking']], ['review', 't3', ['approval']]])
+  })
+
+  it('needs you is the app\'s rule: a composer that holds a message never sent counts, an ended lane does not', () => {
+    const tabs = [{ id: 't1', projectId: 'p1', roleId: 'code' }, { id: 't2', projectId: 'p1', roleId: 'review' }]
+    const rows = workLanesOf(ROSTER, 'operator', 'p1', tabs, [{ terminalId: 't1', phase: 'waiting' }, { terminalId: 't2', phase: 'asking', status: 'ended' }], undefined, (id) => id === 't1')
+    expect([rows[2].lanes[0].asks, rows[3].lanes[0].asks]).toEqual(['stranded', null])
+  })
+
+  it('an Operator lane between two turns is not counted: the tab is read inside it', () => {
+    const rows = workLanesOf(ROSTER, 'operator', 'p1', [{ id: 't0', projectId: 'p1', roleId: 'operator' }], [{ terminalId: 't0', phase: 'waiting' }])
+    expect(rows[0].lanes[0].asks).toBeNull()
+    expect([laneAsks('coordinator'), laneAsks('decision'), laneAsks('asking'), laneAsks('approval'), laneAsks('startup'), laneAsks('stranded'), laneAsks(null)]).toEqual([null, null, 'asking', 'approval', 'startup', 'stranded', null])
   })
 })

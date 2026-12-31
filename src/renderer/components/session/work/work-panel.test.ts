@@ -5,7 +5,7 @@ import type { ArtifactReport, ReportHeadline } from '../../../../shared/types'
 import { WorkPanel, type WorkApi } from './WorkPanel'
 import { isCoordinatorRole } from '../../../lib/needs-you'
 import { DEFAULT_LAYOUT, panelTabsFor, shownLayout, workTabOffered, type SessionLayout } from '../../../lib/session-layout'
-import type { WorkDispatch, WorkTask } from '../../../lib/work-graph'
+import type { WorkAsk, WorkDispatch, WorkLaneOpen, WorkTask } from '../../../lib/work-graph'
 import type { WorkLaneRow } from '../../../lib/work-lanes'
 
 // THE REAL WORK TAB, held the way DashboardView and CanvasPanel hold it: one host that is mounted
@@ -19,8 +19,15 @@ const LANES: Record<LaneId, { key: string; projectId: string; roleId: string }> 
   code1: { key: 'lane-code1', projectId: 'p1', roleId: 'code' },
   op2: { key: 'lane-op2', projectId: 'p2', roleId: 'operator' },
 }
-const lanesOf = (ids: string[], over: Record<string, Partial<WorkLaneRow>> = {}): WorkLaneRow[] =>
-  ids.map((roleId) => ({ roleId, name: roleId[0].toUpperCase() + roleId.slice(1), terminalId: `t-${roleId}`, open: 1, phase: 'waiting', ...over[roleId] }))
+/** A role's column. `open` lanes of the role (one unless said), each `t-<role>` then `t-<role>-2`…,
+ *  all in `phase`; `asks` is the first lane's. */
+type LaneOver = { open?: number; phase?: string; asks?: WorkAsk; sessions?: string[] }
+const lanesOf = (ids: string[], over: Record<string, LaneOver> = {}): WorkLaneRow[] =>
+  ids.map((roleId) => {
+    const o = over[roleId] ?? {}
+    const lanes: WorkLaneOpen[] = Array.from({ length: o.open ?? 1 }, (_, k) => ({ terminalId: k ? `t-${roleId}-${k + 1}` : `t-${roleId}`, claudeSessionId: o.sessions?.[k], phase: o.phase ?? 'waiting', asks: k === 0 ? o.asks ?? null : null }))
+    return { roleId, name: roleId[0].toUpperCase() + roleId.slice(1), lanes, terminalId: (lanes.find((l) => l.asks) ?? lanes[0])?.terminalId ?? null, open: lanes.length }
+  })
 const SIX = ['operator', 'research', 'code', 'review', 'design', 'infra']
 
 const at = (h: number, m = 0, day = 30) => new Date(2026, 11, day, h, m).toISOString()
@@ -294,6 +301,22 @@ describe('rows do not move', () => {
     expect($('[data-work-earlier]')).toBeNull()
   })
 
+  it('scrolled up, a report read late that belongs above the rows on screen moves none of them', async () => {
+    await mount({ tasks: { p1: [...Array.from({ length: 12 }, (_, k) => task(`old${k}`, { createdAt: at(8, k) })), ...TASKS], p2: [] } })
+    const el = scroller()
+    await scrollTo(150)
+    const before = tops()
+    // Filed at 08:00 and read now: its row is the first of the day.
+    heads.p1 = [...HEADS, head(400, { at: at(8, 0), roleId: 'research', headline: 'Filed early, read late' })]
+    await change((st) => ({ ...st, rev: { ...st.rev, p1: 416 } }))
+    expect(nodeKeys()[0]).toBe('r:400')
+    // Every row is one row lower in the content, and the view moved down by the same amount.
+    const moved = parseFloat(tops()['t:t4']) - parseFloat(before['t:t4'])
+    expect(moved).toBe(22)
+    expect(el.scrollTop).toBe(150 + moved)
+    expect($('[data-work-latest]')).toBeNull()
+  })
+
   it('a task that ends keeps its row, the rows below keep theirs, and the selection stays', async () => {
     const tail = task('t6', { roleId: 'research', createdAt: at(11, 58), text: 'Read the restart path' })
     await mount({ tasks: { p1: [...TASKS, tail], p2: [] } })
@@ -306,6 +329,168 @@ describe('rows do not move', () => {
     expect(node('t:t4').getAttribute('aria-pressed')).toBe('true')
     expect(card()!.dataset.workCard).toBe('t:t4')
     expect($('[data-work-card-state]')!.textContent).toBe('Turn ended')
+  })
+})
+
+describe('a new day', () => {
+  const NIGHT: WorkTask[] = [
+    task('e1', { createdAt: at(23, 30), text: 'Ended before midnight' }),
+    task('r1', { status: 'running', createdAt: at(23, 40), text: 'Still running at midnight' }),
+    task('b1', { roleId: 'review', status: 'running', blockedAt: at(23, 52), createdAt: at(23, 50), text: 'Blocked before midnight' }),
+  ]
+  const HELD: WorkDispatch[] = [{ id: 'h1', at: at(23, 58), fromRoleId: 'review', toRoleId: 'infra', task: 'Restart the build runner', outcome: 'pending-approval' }]
+
+  it('the first record after midnight hides no open work, keeps the open card and keeps Needs you', async () => {
+    heads.p1 = []
+    await mount({ tasks: { p1: NIGHT, p2: [] }, dispatches: { p1: HELD, p2: [] } })
+    await click(node('t:b1'))
+    expect([nodeKeys(), count('needs'), card()!.dataset.workCard]).toEqual([['t:e1', 't:r1', 't:b1', 'd:h1'], '2', 't:b1'])
+    const first = task('n1', { createdAt: at(0, 2, 31), text: 'The first task of the new day' })
+    await change((st) => ({ ...st, tasks: { ...st.tasks, p1: [...NIGHT, first] } }))
+    // The task that ended is behind `Show 30 Dec`. Everything open is still drawn, under its day.
+    expect(nodeKeys()).toEqual(['t:r1', 't:b1', 'd:h1', 't:n1'])
+    expect($$('[data-work-day]').map((d) => d.dataset.workDay)).toEqual(['2026-12-30', '2026-12-31'])
+    expect([count('all'), count('needs')]).toEqual(['4', '2'])
+    expect([card()!.dataset.workCard, node('t:b1').getAttribute('aria-pressed')]).toEqual(['t:b1', 'true'])
+    expect($('[data-work-earlier]')!.textContent).toBe('Show 30 Dec 1')
+    await click(viewTab('list'))
+    await click(filterTab('needs'))
+    expect($$('[data-work-row]').map((el) => el.dataset.workRow)).toEqual(['t:b1', 'd:h1'])
+  })
+
+  it('a selected node that has ended stays drawn, with its card, when the day changes', async () => {
+    heads.p1 = []
+    await mount({ tasks: { p1: NIGHT, p2: [] } })
+    await click(node('t:e1'))
+    await change((st) => ({ ...st, tasks: { ...st.tasks, p1: [...NIGHT, task('n1', { createdAt: at(0, 2, 31) })] } }))
+    expect([nodeKeys(), card()!.dataset.workCard]).toEqual([['t:e1', 't:r1', 't:b1', 't:n1'], 't:e1'])
+  })
+
+  it('many old open tasks: the newest eight are drawn and one button draws the rest; the focus stays in the tab', async () => {
+    heads.p1 = []
+    const old = Array.from({ length: 11 }, (_, k) => task(`o${k}`, { status: 'running', roleId: SIX[1 + (k % 5)], createdAt: at(9, 0, 10 + k), text: `Open since ${10 + k} Dec` }))
+    await mount({ tasks: { p1: [...old, task('n1', { createdAt: at(9, 0, 31) })], p2: [] } })
+    expect(nodeKeys()).toEqual([...old.slice(3).map((t) => `t:${t.id}`), 't:n1'])
+    const more = $('[data-work-older-open]')!
+    expect(more.textContent).toBe('3older open tasks')
+    more.focus()
+    await click(more)
+    expect(nodeKeys()).toHaveLength(12)
+    expect($('[data-work-older-open]')).toBeNull()
+    expect(host.contains(document.activeElement) && document.activeElement !== document.body).toBe(true)
+  })
+})
+
+describe('a lane that waits on the user', () => {
+  it('with no open task it has no node: it is listed above the graph, counted in Needs you, and opens the lane', async () => {
+    await mount({ lanes: { p1: lanesOf(SIX, { research: { phase: 'approval', asks: 'approval' } }), p2: P2_LANES } })
+    const row = $('[data-work-asking]')!
+    expect([row.dataset.workAsking, row.textContent, count('needs')]).toEqual(['t-research', 'Research lane waits for an\u00a0approval', '1'])
+    await click(row)
+    expect(opened).toEqual(['t-research'])
+    await click(viewTab('list'))
+    await click(filterTab('needs'))
+    expect([$$('[data-work-row]').length, $('[data-work-none]'), $('[data-work-asking]') !== null]).toEqual([0, null, true])
+  })
+})
+
+describe('the focus is never lost', () => {
+  const inTab = () => host.contains(document.activeElement) && document.activeElement !== document.body
+
+  it('after a From chip the card has the focus, and Escape closes it', async () => {
+    await mount()
+    await click(node('t:t3'))
+    const chip = $<HTMLElement>('[data-work-card-from] [data-work-chip]')!
+    chip.focus()
+    await click(chip)
+    expect(card()!.dataset.workCard).toBe('r:412')
+    expect(document.activeElement).toBe(card())
+    // A Cited by chip the same.
+    const by = $<HTMLElement>('[data-work-card-from] [data-work-chip]')!
+    by.focus()
+    await click(by)
+    expect(document.activeElement).toBe(card())
+    const esc = await key(document.activeElement, 'Escape')
+    expect([esc.defaultPrevented, card()]).toEqual([true, null])
+    expect(inTab()).toBe(true)
+  })
+
+  it('a click on the tab\'s own text leaves the focus on the tab, where Escape and the arrows still work', async () => {
+    await mount()
+    await click(node('t:t3'))
+    const panel = $<HTMLElement>('[data-work-panel]')!
+    expect(panel.tabIndex).toBe(-1)
+    panel.focus()
+    const esc = await key(panel, 'Escape')
+    expect([esc.defaultPrevented, card()]).toEqual([true, null])
+    panel.focus()
+    const down = await key(panel, 'ArrowDown')
+    expect([down.defaultPrevented, (document.activeElement as HTMLElement).dataset.workNode]).toEqual([true, 't:t3'])
+  })
+
+  it('in the report view a click on the text leaves the focus on the view, and Escape goes back', async () => {
+    await mount()
+    await click(node('r:415'))
+    await click($('[data-work-open-report]'))
+    const view = $<HTMLElement>('[data-work-report]')!
+    expect(view.tabIndex).toBe(-1)
+    view.focus()
+    const esc = await key($('[data-work-report-summary]'), 'Escape')
+    expect([esc.defaultPrevented, $('[data-work-report]')]).toEqual([true, null])
+    expect(document.activeElement).toBe(card())
+  })
+
+  it('Read it again in the report view, and Show <day>, Read again and Latest in the tab, remove themselves and leave the focus inside', async () => {
+    let fail = true
+    api.workReport = async (projectId, id) => { if (fail) throw new Error('store closed'); return full[projectId]?.[id] ?? null }
+    await mount({ tasks: { p1: [task('y1', { createdAt: at(17, 0, 29) }), ...Array.from({ length: 12 }, (_, k) => task(`old${k}`, { createdAt: at(8, k) })), ...TASKS], p2: [] } })
+    await click(node('r:415'))
+    await click($('[data-work-open-report]'))
+    fail = false
+    const again = $<HTMLElement>('[data-work-report-retry]')!
+    again.focus()
+    await click(again)
+    expect([$('[data-work-report-retry]'), document.activeElement]).toEqual([null, $('[data-work-report]')])
+    await key(document.activeElement, 'Escape')
+    await key(document.activeElement, 'Escape')
+    expect(card()).toBeNull()
+
+    const earlier = $<HTMLElement>('[data-work-earlier]')!
+    earlier.focus()
+    await click(earlier)
+    expect([$('[data-work-earlier]'), inTab()]).toEqual([null, true])
+
+    failing = true
+    await change((st) => ({ ...st, rev: { ...st.rev, p1: 416 } }))
+    failing = false
+    const retry = $<HTMLElement>('[data-work-retry]')!
+    retry.focus()
+    await click(retry)
+    expect([$('[data-work-retry]'), inTab()]).toEqual([null, true])
+
+    await scrollTo(40)
+    await change((st) => ({ ...st, tasks: { ...st.tasks, p1: [...st.tasks.p1, task('t5', { createdAt: at(11, 59) })] } }))
+    const latest = $<HTMLElement>('[data-work-latest]')!
+    latest.focus()
+    await click(latest)
+    expect([$('[data-work-latest]'), inTab()]).toEqual([null, true])
+    // The focus that was put back is on a node, so the keys work at once.
+    const esc = await key(document.activeElement, 'ArrowUp')
+    expect(esc.defaultPrevented).toBe(true)
+  })
+
+  it('the focus is not taken when it was outside the tab', async () => {
+    const other = document.createElement('button')
+    document.body.appendChild(other)
+    await mount()
+    other.focus()
+    await act(async () => { other.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })
+    await change((st) => ({ ...st, rev: { ...st.rev, p1: 416 } }))
+    expect(document.activeElement).toBe(other)
+    other.blur()
+    await change((st) => ({ ...st, rev: { ...st.rev, p1: 417 } }))
+    expect(document.activeElement).toBe(document.body)
+    other.remove()
   })
 })
 
@@ -352,7 +537,7 @@ describe('reading the reports', () => {
     // A later failure keeps the reports that were read.
     failing = true
     await change((s) => ({ ...s, rev: { ...s.rev, p1: 416 } }))
-    expect($('[data-work-failed]')).not.toBeNull()
+    expect($('[data-work-failed]')!.textContent).toContain('could not be read again. Those\u00a0read before are\u00a0shown.')
     expect(nodeKeys()).toContain('r:415')
   })
 
@@ -408,6 +593,45 @@ describe('edge cases', () => {
     expect($$('[data-work-head]')).toHaveLength(6)
     await click(node('t:t4'))
     expect(card()!.textContent).toContain('2 open')
+    // The task names neither lane: the card says that its state is not known.
+    expect([node('t:t4').dataset.workState, $('[data-work-card-note]')!.textContent]).toEqual(['waiting', '2 Code lanes are open and the task names none of them, so its state is not\u00a0known.'])
+  })
+
+  it('two lanes of one role: each task has the state of its own lane, and Open lane shows that lane', async () => {
+    const lanes = { p1: lanesOf(SIX, { code: { open: 2, phase: 'running', asks: 'asking', sessions: ['s-1', 's-2'] } }), p2: P2_LANES }
+    // The first Code lane asks and the second runs. The task of the second is the newer one.
+    const mine = [task('a', { status: 'running', claudeSessionId: 's-1', createdAt: at(11, 0), text: 'For the first Code lane' }), task('b', { status: 'running', claudeSessionId: 's-2', createdAt: at(11, 30), text: 'For the second Code lane' })]
+    await mount({ lanes, tasks: { p1: mine, p2: [] } })
+    expect([node('t:a').dataset.workState, node('t:b').dataset.workState, count('needs')]).toEqual(['needs-you', 'running', '1'])
+    await click(node('t:a')); await click($('[data-work-open-lane]'))
+    await click(node('t:b')); await click($('[data-work-open-lane]'))
+    expect(opened).toEqual(['t-code', 't-code-2'])
+    expect($('[data-work-card-note]')).toBeNull()
+    // A restart has numbered the terminals again: each task still names the old number of the
+    // other lane. The session id decides.
+    await change((st) => ({ ...st, tasks: { ...st.tasks, p1: [{ ...mine[0], terminalId: 't-code-2' }, { ...mine[1], terminalId: 't-code' }] } }))
+    expect([node('t:a').dataset.workState, node('t:b').dataset.workState]).toEqual(['needs-you', 'running'])
+    opened = []
+    await click(node('t:a')); await click($('[data-work-open-lane]'))
+    expect(opened).toEqual(['t-code'])
+  })
+
+  it('a lane with two open tasks: the card says that the state is a guess', async () => {
+    await mount({ tasks: { p1: [...TASKS, task('t9', { status: 'running', createdAt: at(11, 50), text: 'A second open task for Code' })], p2: [] } })
+    await click(node('t:t4'))
+    expect([node('t:t4').dataset.workState, node('t:t9').dataset.workState]).toEqual(['waiting', 'running'])
+    expect($('[data-work-card-note]')!.textContent).toBe('Its lane holds 2 open tasks. Which one it is on is not recorded: the newest is drawn as the one in\u00a0progress.')
+  })
+
+  it('a task with no recorded sender does not read "From you"; a lane closed early says so; a report with no task that cites it by number says that', async () => {
+    await mount({ tasks: { p1: [task('u1', { fromRoleId: undefined, createdAt: at(8), text: 'Tidy the notes' }), task('u2', { status: 'abandoned', createdAt: at(8, 5), text: 'Left when its lane closed' })], p2: [] } })
+    await click(node('t:u1'))
+    expect(card()!.textContent).toContain('sender not recorded; no report cited as\u00a0#N')
+    expect(card()!.textContent).not.toMatch(/\byou\b/)
+    await click(node('t:u2'))
+    expect([$('[data-work-card-state]')!.textContent, $('[data-work-card-note]')!.textContent]).toEqual(['Lane closed', 'Its lane was closed before the task was\u00a0finished.'])
+    await click(node('r:415'))
+    expect(card()!.textContent).toContain('no task cites it as\u00a0#415')
   })
 
   it('what ended or was filed since the tab was last looked at is marked not seen', async () => {
@@ -418,6 +642,41 @@ describe('edge cases', () => {
     clock = Date.parse(at(12, 30))
     await change((s) => ({ ...s, lane: 'code1' }))
     expect(localStorage.getItem('operator.work.seen.p1')).toBe(String(clock))
+  })
+})
+
+describe('the time of the last look', () => {
+  const seenAt = () => Number(localStorage.getItem('operator.work.seen.p1'))
+  const states = () => Object.fromEntries($$('[data-work-node]').map((el) => [el.dataset.workNode, el.dataset.workState]))
+
+  it('is written when the page goes away, so a quit or a reload with the tab open does not mark everything again', async () => {
+    localStorage.setItem('operator.work.seen.p1', String(Date.parse(at(10, 0))))
+    await mount()
+    expect(states()['r:415']).toBe('report-unseen')
+    clock = Date.parse(at(12, 30))
+    await act(async () => { window.dispatchEvent(new Event('pagehide')) })
+    expect(seenAt()).toBe(clock)
+    // The reload: the panel is mounted again and reads the time that was written.
+    await act(async () => { root.unmount() })
+    root = createRoot(host)
+    await mount()
+    expect(states()['r:415']).toBe('filed')
+  })
+
+  it('is written when the window is hidden, and the marks on screen stay until the tab is left', async () => {
+    localStorage.setItem('operator.work.seen.p1', String(Date.parse(at(10, 0))))
+    let hidden = false
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    saved.push(() => { delete (document as unknown as Record<string, unknown>).hidden })
+    await mount()
+    clock = Date.parse(at(12, 45))
+    hidden = true
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(seenAt()).toBe(clock)
+    hidden = false
+    clock = Date.parse(at(13, 0))
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect([seenAt(), states()['r:415']]).toEqual([Date.parse(at(12, 45)), 'report-unseen'])
   })
 })
 
@@ -451,8 +710,9 @@ describe('the card', () => {
   it('a chip selects the node it names; one for a report of a day that is not shown adds that day', async () => {
     const next = task('n1', { roleId: 'review', createdAt: at(9, 0, 31), text: 'Check the fix of #415 on a clean profile' })
     await mount({ tasks: { p1: [...TASKS, next], p2: [] } })
-    expect(nodeKeys()).toEqual(['t:n1'])
-    expect($('[data-work-earlier]')!.textContent).toBe('Show 30 Dec 6')
+    // The day before is folded away except its open task.
+    expect(nodeKeys()).toEqual(['t:t4', 't:n1'])
+    expect($('[data-work-earlier]')!.textContent).toBe('Show 30 Dec 5')
     await click(node('t:n1'))
     await click($('[data-work-card-from] [data-work-chip]'))
     expect(nodeKeys()).toEqual(['t:t1', 'r:412', 't:t2', 'r:415', 't:t3', 't:t4', 't:n1'])
@@ -461,7 +721,7 @@ describe('the card', () => {
   })
 
   it('Open lane shows the lane of the node, and says why it cannot when none is open', async () => {
-    await mount({ lanes: { p1: lanesOf(SIX, { review: { terminalId: null, open: 0 } }), p2: P2_LANES } })
+    await mount({ lanes: { p1: lanesOf(SIX, { review: { open: 0 } }), p2: P2_LANES } })
     await click(node('t:t4'))
     await click($('[data-work-open-lane]'))
     expect(opened).toEqual(['t-code'])
@@ -507,7 +767,7 @@ describe('the list and the filter', () => {
 
   it('Needs you counts a lane that asks, a blocked task and a held dispatch; the graph keeps every node, the list keeps the matches', async () => {
     await mount({
-      lanes: { p1: lanesOf(SIX, { code: { phase: 'asking', needsYou: true } }), p2: P2_LANES },
+      lanes: { p1: lanesOf(SIX, { code: { phase: 'asking', asks: 'asking' } }), p2: P2_LANES },
       tasks: { p1: [...TASKS, task('b1', { roleId: 'design', createdAt: at(11, 45), status: 'running', blockedAt: at(11, 50), text: 'Draw the empty state' })], p2: [] },
       dispatches: { p1: [{ id: 'h1', at: at(11, 52), fromRoleId: 'review', toRoleId: 'infra', task: 'Restart the build runner', outcome: 'pending-approval' }], p2: [] },
     })

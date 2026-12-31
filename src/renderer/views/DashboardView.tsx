@@ -7552,7 +7552,7 @@ export function DashboardView() {
     const lane = workLaneTab
     const project = lane?.projectId ? projects.find((p) => p.id === lane.projectId) : undefined
     if (!lane || !project || !lane.roleId) return undefined
-    const rows = workLanesOf(project.roster ?? [], lane.roleId, project.id, terminals, sessions)
+    const rows = workLanesOf(project.roster ?? [], lane.roleId, project.id, terminals, sessions, claudeIdOf, (id) => !!strandedSubmission(id))
     const sig = JSON.stringify(rows)
     if (workLanesMemo.current?.sig !== sig) workLanesMemo.current = { sig, rows }
     const reportsRev = reports.reduce((n, r) => (r.projectId === project.id && r.id > n ? r.id : n), 0)
@@ -8323,7 +8323,9 @@ export function DashboardView() {
             onSelectMode={selectPanelTab}
             // Not `previewInPanel`, which turns false the moment the panel is told to close: the
             // Preview has to stay in the panel while it slides out, or the panel leaves blank.
-            work={effPanelTab === 'work' && panelOpen ? renderWork() : undefined}
+            // Work stays for the same reason. `SidePanelSlot` drops its children when the close
+            // has finished, so the tab reads nothing while the panel is closed.
+            work={effPanelTab === 'work' ? renderWork() : undefined}
             preview={effPanelTab === 'preview' && mainView !== 'preview' ? renderPreview(activeSession, true) : undefined}
             design={effPanelTab === 'design' && mainView !== 'design' && activeSession ? renderDesign(activeSession) : undefined}
             artifacts={effPanelTab === 'artifacts' ? <ArtifactsPanel laneKey={activeLaneKey} folders={activeLaneFolders} /> : undefined}

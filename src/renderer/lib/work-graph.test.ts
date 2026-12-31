@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { buildWorkGraph, cameFrom, cameOf, chainOf, citedIn, dayKey, dayLabel, firstLine, isLive, needsYou, nodeName, shownDays, WORK_NODES_MAX, WORK_TAB_LABEL, type WorkDispatch, type WorkInput, type WorkLane, type WorkReport, type WorkState, type WorkTask } from './work-graph'
+import { buildWorkGraph, cameFrom, cameOf, chainOf, citedIn, dayKey, dayLabel, firstLine, isLive, needsYou, nodeName, laneOfTask, shownDays, shownWork, stateWord, WORK_NODES_MAX, WORK_OLD_OPEN_MAX, WORK_TAB_LABEL, type WorkDispatch, type WorkInput, type WorkLane, type WorkReport, type WorkState, type WorkTask } from './work-graph'
 
 const LANES: WorkLane[] = [
-  { roleId: 'operator', name: 'Operator' }, { roleId: 'research', name: 'Research' }, { roleId: 'code', name: 'Code', phase: 'running' }, { roleId: 'review', name: 'Review' },
+  { roleId: 'operator', name: 'Operator' }, { roleId: 'research', name: 'Research' }, { roleId: 'code', name: 'Code', lanes: [{ terminalId: 'tc', phase: 'running' }] }, { roleId: 'review', name: 'Review' },
 ]
 // Local times, so that the day split is at local midnight on any machine.
 const iso = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).toISOString()
@@ -57,9 +57,11 @@ describe('nodes', () => {
     expect(b).toEqual(a)
   })
 
-  it('a task is timed by when it was handed to its lane', () => {
-    const g = graph({ tasks: [task('a', { createdAt: iso(29, 23), startedAt: iso(30, 9, 5) })] })
-    expect([g.nodes[0].day, new Date(g.nodes[0].ms).getHours()]).toEqual(['2026-12-30', 9])
+  it('a task is placed by when it was handed out, so one that waits in the queue keeps its row when it starts', () => {
+    const queued = graph({ tasks: [task('a', { status: 'queued', createdAt: iso(29, 23) }), task('b', { createdAt: iso(30, 8) })] })
+    const started = graph({ tasks: [task('a', { status: 'running', createdAt: iso(29, 23), startedAt: iso(30, 9, 5) }), task('b', { createdAt: iso(30, 8) })] })
+    expect([queued.nodes[0].day, new Date(queued.nodes[0].ms).getHours()]).toEqual(['2026-12-29', 23])
+    expect(started.nodes.map((n) => [n.key, n.ms])).toEqual(queued.nodes.map((n) => [n.key, n.ms]))
   })
 
   it('the day is the local day: one minute either side of midnight', () => {
@@ -84,10 +86,10 @@ describe('a task\'s state', () => {
   it('the open task of a lane that asks needs you; of an idle or closed lane it waits', () => {
     const tasks = [task('a', { status: 'running', roleId: 'research' })]
     const lanes = (over: Partial<WorkLane>) => LANES.map((l) => (l.roleId === 'research' ? { ...l, ...over } : l))
-    expect(states(graph({ tasks, lanes: lanes({ phase: 'asking', needsYou: true }) }))['t:a']).toBe('needs-you')
-    expect(states(graph({ tasks, lanes: lanes({ phase: 'waiting' }) }))['t:a']).toBe('waiting')
+    expect(states(graph({ tasks, lanes: lanes({ lanes: [{ terminalId: 'tr', phase: 'asking', asks: 'asking' }] }) }))['t:a']).toBe('needs-you')
+    expect(states(graph({ tasks, lanes: lanes({ lanes: [{ terminalId: 'tr', phase: 'waiting' }] }) }))['t:a']).toBe('waiting')
     expect(states(graph({ tasks, lanes: lanes({}) }))['t:a']).toBe('waiting')
-    expect(states(graph({ tasks, lanes: lanes({ phase: 'compacting' }) }))['t:a']).toBe('running')
+    expect(states(graph({ tasks, lanes: lanes({ lanes: [{ terminalId: 'tr', phase: 'compacting' }] }) }))['t:a']).toBe('running')
   })
 
   it('a queued task waits, and a blocked one is blocked whatever its lane does', () => {
@@ -142,7 +144,7 @@ describe('needsYou and isLive, the two rules', () => {
     expect(all.filter((state) => needsYou({ state }))).toEqual(['needs-you', 'blocked', 'held'])
   })
   it('live rows are open work: a task handed to a lane and not finished, and a held dispatch', () => {
-    const lanes = LANES.map((l) => (l.roleId === 'research' ? { ...l, phase: 'asking', needsYou: true } : l))
+    const lanes = LANES.map((l) => (l.roleId === 'research' ? { ...l, lanes: [{ terminalId: 'tr', phase: 'asking', asks: 'asking' as const }] } : l))
     const g = graph({ lanes, tasks: [
       task('run', { status: 'running' }), task('ask', { status: 'running', roleId: 'research' }), task('blocked', { status: 'running', roleId: 'review', blockedAt: iso(30, 9) }),
       task('between', { status: 'running', roleId: 'operator' }), task('queued', { status: 'queued' }), task('done', {}),
@@ -215,6 +217,83 @@ describe('a report\'s later fields', () => {
     expect(g.nodes.map((n) => [n.state, n.branch, n.head, n.merged])).toEqual([
       ['merged', 'operator/x', '4c1d0aa', true], ['report-unseen', 'operator/y', '91be7f3', false], ['report-unseen', undefined, undefined, undefined],
     ])
+  })
+})
+
+describe('which open lane holds a task', () => {
+  const A = { terminalId: 't1', claudeSessionId: 's-a', phase: 'asking', asks: 'asking' as const }
+  const B = { terminalId: 't2', claudeSessionId: 's-b', phase: 'running' }
+  it('by the Claude session id first, then by the terminal id, then the only open lane, else none', () => {
+    expect(laneOfTask({ claudeSessionId: 's-b', terminalId: 't1' }, [A, B])).toBe(B)
+    expect(laneOfTask({ terminalId: 't2' }, [A, B])).toBe(B)
+    expect(laneOfTask({}, [A])).toBe(A)
+    expect(laneOfTask({}, [A, B])).toBeNull()
+    expect(laneOfTask({}, [])).toBeNull()
+  })
+  it('after a restart has numbered the terminals again, the session id decides and a terminal id that now names another lane does not', () => {
+    // The task was handed to session s-a in terminal t2. After the restart s-a is in t1 and t2 is s-b.
+    expect(laneOfTask({ claudeSessionId: 's-a', terminalId: 't2' }, [A, B])).toBe(A)
+    // Its session is not open any more: t2 is another lane now, and is not taken.
+    expect(laneOfTask({ claudeSessionId: 's-gone', terminalId: 't2' }, [A, B])).toBeNull()
+    // A lane whose session id is not known yet is taken by its terminal id.
+    expect(laneOfTask({ claudeSessionId: 's-new', terminalId: 't3' }, [A, { terminalId: 't3' }])).toEqual({ terminalId: 't3' })
+  })
+  const two = LANES.map((l) => (l.roleId === 'code' ? { ...l, lanes: [A, B] } : l))
+  it('two lanes of one role: each task takes the state of its own lane, and Open lane goes to it', () => {
+    const g = graph({ lanes: two, tasks: [task('a', { status: 'running', claudeSessionId: 's-a', startedAt: iso(30, 9) }), task('b', { status: 'running', claudeSessionId: 's-b', startedAt: iso(30, 10) })] })
+    expect(g.nodes.map((n) => [n.key, n.state, n.terminalId, n.guess, n.laneUnknown])).toEqual([['t:a', 'needs-you', 't1', undefined, undefined], ['t:b', 'running', 't2', undefined, undefined]])
+    expect(g.asking).toEqual([])
+  })
+  it('a task that names neither of two open lanes waits, says its lane is not known, and never reads Needs you', () => {
+    const g = graph({ lanes: two, tasks: [task('a', { status: 'running' })] })
+    expect([g.nodes[0].state, g.nodes[0].terminalId, g.nodes[0].laneUnknown]).toEqual(['waiting', undefined, true])
+    // The lane that asks holds no task that is known to be its own, so it is counted as a lane.
+    expect(g.asking).toEqual([{ roleId: 'code', terminalId: 't1', asks: 'asking' }])
+  })
+  it('two open tasks of one lane: the one started last has the lane\'s state, both are marked as a guess', () => {
+    const g = graph({ lanes: two, tasks: [task('a', { status: 'running', claudeSessionId: 's-b', startedAt: iso(30, 9) }), task('b', { status: 'running', claudeSessionId: 's-b', startedAt: iso(30, 10) }), task('c', { status: 'running', claudeSessionId: 's-a' })] })
+    expect(g.nodes.map((n) => [n.key, n.state, n.guess])).toEqual(expect.arrayContaining([['t:a', 'waiting', true], ['t:b', 'running', true], ['t:c', 'needs-you', undefined]]))
+  })
+  it('a lane that waits on the user and holds no open task is listed, a lane with one is not', () => {
+    const lanes = LANES.map((l) => (l.roleId === 'review' ? { ...l, lanes: [{ terminalId: 'tv', phase: 'approval', asks: 'approval' as const }] } : l.roleId === 'research' ? { ...l, lanes: [{ terminalId: 'tr', asks: 'stranded' as const }] } : l))
+    const g = graph({ lanes, tasks: [task('a', { status: 'running', roleId: 'research' }), task('done', { roleId: 'review' })] })
+    expect(g.asking).toEqual([{ roleId: 'review', terminalId: 'tv', asks: 'approval' }])
+  })
+  it('a task whose lane was closed before it finished says so, and a task with no sender has none', () => {
+    const g = graph({ tasks: [task('a', { status: 'abandoned', doneAt: iso(30, 12), fromRoleId: undefined }), task('b', {})], seenThrough: Date.parse(iso(30, 11)) })
+    expect(g.nodes.map((n) => [stateWord(n), n.from])).toEqual([['Lane closed, not seen', null], ['Turn ended', 'operator']])
+    expect(nodeName(g.nodes[0], 'Code')).toContain('lane closed, not seen')
+  })
+})
+
+describe('shownWork', () => {
+  const mk = (tasks: WorkTask[], dispatches: WorkDispatch[] = []) => graph({ tasks, dispatches }).nodes
+  it('a new day hides nothing that is open: the open work of the day before is drawn under its own day', () => {
+    const before = mk([task('ended', { createdAt: iso(29, 23, 30) }), task('run', { status: 'running', createdAt: iso(29, 23, 40) }), task('blocked', { status: 'running', roleId: 'review', blockedAt: iso(29, 23, 50), createdAt: iso(29, 23, 45) })],
+      [{ id: 'h', at: iso(29, 23, 58), fromRoleId: 'review', toRoleId: 'code', task: 'x', outcome: 'pending-approval' }])
+    expect(shownWork(before, { extra: 0 }).nodes.map((n) => n.key)).toEqual(['t:ended', 't:run', 't:blocked', 'd:h'])
+    const after = [...before, ...mk([task('new', { createdAt: iso(30, 0, 2) })])]
+    const s = shownWork(after, { extra: 0 })
+    expect(s.nodes.map((n) => n.key)).toEqual(['t:run', 't:blocked', 'd:h', 't:new'])
+    expect(s.nodes.filter(needsYou).map((n) => n.key)).toEqual(['t:blocked', 'd:h'])
+    expect([s.days, s.earlier, s.olderOpen]).toEqual([['2026-12-30'], { day: '2026-12-29', count: 1 }, 0])
+  })
+  it('the selected node is drawn whatever its day', () => {
+    const nodes = mk([task('old', { createdAt: iso(28, 9) }), task('new', { createdAt: iso(30, 9) })])
+    expect(shownWork(nodes, { extra: 0 }).nodes.map((n) => n.key)).toEqual(['t:new'])
+    expect(shownWork(nodes, { extra: 0, selected: 't:old' }).nodes.map((n) => n.key)).toEqual(['t:old', 't:new'])
+  })
+  it('the bound: of many old open tasks the newest are drawn and the rest are folded; work that needs the user never is', () => {
+    const old = Array.from({ length: WORK_OLD_OPEN_MAX + 5 }, (_, k) => task(`o${k}`, { status: 'running', createdAt: iso(1 + k, 9) }))
+    const nodes = mk([...old, task('stuck', { status: 'running', roleId: 'review', blockedAt: iso(1, 8), createdAt: iso(1, 8) }), task('new', { createdAt: iso(30, 9) })])
+    const s = shownWork(nodes, { extra: 0 })
+    expect(s.olderOpen).toBe(5)
+    expect(s.nodes.map((n) => n.key)).toEqual(['t:stuck', ...old.slice(5).map((t) => `t:${t.id}`), 't:new'])
+    const all = shownWork(nodes, { extra: 0, allOpen: true })
+    expect([all.olderOpen, all.nodes.length]).toEqual([0, WORK_OLD_OPEN_MAX + 7])
+  })
+  it('nothing at all gives nothing', () => {
+    expect(shownWork([], { extra: 0 })).toEqual({ nodes: [], days: [], earlier: null, olderOpen: 0 })
   })
 })
 

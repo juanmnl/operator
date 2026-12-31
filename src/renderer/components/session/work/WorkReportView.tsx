@@ -26,6 +26,7 @@ export function WorkReportView({ id, laneName, read, onBack }: {
   const [state, setState] = useState<State>({ status: 'loading' })
   const [again, setAgain] = useState(0)
   const back = useRef<HTMLButtonElement>(null)
+  const view = useRef<HTMLDivElement>(null)
   useEffect(() => {
     let alive = true
     setState({ status: 'loading' })
@@ -33,11 +34,18 @@ export function WorkReportView({ id, laneName, read, onBack }: {
     return () => { alive = false }
   }, [id, read, again])
   useEffect(() => { back.current?.focus() }, [id])
+  // "Read it again" removes itself when the read answers. The focus then falls to the page, and
+  // Escape reaches nothing here: the view takes it. A click on the text leaves the focus on the
+  // view for the same reason (it is focusable, and the nearest thing to the text that is).
+  useEffect(() => {
+    const active = document.activeElement
+    if (!active || active === document.body) view.current?.focus({ preventScroll: true })
+  }, [state.status])
   const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onBack() } }
   const report = state.status === 'ok' ? state.report : null
   const ms = report ? Date.parse(report.at) : NaN
   return (
-    <div data-work-report={id} onKeyDown={onKey} style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--bg-terminal)' }}>
+    <div ref={view} data-work-report={id} tabIndex={-1} onKeyDown={onKey} style={{ outline: 'none', flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--bg-terminal)' }}>
       <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 'var(--sp-4)', height: PANEL_SUBHEAD_H, boxSizing: 'border-box', padding: '0 var(--sp-4)', borderBottom: '1px solid var(--border)' }}>
         <button ref={back} className="work-btn" data-work-report-back onClick={onBack} title="Back to the work (Esc)" style={{ ...btnStyle(false), padding: 'var(--sp-2) var(--sp-4)' }}>Back</button>
         <span style={{ ...MONO, fontSize: 'var(--text-sm)', color: 'var(--fg)' }}>#{id}</span>
