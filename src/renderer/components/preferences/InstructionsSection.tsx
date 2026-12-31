@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback } from 'react'
 import type { ClaudeMdFile } from '../../../shared/types'
+import { tildePath } from '../../lib/format'
 
 interface InstructionsSectionProps {
   mdFiles: ClaudeMdFile[]
@@ -81,7 +82,7 @@ function MdFileCard({ file, onSave, onCreate }: { file: ClaudeMdFile; onSave: (p
               borderRadius: 3,
               color: 'var(--fg-muted)',
             }}>
-              {file.path.replace(/^\/Users\/[^/]+/, '~')}
+              {tildePath(file.path)}
             </span>
           )}
         </div>

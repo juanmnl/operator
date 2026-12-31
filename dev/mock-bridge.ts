@@ -734,6 +734,7 @@ export function installMockBridge() {
     pathExists: async (path: string) => !((window as unknown as { __missingPaths?: string[] }).__missingPaths ?? []).includes(path),
     worktreeDiff: async () => ({ files: [], insertions: 0, deletions: 0 }),
     operatorHome: async () => '/tmp/mock-operator-home',
+    homeDir: () => '/Users/dev',
     pickFolder: async () => PROJECT_PATH,
 
     // --- writes: recorded so the harness can assert what the UI attempted --------

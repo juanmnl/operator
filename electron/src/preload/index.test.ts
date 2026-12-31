@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { blockBadging } from './badge-block'
+import { HOME_ARG } from '../shared/operator-api'
 
 // The preload runs in the Preview <iframe> as well as the app's own frame (the window sets
 // `nodeIntegrationInSubFrames`). What each frame gets is the security property: the app's frame
@@ -35,6 +36,22 @@ describe('preload frame routing', () => {
     expect(exposeInMainWorld.mock.calls.map((c) => c[0])).toEqual(['__operatorNative', '__operatorNativeMethods'])
     expect(win.addEventListener).toHaveBeenCalledWith('drop', expect.any(Function))
     expect(executeInMainWorld).not.toHaveBeenCalled()
+  })
+
+  it('the top frame can ask for the home folder, which main passes as an argument', async () => {
+    const argv = process.argv
+    const homeDir = async (extra: string[]) => {
+      process.argv = ['electron', ...extra]
+      exposeInMainWorld.mockClear()
+      await loadPreloadIn('top')
+      return (exposeInMainWorld.mock.calls[0][1] as { homeDir: () => string }).homeDir()
+    }
+    try {
+      expect(await homeDir([`${HOME_ARG}/Users/jane doe`, '--other'])).toBe('/Users/jane doe')
+      expect(await homeDir([])).toBe('')
+    } finally {
+      process.argv = argv
+    }
   })
 
   it('a subframe gets the badge stub and nothing else', async () => {

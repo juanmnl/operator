@@ -37,6 +37,9 @@ export interface MethodSpec {
   rust?: string
 }
 
+/** The preload's argument with the home folder: a sandboxed preload cannot ask `node:os`. */
+export const HOME_ARG = '--operator-home='
+
 /** THE EXHAUSTIVE TABLE. `Record<ApiMethod, …>` is the point: add a method to `env.d.ts`
  *  and this file stops compiling until the shell says what it intends to do about it. */
 export const SPEC: Record<ApiMethod, MethodSpec> = {
@@ -179,6 +182,7 @@ export const SPEC: Record<ApiMethod, MethodSpec> = {
   loadTeam:               { delivery: 'invoke', impl: 'native', rust: 'core.rs' },
   backupProjects:         { delivery: 'invoke', impl: 'native', rust: 'core.rs' },
   planLimits:             { delivery: 'invoke', impl: 'native', rust: 'planlimits.rs' },
+  homeDir:                { delivery: 'local',  impl: 'native' },
   operatorHome:           { delivery: 'invoke', impl: 'native', rust: 'lib.rs' },
   previewInspectOpen:     { delivery: 'invoke', impl: 'native', rust: 'lib.rs' },
   previewInspectMove:     { delivery: 'send',   impl: 'native', rust: 'lib.rs' },

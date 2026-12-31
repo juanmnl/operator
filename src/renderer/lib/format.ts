@@ -25,11 +25,13 @@ export function relativeTime(iso: string, opts: { subMinuteSeconds?: boolean } =
   return `${Math.round(d / 365.25)}y ago`
 }
 
-/** Collapse the user's home directory to `~` for display: /Users/me/dev/app → ~/dev/app.
- *  Pattern-based (no fs/home lookup) so it stays a pure formatter: matches the macOS and
- *  Linux home layouts only, and returns anything else unchanged. */
-export function tildePath(path: string): string {
-  return path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
+/** The user's home folder as `~`, for display: /Users/me/dev/app → ~/dev/app. Only this user's: another
+ *  folder in /Users (`Shared`, another account) stays as it is, and so does everything while the home is not
+ *  known. The result is not a path. Open, reveal and compare the path itself. */
+export function tildePath(path: string, home: string | undefined = window.operator?.homeDir?.()): string {
+  const base = home?.replace(/\/+$/, '')
+  if (!base?.startsWith('/')) return path
+  return path === base || path.startsWith(`${base}/`) ? `~${path.slice(base.length)}` : path
 }
 
 /** Dollar cost, precision scaled to magnitude: $123 / $12.34 / $0.123. */

@@ -305,6 +305,9 @@ declare global {
        *  disabled the saved-session prune's backup — "no backup, no prune". A path the backend
        *  already knows belongs on the seam, not in a view. */
       operatorHome: () => Promise<string>
+      /** The user's home folder, for showing paths under it as `~` (lib/format `tildePath`). Synchronous,
+       *  so a path is right on its first render. Empty when the shell does not know it. */
+      homeDir?: () => string
       /** Preview inspector window (Stage 3): open on the app URL with an injected inspector. */
       previewInspectOpen: (url: string, x: number, y: number, w: number, h: number) => Promise<void>
       previewInspectMove: (x: number, y: number, w: number, h: number) => void

@@ -3,7 +3,7 @@
 // dashboard so continuity is reachable from both (an all-ended workspace is no
 // longer a dead end).
 
-import { relativeTime } from '../../lib/format'
+import { relativeTime, tildePath } from '../../lib/format'
 
 export interface RecentSession {
   key: string
@@ -76,7 +76,7 @@ export function RecentLists({ sessions, projects, onRestore, onForget, onOpenFol
                     fontSize: 9, color: 'var(--fg-muted)', marginTop: 1,
                     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: mono,
                   }}>
-                    {(s.worktreeBranch ? `⎇ ${s.worktreeBranch}` : s.cwd.replace(/^\/Users\/[^/]+/, '~'))}
+                    {(s.worktreeBranch ? `⎇ ${s.worktreeBranch}` : tildePath(s.cwd))}
                     {' · '}{relativeTime(s.lastActiveAt)}
                   </div>
                 </div>
@@ -124,7 +124,7 @@ export function RecentLists({ sessions, projects, onRestore, onForget, onOpenFol
                   fontSize: 10, color: 'var(--fg-muted)', 
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, fontFamily: mono,
                 }}>
-                  {p.path.replace(/^\/Users\/[^/]+/, '~')}
+                  {tildePath(p.path)}
                 </span>
               </button>
             ))}

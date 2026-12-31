@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import type { ProjectDoc, ProjectMemory } from '../../../shared/types'
+import { tildePath } from '../../lib/format'
 
 // THE PROJECT'S STANDING INSTRUCTIONS: its CLAUDE.md and Claude Code's memory folder for it.
 //
@@ -143,7 +144,7 @@ export function ProjectMemoryPanel({ projectPath }: { projectPath: string }) {
           <>
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-4)' }}>
               <span title={selected} style={{ flex: 1, minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', direction: 'rtl', textAlign: 'left' }}>
-                <bdi>{selected.replace(/^\/Users\/[^/]+/, '~')}</bdi>
+                <bdi>{tildePath(selected)}</bdi>
               </span>
               {current?.kind === 'memory' && (
                 <button style={{ ...quiet, color: 'var(--color-error)' }} onClick={() => void remove()} onBlur={() => setArmed(false)} title="Delete this file and its line in the index">
