@@ -43,7 +43,7 @@ beforeEach(async () => {
   ;({ path: lane, branch } = await wt.createWorktree(repo))
   git(lane, 'submodule', '--quiet', 'update', '--init')
   sub = join(lane, 'vendor', 'lib')
-})
+}, 30_000) // a dozen git commands, which passed the default 10 s on a busy machine
 const facts = async () => (await reap.gatherFacts({ only: [lane] }))[0]
 const entry = async () => reap.reapPlanFrom([await facts()]).entries[0]
 async function worktreeDone() {
