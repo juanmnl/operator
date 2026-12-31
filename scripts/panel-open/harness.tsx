@@ -40,13 +40,17 @@ function scrolled(): number {
 
 const lab = {
   set: (next: Partial<State>) => show(next),
-  /** Open the panel and watch, every frame for `ms`, how far anything but the tab row scrolled. */
-  openAndWatch: (next: Partial<State>, ms = 700) => new Promise<{ most: number; frames: number }>((resolve) => {
+  /** Open the panel and watch, every frame for `ms`, how far anything but the tab row scrolled.
+   *  THE PLACEMENT IS SET BEFORE, with `set`, in a step of its own: SidePanelSlot does not slide
+   *  when the placement changes in the step that opens it, and a panel that appears at once
+   *  cannot show the fault. `animations` is how many were running right after the opening. */
+  openAndWatch: (ms = 700) => new Promise<{ most: number; frames: number; animations: number }>((resolve) => {
     let most = 0, frames = 0
     const until = performance.now() + ms
-    show({ ...next, open: true })
+    show({ open: true })
+    const animations = document.getAnimations().length
     most = Math.max(most, scrolled())
-    const tick = () => { most = Math.max(most, scrolled()); frames++; if (performance.now() < until) requestAnimationFrame(tick); else resolve({ most, frames }) }
+    const tick = () => { most = Math.max(most, scrolled()); frames++; if (performance.now() < until) requestAnimationFrame(tick); else resolve({ most, frames, animations }) }
     requestAnimationFrame(tick)
   }),
   scrolled,
