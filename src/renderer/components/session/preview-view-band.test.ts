@@ -166,6 +166,36 @@ describe('Width', () => {
     expect([field(), on('Width'), storedView('b')?.width ?? 'fit', storedView('a')?.width ?? 'fit']).toEqual([null, ['Fit'], 'fit', 'fit'])
   })
 
+  // Review #6494 P1: a suspended lane's cover takes the focus in the same commit that shows the lane.
+  // The width field lost the focus while the band still stood open, and applied its text to that lane.
+  it('a width typed without Enter is not stored for a suspended lane whose cover takes the focus', async () => {
+    storeView('b', { width: 375 })
+    panel = await mountPanel({ ...LANES, b: { ...LANES.b, suspended: true } }, 'a')
+    await click(viewBtn())
+    await click(seg('Width', 'Custom'))
+    field()!.focus()
+    await type(field()!, '500')
+    expect(document.activeElement).toBe(field())
+    await panel.setLane('b')
+    expect((document.activeElement as HTMLElement).dataset.laneCover).toBe('b')
+    expect([band(), storedView('b')!.width, storedView('a')?.width ?? 'fit', frameW()]).toEqual([null, 375, 'fit', '375px'])
+    // And lane A has not kept it either: it was never applied.
+    await panel.setLane('a')
+    await click(viewBtn())
+    expect([field(), on('Width')]).toEqual([null, ['Fit']])
+  })
+
+  it('nor is a grid field\'s typed value, or anything else in the band', async () => {
+    panel = await mountPanel({ ...LANES, b: { ...LANES.b, suspended: true } }, 'a', OVERLAYS({ gridOn: true, redOn: true, savedTo: 'gridapp' }))
+    await click(viewBtn())
+    const input = q<HTMLInputElement>('[data-grid-settings] input')!
+    input.focus()
+    await type(input, '7')
+    await panel.setLane('b')
+    expect((document.activeElement as HTMLElement).dataset.laneCover).toBe('b')
+    expect([band(), specs, calls]).toEqual([null, [], []])
+  })
+
   it('a custom width survives a window reload, and a preset stored before this change still loads', async () => {
     panel = await mountPanel(LANES, 'a')
     await click(viewBtn())

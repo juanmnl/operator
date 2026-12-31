@@ -213,12 +213,33 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
   }, [pickerOpen])
   // THE BAR'S OTHER MENUS (PreviewMenu): the Electron source's window picker and More. One at a time,
   // and never carried into the next lane: the panel is not mounted again when the lane changes.
-  const [menu, setMenu] = useState<'windows' | 'more' | null>(null)
+  //
+  // BOTH ARE HELD WITH THE LANE THEY WERE OPENED IN, and are open only while that lane is shown. An
+  // effect that closed them after a lane change left one render in which the band stood open with
+  // the next lane's values and its own typed text: a suspended lane's cover takes the focus in that
+  // render, the width field lost it, and lane A's typed width was stored for lane B (Review #6494 P1).
+  const [menuAt, setMenuAt] = useState<{ lane: string | undefined; menu: 'windows' | 'more' } | null>(null)
+  const menu = menuAt && menuAt.lane === storageKey ? menuAt.menu : null
+  const setMenu = useCallback((next: 'windows' | 'more' | null | ((m: 'windows' | 'more' | null) => 'windows' | 'more' | null)) => {
+    setMenuAt((at) => {
+      const now = at && at.lane === storageKey ? at.menu : null
+      const to = typeof next === 'function' ? next(now) : next
+      return to ? { lane: storageKey, menu: to } : null
+    })
+  }, [storageKey])
   // THE VIEW BAND, open or not. The panel's own, and closed by a lane change: the next lane's values
   // are another lane's, and a width being typed must not be applied to it.
-  const [viewOpen, setViewOpen] = useState(false)
+  const [viewOpenAt, setViewOpenAt] = useState<{ lane: string | undefined } | null>(null)
+  const viewOpen = !!viewOpenAt && viewOpenAt.lane === storageKey
+  const setViewOpen = useCallback((next: boolean | ((open: boolean) => boolean)) => {
+    setViewOpenAt((at) => {
+      const now = !!at && at.lane === storageKey
+      return (typeof next === 'function' ? next(now) : next) ? { lane: storageKey } : null
+    })
+  }, [storageKey])
   const viewBtnRef = useRef<HTMLButtonElement>(null)
-  useEffect(() => { setMenu(null); setViewOpen(false) }, [storageKey])
+  // Forgotten as well, so that coming back to the lane does not open them again.
+  useEffect(() => { setMenuAt(null); setViewOpenAt(null) }, [storageKey])
   const askSeen = useRef(viewBandAsk)
   useEffect(() => {
     if (askSeen.current === viewBandAsk) return
@@ -1443,6 +1464,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
       {viewOpen && (
         <div id="preview-view-band" style={{ display: 'contents' }}>
           <PreviewViewBand
+            key={storageKey}
             view={laneView}
             onViewChange={changeView}
             appWindow={source === 'electron' ? electron.css : null}

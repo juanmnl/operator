@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { GridSpec } from '../../../shared/layout-grid'
 import { CONTROL_OFF_INK } from '../../lib/preview-toolbar'
 import { NO_PAGE_LINE, WIDTH_PRESETS, customStart, isPreset, parseCustomWidth, widthChoice, widthLine, type RedlineUnit } from '../../lib/preview-view'
@@ -13,6 +13,10 @@ import { GridSettings } from './GridSettingsBand'
 // looking at the page, and in Inspect the page is a native view that covers anything drawn over it.
 // It is closed by its button, by Escape while the focus is inside it, and by a lane change (the panel
 // unmounts it, which also drops a width that was being typed). A click in the page leaves it open.
+//
+// NOTHING IS APPLIED ONCE IT IS GONE. Its fields apply on blur, and a field loses the focus when the
+// band is taken away: every change it sends goes through `alive`, which is turned off before its
+// elements are removed, so a field of one lane's band can never write to the lane shown next.
 // It takes at most 60% of the Preview's height and scrolls inside past that.
 
 /** The label column. */
@@ -40,7 +44,18 @@ export interface ViewBandProps {
   onClose: () => void
 }
 
-export function PreviewViewBand(p: ViewBandProps) {
+export function PreviewViewBand(props: ViewBandProps) {
+  const alive = useRef(true)
+  // A layout effect's cleanup runs before the band's elements are removed, so before any blur that
+  // the removal or the next lane's focus causes.
+  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  const guard = <A extends unknown[]>(fn: ((...a: A) => void) | undefined) => fn && ((...a: A) => { if (alive.current) fn(...a) })
+  const p: ViewBandProps = {
+    ...props,
+    onViewChange: guard(props.onViewChange)!,
+    onGridSpecChange: guard(props.onGridSpecChange),
+    onRedlineUnitChange: guard(props.onRedlineUnitChange),
+  }
   const choice = widthChoice(p.view)
   // Custom is on when the stored width is not a preset, or was pressed and nothing is applied yet.
   const [typing, setTyping] = useState<string | null>(null)
