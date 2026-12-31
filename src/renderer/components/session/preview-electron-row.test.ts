@@ -358,6 +358,58 @@ describe('leaving while a window is being attached', () => {
   })
 })
 
+// Review #6494 P4: Retry gave the attach up on this side only. Main went on with it, and its late
+// success left main attached to a window the panel did not show.
+describe('P4: an attach that is given up is ended in main too', () => {
+  beforeEach(() => { main.windows = { 't-a': [win('w1', 'Grid app'), win('w2', 'Settings')], 't-b': [win('x1', 'Other app')] }; main.held = true; electronTiming.slowMs = 600 })
+
+  it('Retry during a slow attach, with two windows: the first attach does not succeed later', async () => {
+    panel = await mountPanel(LANES, 'a')
+    await click(q('[data-electron-window="w1"]')!)
+    await wait(700)
+    const { detaches } = main
+    await click(q('[data-electron-retry="bar"]')!)
+    await settle()
+    expect([empty(), chip().textContent, main.detaches]).toEqual(['choose', 'Choose a window', detaches + 1])
+    await main.finish.w1()
+    expect([main.attached, empty(), chip().textContent]).toEqual([null, 'choose', 'Choose a window'])
+    // The web source is then the page's own: nothing of the app is attached behind it.
+    await click(sourceButton(panel.host, 'web'))
+    await settle()
+    expect([main.attached, panel.frameSrc(), q('[data-electron-chip]')]).toEqual([null, 'http://localhost:1423', null])
+    // And the other window can still be chosen afterwards.
+    main.held = false
+    await click(sourceButton(panel.host, 'electron'))
+    await settle()
+    await click(q('[data-electron-window="w2"]')!)
+    await settle()
+    expect([main.attached, chip().dataset.electronChip]).toEqual(['w2', 'attached'])
+  })
+
+  it('choosing the web source while a window is being attached ends the attach at once', async () => {
+    panel = await mountPanel(LANES, 'a')
+    await click(q('[data-electron-window="w1"]')!)
+    await settle()
+    const { detaches, latest } = main
+    await click(sourceButton(panel.host, 'web'))
+    await settle()
+    expect([main.detaches, main.latest]).toEqual([detaches + 1, latest + 1])
+    await main.finish.w1()
+    expect([main.attached, q('[data-electron-chip]')]).toEqual([null, null])
+  })
+
+  it('a lane change during a slow attach, with the panel not mounted again: nothing stays attached', async () => {
+    panel = await mountPanel(LANES, 'a')
+    await click(q('[data-electron-window="w1"]')!)
+    await wait(700)
+    await click(q('[data-electron-retry="bar"]')!)
+    await settle()
+    await panel.setLane('b')
+    await main.finish.w1()
+    expect(main.attached).toBeNull()
+  })
+})
+
 describe('Reload on the Electron source', () => {
   const reload = () => q<HTMLButtonElement>('[data-electron-reload]')!
 
