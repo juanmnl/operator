@@ -372,15 +372,38 @@ function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, st
   return judge(tokens, { dir: cwd, vars, args, functions: new Map(), changes }, ctx)
 }
 
-/** A loop that sleeps until `pgrep` finds nothing. A command that waits for the slot has its own text on its
- *  command line, where `pgrep -f vitest` finds it, so the two would wait for each other. */
+/** What a waiting command can have on its command line: a test tool, as a `pgrep` pattern names it. */
+const TEST_RUN = /vitest|jest|playwright|\btsc\b|\b(npm|pnpm|yarn)( run)? (t|test|typecheck)\b/
+/** A loop that sleeps until `pgrep` finds no test run. A command that waits for the slot has its own text on
+ *  its command line, where `pgrep -f vitest` finds it, so the two would wait for each other. A `pgrep` for
+ *  something else, such as the script's own server, is no such loop. */
 function waitsForOthers(tokens: readonly Token[]): boolean {
-  const said = new Set<string>()
-  for (const t of tokens) for (const p of 'word' in t ? t.word.parts : []) {
-    if (p && 'lit' in p) said.add(p.lit.replace(SYSTEM_BIN, ''))
-    else if (p && 'sub' in p) for (const w of p.sub.split(/[^\w/.-]+/)) said.add(w.replace(SYSTEM_BIN, ''))
+  let asks = false
+  let sleeps = false
+  let loops = false
+  const read = (some: readonly Token[]): void => {
+    // From `pgrep` to the end of its pipeline, which can narrow the list: `pgrep -fl node | grep vitest`.
+    let asked: string | null = null
+    const ends = () => { if (asked !== null && TEST_RUN.test(asked)) asks = true; asked = null }
+    for (const t of some) {
+      if ('op' in t && t.op !== '|' && t.op !== 'redirect') ends()
+      if (!('word' in t)) continue
+      let word = ''
+      for (const p of t.word.parts) {
+        if (p && 'lit' in p) word += p.lit
+        else if (p && 'sub' in p) read(tokenize(p.sub))
+      }
+      // `vites[t]` keeps a pattern from finding its own shell.
+      if (asked !== null) asked += ` ${word.replace(/\[(.)\]/g, '$1')}`
+      const name = word.replace(SYSTEM_BIN, '')
+      if (name === 'pgrep') asked ??= ''
+      else if (name === 'sleep') sleeps = true
+      else if (name === 'for' || name === 'while' || name === 'until') loops = true
+    }
+    ends()
   }
-  return said.has('pgrep') && said.has('sleep') && ['for', 'while', 'until'].some((w) => said.has(w))
+  read(tokens)
+  return asks && sleeps && loops
 }
 
 /** Can this shell pattern stand for `name`? Every wildcard counts as `*`, so the answer is yes too often rather
