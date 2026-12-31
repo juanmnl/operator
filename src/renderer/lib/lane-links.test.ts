@@ -261,6 +261,40 @@ describe('what Claude Code 2.1.358 was seen to print (2026-12-30)', () => {
   })
 })
 
+describe('contrived output (Review #6449 K3)', () => {
+  // Before the limits, the relative-path rule read a chain of `../` again from every dot in it:
+  // 24,000 characters took about 1.4 s, on the thread that draws the app.
+  it('a long chain of ../ that ends in an image name is read in time that grows with its length', () => {
+    // Timed on the rule itself, since the scanner now cuts a line at LINE_MAX before reading it.
+    // The second ending cannot be an image name, which sends the rule back over the chain.
+    const time = (n: number) => {
+      const t0 = performance.now()
+      for (const end of ['a.png', 'a.png/', 'a.pngx']) findLaneLinksInText(`see ${'../'.repeat(n / 3)}${end}`)
+      return performance.now() - t0
+    }
+    time(3000)
+    const small = Math.max(time(6000), 0.5)
+    const large = time(48_000)
+    // Eight times the text. Quadratic time would be 64 times; allow 24 for noise.
+    expect(large).toBeLessThan(small * 24)
+    expect(large).toBeLessThan(250)
+  })
+
+  it('no line longer than LINE_MAX is read, however long the run of text', () => {
+    // One run of 30,000 characters with an address at its end: read as lines of LINE_MAX.
+    const s = createOutputScanner(0)
+    const found = [...s.feed(`${'x'.repeat(30_000)} https://example.com/end\r\n`), ...s.flush()].map(at)
+    expect(found).toEqual(['url:https://example.com/end'])
+    // A relative path deeper than the limit is not matched as one path from its start.
+    const deep = `${'d/'.repeat(40)}a.png`
+    expect(scanAll([`${deep}\r\n`]).every((k) => !k.includes('d/'.repeat(40)))).toBe(true)
+  })
+
+  it('still finds ordinary relative paths', () => {
+    expect(scanAll(['wrote ../../out/shots/a.png and ./b.png and dev/results/x/01-list.png\r\n']).length).toBe(3)
+  })
+})
+
 describe('escape sequences', () => {
   it('takes an OSC 8 hyperlink from its address, not from its text', () => {
     const link = (uri: string, text: string) => `${ESC}]8;;${uri}${ESC}\\${text}${ESC}]8;;${ESC}\\`

@@ -77,13 +77,18 @@ const BEFORE_MAX = 160
 const NOT_A_WEB_PATH = '(?<!=["\'`])(?<!\\]\\()(?<!url\\(["\']?)'
 /** What a relative path's names may hold: no space, quote, bracket or separator. */
 const REL_CHAR = '[^\\s"\'`<>|*\\0:/()\\[\\]{},;=]'
+/** The most folders a relative path may name, and the longest name. Without these limits a long
+ *  chain of `../` is read again from every `.` in it, which takes time that grows with the
+ *  square of its length (Review #6449 K3: 1.4 s for 24,000 characters). */
+const REL_DEPTH_MAX = 16
+const REL_NAME_MAX = 128
 /** A relative path to an image, with a directory and no spaces: `dev/shots/a.png`, `./a.png`,
  *  `../out/a.png`. It starts where an absolute path may start (lib/terminal-links) and ends by
  *  the same rule. `~/…` and a bare file name are not matched. */
 const RELATIVE_IMAGE_RE = new RegExp(
   `(?<=^|[\\s"'\`(\\[<=])${NOT_A_WEB_PATH}`
-  + `(?:\\.{1,2}/(?:\\.\\./)*(?:${REL_CHAR}+/)*|(?:[A-Za-z0-9_@+-]${REL_CHAR}*/)+)`
-  + `${REL_CHAR}+\\.(?:png|jpe?g|gif|webp|svg)(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])`,
+  + `(?:\\.{1,2}/(?:\\.\\./){0,${REL_DEPTH_MAX}}(?:${REL_CHAR}{1,${REL_NAME_MAX}}/){0,${REL_DEPTH_MAX}}|(?:[A-Za-z0-9_@+-]${REL_CHAR}{0,${REL_NAME_MAX - 1}}/){1,${REL_DEPTH_MAX}})`
+  + `${REL_CHAR}{1,${REL_NAME_MAX}}\\.(?:png|jpe?g|gif|webp|svg)(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])`,
   'gi',
 )
 /** A diff header names files as `a/…` and `b/…`, which are not folders of the lane. */
@@ -253,8 +258,15 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
   }
   const put = (s: string) => {
     if (inLink) return
-    line += s
-    if (line.length > LINE_MAX) endLine()
+    // The limit is checked before text is added, so no line longer than LINE_MAX is ever read.
+    let rest = s
+    while (line.length + rest.length > LINE_MAX) {
+      const room = LINE_MAX - line.length
+      line += rest.slice(0, room)
+      rest = rest.slice(room)
+      endLine()
+    }
+    line += rest
   }
 
   const csi = (final: string, params: string) => {
