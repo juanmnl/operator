@@ -48,8 +48,12 @@ export function parseDiff(diff: string): DiffFile[] {
 
   for (const line of diff.split('\n')) {
     if (line.startsWith('diff --git')) {
-      const m = line.match(/^diff --git a\/.+ b\/(.+)$/)
-      cur = { path: m ? m[1] : line.replace('diff --git ', ''), lines: [] }
+      // The same name twice, unless the file was renamed. Cut in the middle, so a name with ` b/`
+      // inside it is whole; main writes a renamed one of those as its new name twice.
+      const names = line.slice('diff --git '.length)
+      const name = names.slice(2, (names.length - 1) / 2)
+      const m = names === `a/${name} b/${name}` ? [line, name] : line.match(/^diff --git a\/.+ b\/(.+)$/)
+      cur = { path: m ? m[1] : names, lines: [] }
       out.push(cur)
       inHunk = false
       notes = []

@@ -383,8 +383,21 @@ class DiffTooLarge extends Error {}
 
 const PAST_LIMIT = `all the changes together are over ${WHOLE_DIFF_MAX / 1024 / 1024} MB.`
 const megabytes = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`
+/** A name as it is listed. The diff is read line by line, so a line break in a name is written out. */
+const listed = (path: string) => path.replace(/\n/g, '\\n')
+const ESCAPES: Record<string, string> = { '\x07': 'a', '\b': 'b', '\t': 't', '\n': 'n', '\v': 'v', '\f': 'f', '\r': 'r', '"': '"', '\\': '\\' }
+/** A name as git writes it in a header: in quotes when it has a control character, a quote or a
+ *  backslash (`core.quotePath=false`). */
+function gitQuoted(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  const inside = name.replace(/[\x00-\x1f\x7f"\\]/g, (c) => `\\${ESCAPES[c] ?? c.charCodeAt(0).toString(8).padStart(3, '0')}`)
+  return inside === name ? name : `"${inside}"`
+}
+/** For `git diff`: nothing from the user's settings may change what is parsed here. */
+const PLAIN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--src-prefix=a/', '--dst-prefix=b/']
+
 /** A file's block with no body, only a line that says why. */
-const notShown = (path: string, why: string) => `diff --git a/${path} b/${path}\nNot shown: ${why}`
+const notShown = (path: string, why: string) => `diff --git a/${listed(path)} b/${listed(path)}\nNot shown: ${why}`
 
 /** Git's own rule for a binary file: a zero byte near the start. Reads only that part. */
 async function isBinary(path: string): Promise<boolean> {
@@ -401,13 +414,14 @@ async function isBinary(path: string): Promise<boolean> {
  *  than `room`, what is left of the whole diff's limit, is not read. */
 async function untrackedBlock(root: string, path: string, room: number): Promise<{ text: string; lines: number }> {
   const full = join(root, path)
-  const head = `diff --git a/${path} b/${path}\nnew file\n--- /dev/null\n+++ b/${path}`
+  const name = listed(path)
+  const head = `diff --git a/${name} b/${name}\nnew file\n--- /dev/null\n+++ b/${name}`
   try {
     const st = await lstat(full)
     if (st.isDirectory()) return { text: notShown(path, 'a git repository of its own.'), lines: 0 }
     if (!st.isFile() && !st.isSymbolicLink()) return { text: head, lines: 0 }
     if (st.size > FILE_DIFF_MAX) return { text: notShown(path, `the file is ${megabytes(st.size)}.`), lines: 0 }
-    if (st.isFile() && st.size && await isBinary(full)) return { text: `${head}\nBinary files /dev/null and b/${path} differ`, lines: 0 }
+    if (st.isFile() && st.size && await isBinary(full)) return { text: `${head}\nBinary files /dev/null and b/${name} differ`, lines: 0 }
     if (st.size > room) return { text: notShown(path, PAST_LIMIT), lines: 0 }
     const lines = (st.isSymbolicLink() ? await readlink(full) : await readFile(full, 'utf8')).split('\n')
     if (lines[lines.length - 1] === '') lines.pop()
@@ -475,32 +489,51 @@ async function readDiff(path: string, base?: string): Promise<WorktreeDiff> {
   // the path of its block in the diff, so DiffBody finds its body: `-z` gives a rename's two paths
   // as separate fields.
   const files = new Map<string, FileChange>()
+  /** The first line of each file's block, and the file. The line alone does not say which: names with
+   *  a quote or a tab are escaped in it, and one may contain ` b/` (Review #6475 L3). */
+  const headers = new Map<string, { path: string; plain: boolean }>()
   const ns = (await diffGit(path, ['diff', against, '--name-status', '-z'])).split('\0')
   for (let i = 0; i < ns.length; i++) {
     const letter = ns[i]?.[0]
     if (!letter) continue
-    const file = /[RC]/.test(letter) ? ns[(i += 2)] : ns[(i += 1)]
-    if (file) files.set(file, { path: file, status: `${letter} `, added: 0, removed: 0, committed: committed.has(file), uncommitted: uncommitted.has(file) })
+    const from = ns[(i += 1)]
+    const file = /[RC]/.test(letter) ? ns[(i += 1)] : from
+    if (!file) continue
+    const [a, b] = [gitQuoted(`a/${from}`), gitQuoted(`b/${file}`)]
+    headers.set(`diff --git ${a} ${b}`, { path: file, plain: !a.startsWith('"') && !b.startsWith('"') && (from === file || !`${from}${file}`.includes(' b/')) })
+    files.set(file, { path: listed(file), status: `${letter} `, added: 0, removed: 0, committed: committed.has(file), uncommitted: uncommitted.has(file) })
   }
 
   const nums = (await diffGit(path, ['diff', against, '--numstat', '-z'])).split('\0')
   for (let i = 0; i < nums.length; i++) {
-    const cols = nums[i].split('\t')
-    if (cols.length !== 3) continue
+    const cols = /^(\d+|-)\t(\d+|-)\t([^]*)$/.exec(nums[i]) // the name may have tabs of its own
+    if (!cols) continue
     // A rename leaves the path field empty and gives `old` and `new` as the next two fields.
-    const entry = files.get(cols[2] || nums[(i += 2)])
+    const entry = files.get(cols[3] || nums[(i += 2)])
     if (!entry) continue
-    entry.added = Number.parseInt(cols[0], 10) || 0
-    entry.removed = Number.parseInt(cols[1], 10) || 0
+    entry.added = Number.parseInt(cols[1], 10) || 0
+    entry.removed = Number.parseInt(cols[2], 10) || 0
   }
 
-  // The user's git settings must not change the text parsed here: an external diff tool, prefixes
-  // other than a/ and b/, or names with accents in quotes.
   let blocks: string[]
   try {
-    const text = await diffGit(path, ['-c', 'core.quotePath=false', 'diff', against, '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'])
+    const text = await diffGit(path, ['-c', 'core.quotePath=false', 'diff', against, ...PLAIN_DIFF])
     // Inside a file every line has its own first character, so this is only ever a new file.
-    blocks = text ? text.replace(/\n$/, '').split(/\n(?=diff --git )/) : []
+    blocks = []
+    let last = ''
+    for (const block of text ? text.replace(/\n$/, '').split(/\n(?=diff --git )/) : []) {
+      const end = block.indexOf('\n')
+      const header = end < 0 ? block : block.slice(0, end)
+      // A file that became a link, or the other way round, has two blocks: gone, then new.
+      if (header === last) {
+        const at = block.indexOf('\n@@')
+        if (at >= 0) blocks[blocks.length - 1] += block.slice(at)
+        continue
+      }
+      last = header
+      const file = headers.get(header)
+      blocks.push(!file || file.plain ? block : `diff --git a/${listed(file.path)} b/${listed(file.path)}${block.slice(header.length)}`)
+    }
   } catch (e) {
     if (!(e instanceof DiffTooLarge)) throw e
     blocks = [...files.keys()].map((f) => notShown(f, `all the changes together are over ${megabytes(DIFF_BUFFER)}.`))
@@ -523,13 +556,13 @@ async function readDiff(path: string, base?: string): Promise<WorktreeDiff> {
   for (const { path: file, folderFiles } of added.slice(0, Math.max(0, DIFF_MAX_FILES - files.size))) {
     if (folderFiles) {
       blocks.push(notShown(file, `a new folder with ${folderFiles.toLocaleString('en-US')} files.`))
-      files.set(file, { path: file, status: '??', added: 0, removed: 0, committed: false, uncommitted: true, folderFiles })
+      files.set(file, { path: listed(file), status: '??', added: 0, removed: 0, committed: false, uncommitted: true, folderFiles })
       continue
     }
     const { text, lines } = await untrackedBlock(path, file, WHOLE_DIFF_MAX - size)
     blocks.push(limited(text))
     // A file staged for deletion and written again is in both lists; its status stays the diff's.
-    files.set(file, { path: file, status: '??', added: lines, removed: 0, committed: committed.has(file), uncommitted: true })
+    files.set(file, { path: listed(file), status: '??', added: lines, removed: 0, committed: committed.has(file), uncommitted: true })
   }
 
   return {

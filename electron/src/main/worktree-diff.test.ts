@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type * as FsPromises from 'node:fs/promises'
+import { parseDiff } from '../../../src/renderer/components/session/DiffBody'
 import { DIFF_MAX_FILES, NEW_FOLDER_MAX_FILES, commitAll, createWorktree, worktreeDiff, type WorktreeDiff } from './worktree'
 
 /** The files that were read whole, by their name. */
@@ -82,6 +83,71 @@ describe('names and settings', () => {
     expect(d.files.map((f) => f.path.normalize('NFC')).sort()).toEqual(['menú.txt', 'nueva carpeta/año.txt'])
     expect(d.diff.normalize('NFC')).toContain('diff --git a/menú.txt b/menú.txt')
     expect(d.diff.normalize('NFC')).toContain('b/nueva carpeta/año.txt\n@@ -0,0 +1,1 @@\n+hola')
+  })
+
+  // Quote, tab, backslash, ` b/` in a folder's name, and a line break: git tracks all of them.
+  const ODD = ['q"uote.txt', 'ta\tb.txt', 'back\\slash.txt', 'x b/y.txt', 'line\nbreak.txt']
+  const shownAs = (name: string) => name.replace('\n', '\\n')
+
+  it('names with a quote, a tab or " b/" keep their letter, counts, dot and text (Review #6475 L3)', async () => {
+    const dir = await lane()
+    mkdirSync(join(dir, 'x b'))
+    for (const name of ODD) writeFileSync(join(dir, name), 'one\n')
+    const loose = await worktreeDiff(dir, 'main')
+    expect(loose.files.map((f) => [f.path, f.status, f.added]).sort()).toEqual(ODD.map((n) => [shownAs(n), '??', 1]).sort())
+    await commitAll(dir, 'odd names')
+    writeFileSync(join(dir, ODD[0]), 'one\ntwo\n')
+    const d = await worktreeDiff(dir, 'main')
+    for (const [i, name] of ODD.entries()) {
+      expect(files(d)[shownAs(name)]).toEqual({ path: shownAs(name), status: 'A ', added: i ? 1 : 2, removed: 0, committed: true, uncommitted: !i })
+    }
+    // As the renderer reads the text: each file once, under the name it is listed by.
+    const parsed = parseDiff(d.diff)
+    expect(parsed.map((f) => f.path).sort()).toEqual(ODD.map(shownAs).sort())
+    expect(parsed.every((f) => f.lines.includes('+one'))).toBe(true)
+  })
+
+  it('a renamed file with such a name is under its new one', async () => {
+    const text = 'same\ncontent\nhere\nso\ngit\nsees\na\nrename\n'
+    const dir = await lane({ 'one.txt': text, 'two.txt': `${text}2\n` })
+    mkdirSync(join(dir, 'x b'))
+    renameSync(join(dir, 'one.txt'), join(dir, 'x b', 'y.txt'))
+    renameSync(join(dir, 'two.txt'), join(dir, 'q"uote.txt'))
+    await commitAll(dir, 'renames')
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files.map((f) => `${f.path} ${f.status}`).sort()).toEqual(['q"uote.txt R ', 'x b/y.txt R '])
+    expect(parseDiff(d.diff).map((f) => [f.path, f.note]).sort()).toEqual([['q"uote.txt', 'Renamed from two.txt'], ['x b/y.txt', 'Renamed from one.txt']])
+  })
+
+  it('a file that became a link is listed once, with what went and what came', async () => {
+    const dir = await lane()
+    rmSync(join(dir, 'a.txt'))
+    symlinkSync('elsewhere', join(dir, 'a.txt'))
+    const d = await worktreeDiff(dir, 'main')
+    expect(d.files).toMatchObject([{ path: 'a.txt', status: 'T ' }])
+    const parsed = parseDiff(d.diff)
+    expect(parsed).toHaveLength(1)
+    expect(parsed[0].lines).toEqual(expect.arrayContaining(['-one', '+elsewhere']))
+  })
+
+  it('a moved submodule has a row of its own, and no textconv program runs, whatever the settings say', async () => {
+    const dir = await lane({ '.gitattributes': '*.txt diff=shout\n' })
+    git(dir, 'config', 'diff.submodule', 'log')
+    git(dir, 'config', 'diff.shout.textconv', 'echo CONVERTED')
+    const sub = join(dir, 'sub')
+    mkdirSync(sub)
+    const commit = () => git(sub, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x')
+    git(sub, 'init', '-q')
+    commit()
+    git(dir, '-c', 'advice.addEmbeddedRepo=false', 'add', 'sub')
+    git(dir, 'commit', '-q', '-m', 'sub')
+    commit()
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    const d = await worktreeDiff(dir)
+    expect(d.files.map((f) => f.path)).toEqual(['a.txt', 'sub'])
+    expect(block(d, 'a.txt')).toContain('+changed')
+    expect(block(d, 'sub')).toContain('+Subproject commit ')
+    expect(d.diff).not.toContain('CONVERTED')
   })
 
   it('does not depend on the user\'s diff settings', async () => {
