@@ -1140,6 +1140,8 @@ export interface WorktreeStatus {
   branch?: string
   changes: number
   valid: boolean
+  /** Submodules with commits that are on no remote; null when git could not say. */
+  submoduleCommits?: SubmoduleCommits[] | null
 }
 
 export interface FileChange {

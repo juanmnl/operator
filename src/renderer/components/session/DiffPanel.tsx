@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
-import type { WorktreeDiff } from '../../../shared/types'
+import type { WorktreeDiff, WorktreeStatus } from '../../../shared/types'
 import { changedBackText, newHiddenText } from '../../lib/lane-diff'
 import { DiffBody, fileCountText } from './DiffBody'
 import { discardConfirmText, discardLane, mergeLane, type LaneMergeCalls } from '../../lib/lane-merge'
@@ -44,7 +44,8 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
   // Uncommitted changes in the worktree, from `git status`. The diff spans committed work too, so
   // its file count cannot say whether there is anything left to commit.
   // Null until git has answered, and 'unknown' when it did not.
-  const [uncommitted, setUncommitted] = useState<number | null | 'unknown'>(null)
+  const [status, setStatus] = useState<WorktreeStatus | null | 'unknown'>(null)
+  const uncommitted = status === null || status === 'unknown' ? status : status.changes
   const [commitMessage, setCommitMessage] = useState('')
   const [busy, setBusy] = useState<null | 'commit' | 'merge' | 'discard'>(null)
   const [error, setError] = useState<string | null>(null)
@@ -53,6 +54,9 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
   const [readError, setReadError] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
 
+  const readStatus = useCallback(() => window.operator.worktreeStatus(worktreePath)
+    .then((s) => setStatus(s.valid ? s : 'unknown'), () => setStatus('unknown')), [worktreePath])
+
   // Against the lane's BASE branch, from their merge-base: lanes commit before they release a
   // worktree, and against HEAD that committed work read as "0 files". Without a base it is the
   // uncommitted diff, as before. A base git cannot find also gives the uncommitted diff, and the
@@ -60,14 +64,14 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
   const reload = useCallback(async () => {
     // Each shows as soon as it is known: with a git that hangs, a diff that had failed already waited
     // for the status under "Loading diff…" (Review #6495 D2).
-    window.operator.worktreeStatus(worktreePath).then((s) => setUncommitted(s.valid ? s.changes : 'unknown'), () => setUncommitted('unknown'))
+    void readStatus()
     const diff = await window.operator.worktreeDiff(worktreePath, baseBranch).catch((e): WorktreeDiff => ({ files: [], diff: '', error: e instanceof Error ? e.message : String(e) }))
     setReadError(diff.error ?? null)
     if (!diff.error) setData(diff)
-  }, [worktreePath, baseBranch])
+  }, [worktreePath, baseBranch, readStatus])
 
   // Another worktree or base: what is on screen is not its diff.
-  useEffect(() => { setData(null); setReadError(null); setUncommitted(null); reload() }, [reload])
+  useEffect(() => { setData(null); setReadError(null); setStatus(null); reload() }, [reload])
 
   const hasChanges = typeof uncommitted === 'number' && uncommitted > 0
   const canMerge = !!sourceRoot && !!branch && !!baseBranch
@@ -226,7 +230,8 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
             {busy === 'merge' ? 'Merging…' : `Merge → ${baseBranch || 'base'}`}
           </button>
           <button
-            onClick={() => setConfirmDiscard(true)}
+            // The lane may have written files since the panel opened.
+            onClick={() => { setConfirmDiscard(true); void readStatus() }}
             disabled={!sourceRoot || !branch || !!busy || confirmDiscard}
             style={actionBtn('var(--color-error)', false)}
             title="Delete branch and close session"
@@ -240,7 +245,7 @@ export function DiffPanel({ worktreePath, branch, baseBranch, sourceRoot, onClos
           display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flexShrink: 0,
           padding: '8px 14px', borderTop: '1px solid var(--border)', fontSize: 11, color: 'var(--fg)',
         }}>
-          <span style={{ flex: '1 1 240px' }}>{discardConfirmText(branch, laneRunning)}</span>
+          <span style={{ flex: '1 1 240px' }}>{discardConfirmText(branch, laneRunning, status)}</span>
           <button onClick={handleDiscard} disabled={!!busy} style={actionBtn('var(--color-error)', false)}>
             Delete {branch}
           </button>

@@ -359,7 +359,8 @@ export async function createWorktree(sourceCwd: string, reuseBranch?: string | n
   return withDependencies(root, { path, branch, baseBranch: baseRef })
 }
 
-export interface WorktreeStatus { branch?: string; changes: number; valid: boolean }
+/** `submoduleCommits`: see `unpushedInSubmodules`; null when git could not say. */
+export interface WorktreeStatus { branch?: string; changes: number; valid: boolean; submoduleCommits?: SubmoduleCommits[] | null }
 
 /** Rejects when git does not answer in time (`diffLimits`), and is not `valid` when git answers with an
  *  error. Neither is "nothing to commit": closing a lane saves its unsaved work before it removes the
@@ -368,7 +369,12 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
   const porcelain = await diffGitOk(path, unsavedStatus())
   if (porcelain == null) return { valid: false, changes: 0 }
   const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
-  return { valid: true, branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length }
+  const admin = await diffGitOk(path, ['rev-parse', '--absolute-git-dir'])
+  const subs = admin ? await unpushedInSubmodules(admin).catch(() => null) : null
+  return {
+    valid: true, branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length,
+    ...(subs?.length === 0 ? {} : { submoduleCommits: subs }),
+  }
 }
 
 /** What the project page and the "Ready for review" notice show about a folder. It only informs, so it

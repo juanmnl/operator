@@ -93,7 +93,7 @@ describe('a commit inside a submodule, with the pointer committed and merged (U2
     git(sub, 'commit', '-qam', 'in the submodule')
     await wt.commitAll(lane, 'pointer')
     git(repo, 'merge', '-q', '--ff-only', branch)
-    expect((await wt.worktreeStatus(lane)).changes).toBe(0)
+    expect(await wt.worktreeStatus(lane)).toMatchObject({ changes: 0, submoduleCommits: [{ name: 'vendor/lib', commits: 1 }] })
   })
   const text = '1 commit in the submodule vendor/lib that is on no remote'
   const kept = () => expect(git(sub, 'log', '-1', '--format=%s')).toBe('in the submodule')
