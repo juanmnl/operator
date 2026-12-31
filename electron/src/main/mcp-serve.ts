@@ -197,6 +197,11 @@ function listLine(r: ArtifactReport): string {
   return `#${r.id}  ${r.at}  ${from}  ${r.ackedAt ? 'read' : 'unread'}  ${headline(r.summary, 100)}`
 }
 
+/** How a lane finds the task it is working on. Said by both tools that take one. */
+const WHERE_THE_REF_IS =
+  'the short ref after `task` in the header of the message that gave it to you, e.g. `3f9a2c1d` in '
+  + '`[Operator · message from Operator · task 3f9a2c1d]`. The full task id works too.'
+
 const TOOLS = [
   {
     name: 'report',
@@ -209,7 +214,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         summary: { type: 'string', description: 'What you did and what came of it, in prose.' },
-        taskId: { type: 'string', description: 'The task this answers, if it came from one.' },
+        taskId: { type: 'string', description: `The task this answers: ${WHERE_THE_REF_IS} Leave it out if the message has none.` },
         artifacts: {
           type: 'array',
           description: 'Named blobs of CONTENT (not paths).',
@@ -292,7 +297,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'The task id.' },
+        id: { type: 'string', description: `The task: ${WHERE_THE_REF_IS}` },
         status: { type: 'string', enum: ['queued', 'running', 'done', 'blocked'] },
       },
       required: ['id', 'status'],
@@ -360,7 +365,10 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
       if (!summary) {
         return errorResult('`summary` is required — a report with nothing in it is the silence this tool exists to remove.')
       }
-      const taskId = typeof args.taskId === 'string' ? args.taskId : null
+      // ONLY A TASK OF THIS PROJECT IS STORED. Anything else a lane passes would be read later as a
+      // link, so the report is filed without one and the lane is told.
+      const given = typeof args.taskId === 'string' ? args.taskId.trim() : ''
+      const taskId = given ? store.resolveTask(caller.projectId, given) : null
       const artifactsJson = Array.isArray(args.artifacts) ? JSON.stringify(args.artifacts) : '[]'
       // Addressed: a lane's report is for its project's coordinator. `to_role` was never written, so
       // a report had a project but no addressee (X3). The coordinator's own report names nobody.
@@ -374,7 +382,8 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
       return textResult(
         `Saved as report #${id} in Operator's store. That is the write, not a read receipt — a line `
         + `announcing it is typed into the coordinator the next time it is between turns, and the report `
-        + `is marked delivered once that line has gone in. The full text stays in the project Comms log.`,
+        + `is marked delivered once that line has gone in. The full text stays in the project Comms log.`
+        + (given && !taskId ? ` It is linked to no task: "${given.slice(0, 80)}" is not a task of this project.` : ''),
       )
     }
 
@@ -417,8 +426,13 @@ function callTool(name: string, args: Record<string, unknown>): unknown {
       const status = typeof args.status === 'string' ? args.status.trim() : ''
       if (!id || !status) return errorResult('`id` and `status` are both required.')
       if (!VALID_STATUS.has(status)) return errorResult('`status` must be one of: queued, running, done, blocked.')
-      store.insertStatus(at, caller.terminalId, caller.projectId, id, status)
-      return textResult(`Task ${id} marked ${status}.`)
+      const taskId = store.resolveTask(caller.projectId, id)
+      // STORED EITHER WAY. The app reads a `done` as "this lane finished" whatever the id is, and it
+      // looks an id that is not resolved here up once more, among this project's tasks only.
+      store.insertStatus(at, caller.terminalId, caller.projectId, taskId ?? id, status)
+      return textResult(taskId
+        ? `Task ${id} marked ${status}.`
+        : `Recorded that this lane says ${status}, but "${id.slice(0, 80)}" is not a task Operator knows in this project, so no task was marked.`)
     }
 
     if (name === 'dispatch' || name === 'reply') {

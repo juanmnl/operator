@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { matchSubmission, normalizeTurn, promptsSince, TURN_TEXT_CAP, SINCE_SLACK_MS } from './delivery-confirm'
+import { taskMessage } from './agent-delivery'
 
 const at = (ms: number) => new Date(ms).toISOString()
 
@@ -25,6 +26,16 @@ describe('matchSubmission', () => {
 
   it('finds it among other turns, in any position', () => {
     expect(matchSubmission('B', ['A', 'B', 'C'])).toBe('delivered')
+  })
+
+  // The rest of a message that a lane took in two parts is found by the text that was sent, which has
+  // the header, and so the ref, only at its start.
+  it('a task that arrives in two parts is split, and its first part alone has the ref', () => {
+    const sent = taskMessage({ id: '3f9a2c1d-1', text: `First half of a long task. ${'x '.repeat(40)}second half` }, 'Operator')
+    const [first, rest] = [sent.slice(0, 90), sent.slice(90)]
+    expect(matchSubmission(sent, [first])).toBe('split')
+    expect([first, rest].filter((part) => part.includes('task 3f9a2c1d'))).toEqual([first])
+    expect(matchSubmission(sent, [sent])).toBe('delivered')
   })
 
   it('reports nothing resembling it as none', () => {

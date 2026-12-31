@@ -562,7 +562,7 @@ function boot(): void {
     notifier: needsYou,
   })
   needsYouWatch.start()
-  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, mcp: mcpConfig, checkouts, memory: memory ?? undefined, lastRun, needsYou: needsYouWatch, onProjectsSaved: (projects) => { trayProjects = (projects as TrayProject[]).filter((p) => p && typeof p.id === 'string'); refreshTray() }, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release(); needsYou?.rendererReady() } })
+  registerIpc({ terminals, transcript, chat, artifacts, quit, updateHost, claudeVersion, mcp: mcpConfig, checkouts, memory: memory ?? undefined, lastRun, needsYou: needsYouWatch, onProjectsSaved: (projects) => { try { artifacts?.noteTasks(projects) } catch (e) { console.error('[artifacts] task refs not recorded:', e) } trayProjects = (projects as TrayProject[]).filter((p) => p && typeof p.id === 'string'); refreshTray() }, getWindow: () => mainWindow, rendererReady: () => { readyFallback.ready(); routed.release(); needsYou?.rendererReady() } })
   mainWindow = createWindow()
 
   // The menu bar. AFTER the window, because "Show Operator" shows it — and it is the one way

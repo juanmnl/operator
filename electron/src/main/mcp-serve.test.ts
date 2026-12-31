@@ -336,3 +336,68 @@ describe('callerFromSessions — terminal id AND the lane\'s own session or dire
     expect(callerFromSessions('t2', { projectId: 'uwazi', roleId: null }, rows, { cwd: '/w/uwazi_app' })).toEqual({ projectId: 'uwazi', roleId: 'design' })
   })
 })
+
+describe('the task of a report and of a status', () => {
+  const OLDER = '3f9a2c1d-0000-4000-8000-000000000001'
+  const NEWER = '77aa00ff-0000-4000-8000-000000000002'
+  const OTHERS = 'c0ffee00-0000-4000-8000-000000000003'
+  beforeEach(() => store.noteTasks([
+    { id: 'p1', tasks: [{ id: OLDER, text: 'a' }, { id: NEWER, text: 'b' }] },
+    { id: 'p2', tasks: [{ id: OTHERS, text: 'c' }] },
+  ]))
+  const report = (taskId?: string) => {
+    const said = textOf(call('report', { summary: 'done', ...(taskId === undefined ? {} : { taskId }) }))
+    const id = Number(/#(\d+)/.exec(said.text)![1])
+    return { ...said, stored: store.getReport(id)!.taskId }
+  }
+  const status = (id: string) => {
+    const said = textOf(call('task_status', { id, status: 'done' })).text
+    return { said, stored: store.pendingStatus().at(-1)!.taskId }
+  }
+
+  it('is found by the ref and by the full id, also for the older of two open tasks', () => {
+    for (const given of ['3f9a2c1d', 'task 3F9A2C1D', OLDER]) {
+      const r = report(given)
+      expect(r.stored, given).toBe(OLDER)
+      expect(r.text).not.toContain('linked to no task')
+      expect(status(given).stored, given).toBe(OLDER)
+    }
+    expect(report('77aa00ff').stored).toBe(NEWER)
+  })
+
+  it('a report without one is accepted', () => {
+    expect(report()).toMatchObject({ isError: false, stored: undefined })
+    expect(report().text).not.toContain('linked to no task')
+  })
+
+  it('a ref of another project or an unknown one files the report without a task, and says the same of both', () => {
+    for (const given of ['c0ffee00', OTHERS, 'deadbeef']) {
+      const r = report(given)
+      expect(r, given).toMatchObject({ isError: false, stored: undefined })
+      expect(r.text).toContain(`It is linked to no task: "${given}" is not a task of this project.`)
+      const s = status(given)
+      expect(s.stored).toBe(given)
+      expect(s.said).toContain('no task was marked')
+    }
+  })
+
+  it('a ref that two tasks share names neither, and a caller outside any project names none', () => {
+    const TWIN = '3f9a2c1d-0000-4000-8000-00000000000f'
+    store.noteTasks([{ id: 'p9', tasks: [{ id: OLDER }, { id: TWIN }] }])
+    expect(store.resolveTask('p9', '3f9a2c1d')).toBeNull()
+    expect(store.resolveTask('p9', TWIN)).toBe(TWIN)
+    expect(store.resolveTask(null, OLDER)).toBeNull()
+  })
+
+  it('still names a task that was removed from the project since', () => {
+    store.noteTasks([{ id: 'p1', tasks: [] }])
+    expect(report('3f9a2c1d').stored).toBe(OLDER)
+  })
+
+  it('reads a ref that an MCP server of an older build stored as it was passed', () => {
+    const id = store.insertReport('2026-12-30T10:00:00.000Z', 't3', 'p1', 'code', '3f9a2c1d', 's', '[]', 'operator')
+    const other = store.insertReport('2026-12-30T10:00:00.000Z', 't3', 'p1', 'code', 'c0ffee00', 's', '[]', 'operator')
+    expect(store.getReport(id)!.taskId).toBe(OLDER)
+    expect(store.getReport(other)!.taskId).toBe('c0ffee00')
+  })
+})

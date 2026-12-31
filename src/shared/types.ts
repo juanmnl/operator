@@ -728,6 +728,10 @@ export interface DispatchRecord {
   /** The resolved target lane; absent when the role didn't match (→ unassigned). */
   toRoleId?: string
   task: string
+  /** The task this dispatch created, or will create when it is approved, retried or routed. Kept so
+   *  that each of those delivers the same task, under the ref the lane may already have read. Absent
+   *  on a reply, and on every record stored before the field. */
+  taskId?: string
   /** Set when this record is the DELIVERY of a lane's `OPERATOR-REPLY` rather than a dispatch of
    *  its own: the reply's content-hash id. The reply itself already lives in chat.db; this record
    *  exists only to say what happened when we tried to hand it to the addressee, and the channel

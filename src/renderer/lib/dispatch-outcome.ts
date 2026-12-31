@@ -222,9 +222,9 @@ export function replyRecorded(records: readonly DispatchRecord[] | undefined, re
   return !!records?.some((d) => d.replyId === replyId && d.outcome !== 'stale')
 }
 
-/** `records` with the outcome of the record `id` changed. */
-export function withOutcome(records: readonly DispatchRecord[], id: string, outcome: DispatchRecord['outcome'], toRoleId?: string): DispatchRecord[] {
-  return records.map((d) => (d.id === id && d.outcome !== 'stale' ? { ...d, outcome, toRoleId: toRoleId ?? d.toRoleId } : d))
+/** `records` with the outcome of the record `id` changed, and its task when one is given. */
+export function withOutcome(records: readonly DispatchRecord[], id: string, outcome: DispatchRecord['outcome'], toRoleId?: string, taskId?: string): DispatchRecord[] {
+  return records.map((d) => (d.id === id && d.outcome !== 'stale' ? { ...d, outcome, toRoleId: toRoleId ?? d.toRoleId, ...(taskId ? { taskId } : {}) } : d))
 }
 
 /** Is this skipped directive already in the log? */
