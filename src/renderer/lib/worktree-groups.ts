@@ -125,6 +125,8 @@ const CLASS_LABEL: Record<ReapClass, string> = {
  *  claimed to be a leftover (Review finding 2). */
 export function classLabel(e: ReapEntry): string {
   if (e.cls === 'debris' && !e.auto) return 'Small folder, not a worktree'
+  // Clean is said only when git answered, and the row beside it names no unsaved work.
+  if (e.cls === 'merged-clean' && (!e.unsavedKnown || e.submoduleCommits)) return 'Merged'
   // Merged by patch is a NOTE on the class, never a replacement for it (Review finding 8): on a live
   // or unattributed row the class is the reason it cannot be removed. Only "Not merged", which it
   // contradicts, gives way.

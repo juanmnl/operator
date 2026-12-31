@@ -289,11 +289,13 @@ function describe(cls: ReapClass, f: WorktreeFacts): string {
     case 'live-claimed': return `A lane is open here (${f.liveTerminalId}).`
     case 'merged-clean': return f.uncommittedCount === undefined
       ? 'Merged, but git could not say whether it has uncommitted files — select it to remove it, with confirmation.'
-      : f.submoduleCommits === null
-        ? 'Merged, but git could not say whether its submodules have commits that are on no remote — select it to remove it, with confirmation.'
-        : f.submoduleCommits?.length
-          ? `Merged, but it has ${submoduleCommitsText(f.submoduleCommits)}, and removing it deletes them — select it to remove it, with confirmation.`
-          : 'Merged and clean — safe to remove; the branch is kept.'
+      : f.unsavedCommits === undefined
+        ? 'Merged, but git could not say whether it has commits that exist only here — select it to remove it, with confirmation.'
+        : f.submoduleCommits === null
+          ? 'Merged, but git could not say whether its submodules have commits that are on no remote — select it to remove it, with confirmation.'
+          : f.submoduleCommits?.length
+            ? `Merged, but it has ${submoduleCommitsText(f.submoduleCommits)}, and removing it deletes them — select it to remove it, with confirmation.`
+            : 'Merged and clean — safe to remove; the branch is kept.'
     case 'merged-dirty': return f.dirtIsNonWork
       ? 'Merged; its only uncommitted files are copies of files that exist elsewhere, or a node_modules link — select it to remove it.'
       : 'Merged, with uncommitted changes — not removed automatically; select it to remove it, with confirmation.'
