@@ -1179,7 +1179,7 @@ export function AppPreviewPanel({ url, terminalId, storageKey, visit = null, vis
             fontFamily: "'SF Mono', 'Fira Code', Menlo, monospace", fontSize: 11,
             color: 'var(--fg)', background: 'transparent',
             border: '1px solid var(--border)', borderRadius: 5, padding: '1px 7px',
-            cursor: 'pointer', outline: 'none', maxWidth: 190,
+            cursor: 'pointer', outline: 'none', maxWidth: fit.chipW, minWidth: 0, boxSizing: 'border-box',
           }}
         >
           {/* The reach dot lives INSIDE the chip: reach is a property of the server, not of the

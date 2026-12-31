@@ -110,6 +110,30 @@ describe('each control is in exactly one place, decided from the measured width'
   }, 30_000)
 })
 
+// Review #6494 P3: the chip of a pinned address on another host was 190 px wide at any width, and
+// from 360 to 387 px More stood past the panel's edge.
+describe('a pinned address on another host', () => {
+  it('its chip gives way at 360 px, so that More is on the row with everything else in it', async () => {
+    localStorage.setItem('operator.preview.port.main-a', 'https://a-long-preview-name.example-host.com')
+    panel = await mountPanel(LANES, 'a', GRID)
+    await resizePanel(360)
+    const chip = q<HTMLButtonElement>(BAR.chip)!
+    expect(chip.textContent).toBe('a-long-preview-name.example-host.com')
+    const want = fitBar({
+      width: 360, source: 'web', electronProject: false, chip: { short: chip.textContent!, long: chip.textContent! }, root: false,
+      modes: { notes: '' }, overlays: { grid: true, redlines: true, paused: false }, readout: null,
+    })
+    expect([want.chipW, want.addressW <= 360, chip.style.maxWidth]).toEqual([162, true, '162px'])
+    expect(['reload', 'chip', 'path', 'back', 'forward', 'shot', 'open'].filter(onBar)).toEqual(['reload', 'chip', 'path'])
+    await openMore()
+    expect(Object.keys(MENU).filter(inMenu).sort()).toEqual(['back', 'forward', 'open', 'shot'])
+    await press(document.activeElement!, 'Escape')
+    // Wide enough for the whole label: the chip has its full width again.
+    await resizePanel(388)
+    expect(q<HTMLButtonElement>(BAR.chip)!.style.maxWidth).toBe('190px')
+  })
+})
+
 describe('the path field', () => {
   it('is never under 120 px, with a long path', async () => {
     panel = await mountPanel(LANES, 'a')

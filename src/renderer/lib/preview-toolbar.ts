@@ -84,6 +84,9 @@ export function pointerMode(annotate: boolean, inspecting: boolean): PointerMode
 export const PATH_MIN_W = 120
 /** The path's width that the one-row bar is measured with. */
 export const PATH_ONE_ROW_W = 160
+/** The server chip is never narrower, when a long label has to give room: dot, caret and about
+ *  five characters before the ellipsis. */
+export const CHIP_MIN_W = 80
 /** The Electron source's window chip is never narrower: about `Grid app · 900 × 620`. */
 export const WINDOW_CHIP_MIN_W = 150
 
@@ -152,9 +155,19 @@ export interface BarFit {
   chipLong: boolean
   /** What is left for the path field, or for the window chip on the Electron source. */
   flexW: number
+  /** The widest the server chip may be drawn; its label is cut with an ellipsis past that. */
+  chipW: number
+  /** What the address row needs with the path field (or the window chip) at its minimum. Never
+   *  more than the bar's width from the panel's minimum of 360 px. */
+  addressW: number
 }
 
 const chipW = (label: string) => Math.min(BAR_W.chipMax, Math.ceil(BAR_W.chipBase + BAR_W.chipChar * label.length))
+/** The room the server chip has when the row holds only what never leaves it: Reload, the chip, the
+ *  path at its minimum, and More. A pinned address on another host has a label of up to `chipMax`,
+ *  with which those four need 388 px: under that the chip gives way, down to CHIP_MIN_W, so that
+ *  More is never outside the panel (Review #6494 P3). */
+const chipRoom = (width: number) => Math.max(CHIP_MIN_W, width - rowW([BAR_W.nav, PATH_MIN_W, BAR_W.icon]) - BAR_W.gap)
 const rowW = (widths: number[]) => BAR_W.pad + widths.reduce((n, w) => n + w, 0) + BAR_W.gap * Math.max(0, widths.length - 1)
 
 /** The order of the More menu, top to bottom. */
@@ -199,7 +212,7 @@ export function fitBar(i: BarInput): BarFit {
       case 'reload': return BAR_W.nav
       // 2px from Reload, where every other control is a gap away.
       case 'back': case 'forward': return BAR_W.navNext - BAR_W.gap
-      case 'chip': return chipW(long.chip ? i.chip.long : i.chip.short)
+      case 'chip': return Math.min(chipW(long.chip ? i.chip.long : i.chip.short), chipCap)
       case 'path': return flex
       case 'window': return flex + (i.retry ? BAR_W.retry + BAR_W.gap : 0)
       case 'source': return long.source ? BAR_W.sourceLong : BAR_W.sourceShort
@@ -209,6 +222,7 @@ export function fitBar(i: BarInput): BarFit {
   }
   const flexMin = web ? PATH_MIN_W : WINDOW_CHIP_MIN_W
   const keep = web ? 3 : 2
+  const chipCap = chipRoom(i.width)
 
   // One row: everything, at its long form, beside everything else.
   const allTools = rowW(toolOrder.map(toolW))
@@ -216,7 +230,7 @@ export function fitBar(i: BarInput): BarFit {
   // The tools group of a one-row bar has no left padding of its own.
   const oneRowW = allAddr + (toolOrder.length ? allTools - 12 : 0)
   if (i.width >= oneRowW) {
-    return { rows: 1, address: addrOrder, tools: toolOrder, more: [], band: [], sourceLong: true, chipLong: true, flexW: (web ? PATH_ONE_ROW_W : WINDOW_CHIP_MIN_W) + i.width - oneRowW }
+    return { rows: 1, address: addrOrder, tools: toolOrder, more: [], band: [], sourceLong: true, chipLong: true, flexW: (web ? PATH_ONE_ROW_W : WINDOW_CHIP_MIN_W) + i.width - oneRowW, chipW: BAR_W.chipMax, addressW: oneRowW }
   }
 
   const tools = prefix(toolOrder, toolW, i.width, toolKeep, 'never')
@@ -230,7 +244,8 @@ export function fitBar(i: BarInput): BarFit {
   const whole = address.length === addrOrder.length
   const sourceLong = whole && address.includes('source') && used({ source: true, chip: false }) <= i.width
   const chipLong = whole && web && i.chip.long !== i.chip.short && used({ source: sourceLong, chip: true }) <= i.width
-  return { rows: 2, address, tools, more, band: toolOrder.filter((c) => c === 'overlays' && !tools.includes(c)), sourceLong, chipLong, flexW: flexMin + Math.max(0, i.width - used({ source: sourceLong, chip: chipLong })) }
+  const addressW = used({ source: sourceLong, chip: chipLong })
+  return { rows: 2, address, tools, more, band: toolOrder.filter((c) => c === 'overlays' && !tools.includes(c)), sourceLong, chipLong, flexW: flexMin + Math.max(0, i.width - addressW), chipW: Math.min(BAR_W.chipMax, chipCap), addressW }
 }
 
 /** The width at which `i` becomes a one-row bar. For the tests and the write-up. */
