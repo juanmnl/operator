@@ -260,6 +260,10 @@ declare global {
       /** `left`: refused because of this unsaved work, as the end of a sentence. */
       worktreeRemove: (path: string, sourceRoot: string) => Promise<{ ok: boolean; error?: string; left?: string }>
       worktreeDiff: (path: string, base?: string) => Promise<WorktreeDiff>
+      /** Which of these commits (full ids, at most 1,000) are in the project's main branch, `base`. One
+       *  that is not in the answer is unknown: not in the repository, or git did not answer (`error`).
+       *  Runs git, so the Work tab asks only while it is visible. */
+      workMergedHeads?: (projectId: string, heads: string[]) => Promise<{ base?: string; merged: Record<string, boolean>; error?: string }>
       worktreeCommit: (path: string, message: string) => Promise<{ ok: boolean; sha?: string; error?: string }>
       /** Refused while a lane other than `ownTerminalId` runs in the worktree that has `branch`
        *  checked out. `ownTerminalId` is the lane being merged on purpose: main STOPS it, after every
