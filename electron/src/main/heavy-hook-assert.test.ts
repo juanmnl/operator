@@ -16,7 +16,7 @@ const ENTRY = 'src/main/heavy-run-hook-entry.ts'
 
 it('passes when the hook rewrites the sample command', () => {
   const good = `const c = JSON.parse(require('fs').readFileSync(0, 'utf8')).tool_input.command
-    process.stdout.write(JSON.stringify({ hookSpecificOutput: { updatedInput: { command: ". '" + process.argv[2] + "/wait.sh'\\n" + c } } }))`
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { updatedInput: { command: ". '" + process.argv[2] + "/wait.sh' tsc\\n" + c } } }))`
   expect(problem(process.execPath, script(good))).toBeNull()
 })
 it('names the build script for a missing file', () => {

@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DEFAULT_SLOTS, hookOutput, hookScript, MAX_SLOTS, prepareHeavySlots, readHeavyRunLimit, writeHeavyRunLimit } from './heavy-slots'
+import { DEFAULT_SLOTS, HEAVY_LOG_MAX_BYTES, heavyRunLog, hookOutput, hookScript, MAX_SLOTS, prepareHeavySlots, readHeavyRunLimit, writeHeavyRunLimit } from './heavy-slots'
 import { buildSessionSettings } from './session-settings'
 import { shellQuote } from './shell-quote'
 import type { HeavyDeps } from './heavy-run'
@@ -28,13 +28,17 @@ const rewrite = (command: string, more = {}, input = {}, env = {}) => {
   const out = hookOutput(event(command, more, input), dir, deps, env)
   return out ? JSON.parse(out).hookSpecificOutput : null
 }
-const prefix = () => `. ${shellQuote(join(dir, 'wait.sh'))}\n`
+const prefix = (args = 'vitest') => `. ${shellQuote(join(dir, 'wait.sh'))} ${args}\n`
 
 describe('the hook answer', () => {
   it('puts one line in front and keeps every other input field', () => {
     const h = rewrite('npm test', {}, { timeout: 60_000, extra: [1] })
     expect(h.hookEventName).toBe('PreToolUse')
     expect(h.updatedInput).toEqual({ command: `${prefix()}npm test`, description: 'd', extra: [1], timeout: 360_000 })
+  })
+  it('names the kind of run, and never anything from the command', () => {
+    expect(rewrite('npx tsc -b && npx vite build --outDir secret').updatedInput.command).toBe(`${prefix('tsc+vite')}npx tsc -b && npx vite build --outDir secret`)
+    expect(rewrite('npx vitest run', {}, { run_in_background: true }).updatedInput.command).toBe(`${prefix('vitest bg')}npx vitest run`)
   })
   it('never decides the permission', () => {
     expect(rewrite('npm test')).not.toHaveProperty('permissionDecision')
@@ -135,4 +139,17 @@ describe('the shell stage of the hook', () => {
 it('keeps the files private', () => {
   expect(statSync(join(dir, 'limit')).mode & 0o777).toBe(0o600)
   expect(statSync(dir).mode & 0o777).toBe(0o700)
+})
+
+it('makes the log next to the others, private, and drops its older half when it is large', () => {
+  const log = heavyRunLog(dir)
+  expect(log).toBe(join(root, 'logs', 'heavy-runs.log'))
+  expect(statSync(log).mode & 0o777).toBe(0o600)
+  const line = (n: number) => `{"start":${n}}\n`
+  writeFileSync(log, Array.from({ length: Math.ceil(HEAVY_LOG_MAX_BYTES / 18) + 1 }, (_, i) => line(1_000_000_000 + i)).join(''))
+  prepareHeavySlots('/x', '/y', dir)
+  const lines = readFileSync(log, 'utf8').trim().split('\n')
+  expect(JSON.parse(lines[0]).start).toBeGreaterThan(1_000_000_000)
+  expect(JSON.parse(lines.at(-1)!).start).toBe(1_000_000_000 + Math.ceil(HEAVY_LOG_MAX_BYTES / 18))
+  expect(statSync(log).size).toBeLessThanOrEqual(HEAVY_LOG_MAX_BYTES / 2)
 })

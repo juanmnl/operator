@@ -5,7 +5,7 @@
 // HOW IT WORKS. Each lane's settings file (session-settings.ts) carries a PreToolUse hook for Bash. For a
 // command that heavy-run.ts matches, the hook puts one line in front of it:
 //
-//     . '<OPERATOR_DIR>/heavy-slots/wait.sh'
+//     . '<OPERATOR_DIR>/heavy-slots/wait.sh' vitest
 //     <the original command, unchanged>
 //
 // `wait.sh` runs in the shell that then runs the command. It opens `slot-1`, `slot-2`, … on descriptor 9
@@ -21,12 +21,22 @@
 // and after WAIT_MAX_SECONDS. The one case where it ends the shell instead is a lane that was killed while
 // its command waited: Claude Code leaves that shell running, and the run would start for nobody.
 //
+// THE LOG. `wait.sh` adds one line to `<OPERATOR_DIR>/logs/heavy-runs.log` for every command that asks for a
+// slot, when it gets one or gives up, so that the waits can be counted (dev/results/
+// heavy-run-matcher-followups-2026-12-31.md says how). JSON, one object per line:
+//   start, end   when it asked and when it went on, in seconds since 1970; the same when it did not wait
+//   kind         the tool, a fixed word such as `vitest` or `tsc+vite`. Never the command's text.
+//   bg           1 for a command started in the background
+//   limit        slots allowed at that moment
+//   got          `slot`, `late` (ran without one after the longest wait), `off` or `error`
+// It stays on this machine. A command that is stopped while it waits leaves no line.
+//
 // The files live under this instance's OPERATOR_DIR. A development instance therefore has its own slots
 // and its own setting, and cannot hold up lanes of the installed app.
-import { accessSync, chmodSync, closeSync, constants, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { accessSync, chmodSync, closeSync, constants, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { shellQuote } from './shell-quote'
-import { isHeavyCommand, PREFILTER, type HeavyDeps } from './heavy-run'
+import { heavyKind, PREFILTER, type HeavyDeps } from './heavy-run'
 import { operatorDir } from './store'
 
 export const DEFAULT_SLOTS = 2
@@ -43,6 +53,9 @@ const BASH_MAX_TIMEOUT_MS = 600_000
 
 export const heavySlotsDir = (): string => join(operatorDir(), 'heavy-slots')
 const limitPath = (dir: string) => join(dir, 'limit')
+export const heavyRunLog = (dir = heavySlotsDir()): string => join(dirname(dir), 'logs', 'heavy-runs.log')
+/** Past this the older half is dropped, at the next lane launch. A line is about 90 bytes. */
+export const HEAVY_LOG_MAX_BYTES = 2 * 1024 * 1024
 const waitPath = (dir: string) => join(dir, 'wait.sh')
 const hookPath = (dir: string) => join(dir, 'hook.sh')
 
@@ -84,6 +97,12 @@ export function waitScript(dir: string, opts: { waitMax?: number; pollSeconds?: 
 # Waits for one of the test/build slots, then lets the command that follows run.
 __op_dir=${shellQuote(dir)}
 __op_lockf=${shellQuote(lockf)}
+__op_log=${shellQuote(heavyRunLog(dir))}
+# What runs, for the log: a word of the hook's own, never the command.
+__op_kind=\${1-}
+case "$__op_kind" in ''|*[!a-z0-9+-]*) __op_kind=other ;; esac
+[ "\${2-}" = bg ] && __op_bg=1 || __op_bg=0
+__op_asked=$(/bin/date +%s) || __op_asked=
 __op_start=
 __op_now=
 __op_waited=
@@ -114,7 +133,11 @@ while :; do
   # Whole seconds. A clock that cannot be read or went backwards ends the wait.
   __op_now=$(/bin/date +%s) || __op_now=
   case "$__op_now" in ''|*[!0-9]*) __op_state=late; break ;; esac
-  [ -n "$__op_start" ] || __op_start=$__op_now
+  if [ -z "$__op_start" ]; then
+    __op_start=$__op_now
+    # Said once, for a person who looks at the lane: until the slot is free the command prints nothing.
+    echo "[Operator] Waiting for a test/build slot (limit $__op_n at once), up to ${waitMax}s." >&2 || :
+  fi
   __op_waited=$((__op_now - __op_start))
   { [ "$__op_waited" -ge 0 ] && [ "$__op_waited" -lt ${waitMax} ]; } 2>/dev/null || { __op_state=late; break; }
   /bin/sleep ${pollSeconds} || { __op_state=late; break; }
@@ -130,7 +153,12 @@ if [ -n "$__op_waited" ]; then
     *) echo "[Operator] No test/build slot was free after \${__op_waited}s (limit $__op_n at once); running anyway." >&2 ;;
   esac
 fi
-unset __op_dir __op_lockf __op_n __op_start __op_now __op_state __op_i __op_rc __op_parent __op_waited
+# The file is made at the lane's launch. Without it nothing is written.
+case "$__op_state" in held) __op_state=slot ;; esac
+case "$__op_asked" in ''|*[!0-9]*) ;; *)
+  [ -f "$__op_log" ] && [ -w "$__op_log" ] && { echo "{\\"start\\":$__op_asked,\\"end\\":\${__op_now:-$__op_asked},\\"kind\\":\\"$__op_kind\\",\\"bg\\":$__op_bg,\\"limit\\":\${__op_n:-0},\\"got\\":\\"$__op_state\\"}" >> "$__op_log"; } 2>/dev/null || : ;;
+esac
+unset __op_log __op_kind __op_bg __op_asked __op_dir __op_lockf __op_n __op_start __op_now __op_state __op_i __op_rc __op_parent __op_waited
 :
 `
 }
@@ -169,6 +197,7 @@ export function prepareHeavySlots(execPath: string, entry: string, dir = heavySl
     writeWhole(limitPath(dir), `${readHeavyRunLimit(dir)}\n`)
     // The waiting shell opens these read-only. Creating them here keeps a failed create out of that shell.
     for (let i = 1; i <= MAX_SLOTS; i++) closeSync(openSync(join(dir, `slot-${i}`), 'a', 0o600))
+    prepareLog(heavyRunLog(dir))
     writeWhole(waitPath(dir), waitScript(dir))
     writeWhole(hookPath(dir), hookScript(dir, execPath, entry), 0o700)
     return { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `/bin/sh ${shellQuote(hookPath(dir))}`, timeout: HOOK_TIMEOUT_SECONDS }] }] }
@@ -176,6 +205,18 @@ export function prepareHeavySlots(execPath: string, entry: string, dir = heavySl
     console.error('[heavy-slots] could not prepare the slot files; the lane runs without the limit:', e)
     return null
   }
+}
+
+/** Make the log, or drop its older half. A lane that adds a line at that moment can lose it. Never throws:
+ *  the limit works without a log. */
+function prepareLog(path: string): void {
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    closeSync(openSync(path, 'a', 0o600))
+    if (statSync(path).size <= HEAVY_LOG_MAX_BYTES) return
+    const kept = readFileSync(path, 'utf8').slice(-HEAVY_LOG_MAX_BYTES / 2)
+    writeWhole(path, kept.slice(kept.indexOf('\n') + 1))
+  } catch (e) { console.error('[heavy-slots] could not prepare the log of heavy runs:', e) }
 }
 
 /** The hook's answer for one PreToolUse event: its JSON output, or null to leave the command alone. */
@@ -186,16 +227,19 @@ export function hookOutput(event: unknown, dir: string, deps: HeavyDeps, env: No
   if (e.permission_mode !== 'auto' && e.permission_mode !== 'bypassPermissions') return null
   const input = e.tool_input as { command?: unknown; timeout?: unknown; run_in_background?: unknown }
   if (typeof input.command !== 'string' || typeof e.cwd !== 'string') return null
-  const prefix = `. ${shellQuote(waitPath(dir))}\n`
-  if (input.command.startsWith(prefix) || !isHeavyCommand(input.command, e.cwd, deps, input.run_in_background === true)) return null
+  const source = `. ${shellQuote(waitPath(dir))}`
+  if (input.command.startsWith(source)) return null
+  const background = input.run_in_background === true
+  const kind = heavyKind(input.command, e.cwd, deps, background)
+  if (kind === null) return null
   // `.` is a special builtin too: in those shells a missing file would end the shell before the command.
   try { accessSync(waitPath(dir), constants.R_OK) } catch { return null }
 
   // `updatedInput` replaces the whole input, so everything else in it is carried over.
-  const updatedInput: Record<string, unknown> = { ...input, command: prefix + input.command }
+  const updatedInput: Record<string, unknown> = { ...input, command: `${source} ${kind}${background ? ' bg' : ''}\n${input.command}` }
   // The wait counts against the Bash timeout, so a foreground command gets the longest wait on top of its
   // own time, up to Claude Code's maximum.
-  if (input.run_in_background !== true) {
+  if (!background) {
     const ms = (v: unknown, fallback: number) => (Number(v) > 0 ? Number(v) : fallback)
     const own = ms(input.timeout, ms(env.BASH_DEFAULT_TIMEOUT_MS, BASH_DEFAULT_TIMEOUT_MS))
     updatedInput.timeout = Math.max(own, Math.min(own + WAIT_MAX_SECONDS * 1000, ms(env.BASH_MAX_TIMEOUT_MS, BASH_MAX_TIMEOUT_MS)))

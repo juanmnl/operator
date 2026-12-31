@@ -6,8 +6,8 @@
 //
 // THE RULE FOR A WHOLE COMMAND LINE. The shell that runs the line holds the slot until the line ends, and
 // a child it leaves behind can keep holding it. So a line matches only when it contains a heavy run AND
-// every other command in it is known to end soon (`QUICK`). A dev server, a watcher or a program this file
-// does not know makes the whole line unmatched. An unmatched heavy run only costs the limit one run; a
+// every other command in it is known to end soon (`QUICK`). A dev server, a watcher, a loop that waits for
+// other runs to end, or a program this file does not know makes the whole line unmatched. An unmatched heavy run only costs the limit one run; a
 // matched server would take a slot for hours. A known run put in the background with `&` ends by itself,
 // so it may match; it keeps the slot until it ends, which is right.
 //
@@ -92,9 +92,21 @@ const QUICK = new Set((
   'rm rmdir sed seq set shasum shift shopt setopt sort stat sysctl tail tee test tar touch tr trap true type typeset uname uniq unlink unset unsetopt uptime wait wc which'
 ).split(' '))
 
+/** Commands that leave a file they name as it is, apart from its mode. Any other command that names a script
+ *  file may have changed it. `sed` and `sort` are here without their flags that write. */
+const READS_ONLY = new Set((
+  '[ [[ basename bash cat cd chmod cmp cut date df diff dirname du echo egrep fgrep file grep head jq ls lsof md5 md5sum nl paste pgrep pkill printf ps pwd ' +
+  'read readlink realpath rev rg sed set sh shasum sleep sort source . stat tail test touch tr type uniq wc which zsh'
+).split(' '))
+const WRITES_IN_PLACE: Readonly<Record<string, RegExp>> = { sed: /^(-[a-zA-Z]*i|--in-place)/, sort: /^(-[a-zA-Z]*o|--output)/ }
+/** Commands that can change a file without naming it: by its directory, or from a list or an archive. */
+const WRITES_FILES = new Set(['cp', 'mv', 'ln', 'rm', 'tar'])
+/** Git commands that can change any file in the working tree. */
+const GIT_CHANGES = new Set(['checkout', 'switch', 'pull', 'stash', 'reset', 'restore', 'merge', 'rebase', 'cherry-pick', 'revert', 'apply', 'am', 'mv', 'rm', 'clean', 'submodule'])
+
 /** Programs that only run the one after them, and their flags that take a value where they differ. */
 const WRAPPERS = new Set(['env', 'cross-env', 'nice', 'caffeinate', 'command', 'timeout', 'gtimeout', 'nohup', 'time', 'taskpolicy', 'xargs'])
-const WRAPPER_VALUE: Readonly<Record<string, RegExp>> = { xargs: /^-[nPILEJRSs]$/, taskpolicy: /^-[cdgt]$/, time: /^-o$/, nohup: /^$/ }
+const WRAPPER_VALUE: Readonly<Record<string, RegExp>> = { xargs: /^-[nPILEJRSs]$/, taskpolicy: /^-[cdgt]$/, caffeinate: /^-[a-z]*[tw]$/, time: /^-o$/, nohup: /^$/ }
 const SYSTEM_BIN = /^\/(?:usr\/|usr\/local\/|opt\/homebrew\/)?s?bin\/(?=[^/]+$)/
 
 /** Words the hook's shell looks for before it starts Node at all (heavy-slots.ts). Every pattern above has
@@ -144,6 +156,9 @@ function tokenize(src: string): Token[] {
       ;(parts ??= []).push({ sub: src.slice(i + 2, close) })
       i = close + 1; return
     }
+    // The script's own path: `${BASH_SOURCE[0]}`, and zsh and bash forms of its folder.
+    const self = /^\$\{(?:0|BASH_SOURCE(?:\[0\])?)(%\/\*|:[aA]?:?h)?\}/.exec(rest)
+    if (self) { (parts ??= []).push(self[1] ? { sub: 'dirname "$0"' } : { name: '0' }); i += self[0].length; return }
     if (rest.startsWith('${')) {
       const close = matchClose(src, i + 1, '{', '}')
       if (/[`$]/.test(src.slice(i + 2, close))) throw new Unreadable()
@@ -286,6 +301,8 @@ interface Context {
   inFile: boolean
   /** Commands that may still be judged, so that functions calling functions cannot take long. */
   budget: { left: number }
+  /** The heavy runs met so far, by the tool's name. */
+  found: string[]
 }
 
 /** The shell a piece of text runs in, as far as it is known. Changes while the text is read. */
@@ -295,18 +312,78 @@ interface Shell {
   /** `$1`, `$2`, … Null when they are not known. */
   args: ReadonlyArray<string | null> | null
   functions: Map<string, Token[]>
-  /** Files this line has written, by path: their text, or null when it is not known. */
-  written: Map<string, string | null>
+  /** What the line has done to files so far, in order. Shared with the scripts and functions it runs. */
+  changes: Change[]
+}
+/** A file that was written, with its text when that is known, or a test for the files a command may have changed. */
+type Change = { path: string; text: string | null } | { mayChange: (path: string) => boolean }
+
+/** Which full test, typecheck, build or Playwright run this Bash command contains (`vitest`, `tsc+vite`), or
+ *  null when it has none or may keep running. The names are those in `HEAVY_TOOLS` and the first words in
+ *  `HEAVY_SCRIPT`, never text from the command. Never throws. */
+export function heavyKind(command: string, cwd: string, deps: HeavyDeps, background = false): string | null {
+  const found: string[] = []
+  try {
+    if (classify(command, cwd, new Map(), { deps, depth: 0, named: false, background, inFile: false, budget: { left: 2000 }, found }) !== 'heavy') return null
+    return [...new Set(found)].sort().join('+') || 'other'
+  } catch { return null }
+}
+export const isHeavyCommand = (command: string, cwd: string, deps: HeavyDeps, background = false): boolean => heavyKind(command, cwd, deps, background) !== null
+
+function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, ctx: Context, args: Shell['args'] = null, changes: Change[] = [], file: string | null = null): Verdict {
+  const tokens = tokenize(src)
+  const vars = new Map(outer)
+  // `$0` belongs to the script file, not to what it starts.
+  if (file === null) vars.delete('0')
+  else vars.set('0', file)
+  if (waitsForOthers(tokens)) return 'stays'
+  return judge(tokens, { dir: cwd, vars, args, functions: new Map(), changes }, ctx)
 }
 
-/** Does this Bash command contain a full test, typecheck, build or Playwright run, and nothing that may
- *  keep running? Never throws. */
-export function isHeavyCommand(command: string, cwd: string, deps: HeavyDeps, background = false): boolean {
-  try { return classify(command, cwd, new Map(), { deps, depth: 0, named: false, background, inFile: false, budget: { left: 2000 } }) === 'heavy' } catch { return false }
+/** A loop that sleeps until `pgrep` finds nothing. A command that waits for the slot has its own text on its
+ *  command line, where `pgrep -f vitest` finds it, so the two would wait for each other. */
+function waitsForOthers(tokens: readonly Token[]): boolean {
+  const said = new Set<string>()
+  for (const t of tokens) for (const p of 'word' in t ? t.word.parts : []) {
+    if (p && 'lit' in p) said.add(p.lit.replace(SYSTEM_BIN, ''))
+    else if (p && 'sub' in p) for (const w of p.sub.split(/[^\w/.-]+/)) said.add(w.replace(SYSTEM_BIN, ''))
+  }
+  return said.has('pgrep') && said.has('sleep') && ['for', 'while', 'until'].some((w) => said.has(w))
 }
 
-function classify(src: string, cwd: string | null, outer: ReadonlyMap<string, string>, ctx: Context, args: Shell['args'] = null): Verdict {
-  return judge(tokenize(src), { dir: cwd, vars: new Map(outer), args, functions: new Map(), written: new Map() }, ctx)
+/** The files that a command may change, or null when it only reads. `texts` is all that it was given, with
+ *  what is known of each word, and `dir` is where it runs. */
+function changesOf(argv: ReadonlyArray<string | null>, texts: readonly string[], dir: string | null): ((path: string) => boolean) | null {
+  // Behind `env`, `nice` or `xargs`: the first word that is a command known here.
+  let k = 0
+  if (WRAPPERS.has(argv[0] ?? '')) while (k < argv.length - 1 && (WRAPPERS.has(argv[k] ?? '') || /^-|=|^\d+$/.test(argv[k] ?? ''))) k++
+  const name = argv[k]?.replace(SYSTEM_BIN, '') ?? ''
+  const args = argv.slice(k + 1)
+  if (name === 'git') {
+    let sub = 0
+    while (args[sub]?.startsWith('-')) sub += /^(-C|-c)$/.test(args[sub] ?? '') ? 2 : 1
+    if (!GIT_CHANGES.has(args[sub] ?? '')) return null
+    return args[sub] === 'stash' && /^(list|show)$/.test(args[sub + 1] ?? '') ? null : () => true
+  }
+  const inPlace = WRITES_IN_PLACE[name] && args.some((a) => a !== null && WRITES_IN_PLACE[name].test(a))
+  if (READS_ONLY.has(name) && !inPlace) return null
+  if (WRITES_FILES.has(name) || inPlace) {
+    // A name that is not known, names from a pipe, and an archive's contents can be any file.
+    if (args.includes(null) || argv.slice(0, k).includes('xargs') || (name === 'tar' && !args.some((a) => /^-?[a-zA-Z]*[ct]/.test(a ?? '')))) return () => true
+  }
+  return (path) => {
+    const base = path.split('/').pop() ?? path
+    // Its name anywhere in the words or in a heredoc: `python3 - <<E … open("suite.sh", "w")`.
+    const named = new RegExp(`(^|[^\\w.-])${base.replace(/[^\w]/g, '\\$&')}($|[^\\w-])`)
+    return texts.some((t) => named.test(t)) || args.some((a) => {
+      if (a === null || a.startsWith('-')) return false
+      const last = a.split('/').pop() ?? ''
+      if (/[*?[{]/.test(last)) return new RegExp(`^${last.replace(/\[[^\]]*\]?|\{[^}]*\}?|\*|[^\w]/g, (m) => (m === '?' ? '.' : /^[*[{]/.test(m) ? '.*' : `\\${m}`))}$`).test(base)
+      // A directory that holds it: `cp start.sh scripts/`.
+      const full = WRITES_FILES.has(name) ? resolveDir(dir, a) : null
+      return full !== null && (full === '/' || path.startsWith(`${full}/`))
+    })
+  }
 }
 
 const isWord = (t: Token | undefined, is: string): boolean => !!t && 'word' in t && t.word.parts.length === 1 && (t.word.parts[0] as { lit?: string } | null)?.lit === is
@@ -325,14 +402,27 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
   let target: { path: string; more: boolean } | null = null
   let heredoc: { text: string } | null = null
 
+  const value = (p: Part): string | null => {
+    if (p === null) return null
+    if ('sub' in p) return folderOf(p.sub)
+    if ('lit' in p) return p.lit
+    if (/^[1-9]$/.test(p.name)) return sh.args ? sh.args[Number(p.name) - 1] ?? (sh.args.length < Number(p.name) ? '' : null) : null
+    return sh.vars.get(p.name) ?? null
+  }
+  /** What `$(dirname "$0")` prints, also as `$(cd "$(dirname "$0")/.." && pwd)`. Null for anything else. */
+  const folderOf = (src: string): string | null => {
+    if (!src.includes('dirname') || --ctx.budget.left < 0) return null
+    const words = tokenize(src).map((t) => ('word' in t ? text(t.word) : 'op' in t ? t.op : null))
+    if (words.some((w) => w === null)) return null
+    const [first, ...rest] = words.filter((w) => w !== '--') as string[]
+    if (first === 'dirname' && rest.length === 1) return /^\/[^/]*$/.test(rest[0]) ? '/' : rest[0].includes('/') ? rest[0].replace(/\/[^/]*$/, '') : '.'
+    if (first === 'cd' && rest[1] === '&&' && rest[2] === 'pwd' && (rest.length === 3 || (rest.length === 4 && /^-[LP]$/.test(rest[3])))) return resolveDir(sh.dir, rest[0])
+    return null
+  }
   const text = (w: Word): string | null => {
     let s = ''
     for (const p of w.parts) {
-      let v: string | null
-      if (p === null || 'sub' in p) v = null
-      else if ('lit' in p) v = p.lit
-      else if (/^[1-9]$/.test(p.name)) v = sh.args ? sh.args[Number(p.name) - 1] ?? (sh.args.length < Number(p.name) ? '' : null) : null
-      else v = sh.vars.get(p.name) ?? null
+      const v = value(p)
       if (v === null) return null
       s += v
     }
@@ -356,11 +446,12 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
   const flush = (): boolean => {
     const cmd = words
     words = []
-    if (target) sh.written.set(target.path, heredoc && !target.more && cmd.length === 1 && text(cmd[0]) === 'cat' ? heredoc.text : null)
+    const input = heredoc?.text
+    if (target) sh.changes.push({ path: target.path, text: input !== undefined && !target.more && cmd.length === 1 && text(cmd[0]) === 'cat' ? input : null })
     target = heredoc = null
-    return !cmd.length || (cmd.every(substitutions) && note(simple(cmd)))
+    return !cmd.length || (cmd.every(substitutions) && note(simple(cmd, input)))
   }
-  const simple = (all: Word[]): Verdict => {
+  const simple = (all: Word[], input = ''): Verdict => {
     if (--ctx.budget.left < 0) throw new Unreadable()
     let cmd = all.flatMap((w) => expand(w).map(() => w))
     let argv = all.flatMap(expand)
@@ -377,7 +468,12 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
       argv = argv.slice(1); cmd = cmd.slice(1)
     }
     if (!argv.length) return 'quick'
-    return run(argv)
+    const verdict = run(argv)
+    // After it ran, so that a function's own commands come first and this one's name is no change to itself.
+    const known = cmd.map((w) => w.parts.map((p) => (p && 'sub' in p ? p.sub : value(p) ?? ' ')).join(''))
+    const mayChange = sh.functions.has(argv[0] ?? '') ? null : changesOf(argv, [...known, input], sh.dir)
+    if (mayChange) sh.changes.push({ mayChange })
+    return verdict
   }
   const run = (argv: Array<string | null>): Verdict => {
     // `/usr/bin/grep` is grep.
@@ -390,7 +486,10 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
       sh.args = args
       try { return judge(body, sh, { ...ctx, depth: depth + 1 }) } finally { sh.args = outer }
     }
-    if (['done', 'fi', '}', 'for'].includes(name)) return 'quick'
+    if (['done', 'fi', '}'].includes(name)) return 'quick'
+    // The variable has another value in every round, whatever it was before.
+    if (name === 'for') { sh.vars.delete(args[0] ?? ''); return 'quick' }
+    if (name === 'read' || name === 'unset') for (const a of args) sh.vars.delete(a ?? '')
     if (name === 'cd') {
       const to = args.find((a) => a !== '--')
       sh.dir = typeof to === 'string' && to !== '-' ? resolveDir(sh.dir, to) : null
@@ -418,13 +517,19 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
         else break
       }
       if (name.endsWith('timeout')) k++
-      return k < args.length ? run(args.slice(k)) : 'quick'
+      const inner = args.slice(k)
+      // What xargs adds comes from the pipe. It counts as one more file, however many there are.
+      if (name === 'xargs' && inner.length && !QUICK.has(inner[0] ?? '')) inner.push(null)
+      if (inner.length) return run(inner)
+      // On its own it keeps the machine awake until it is killed, or for the seconds given.
+      if (name === 'caffeinate') return Number(args[args.findIndex((a) => /^-[a-z]*t$/.test(a ?? '')) + 1]) <= 60 ? 'quick' : 'stays'
+      return 'quick'
     }
     if (name === 'git') return args[0] === 'daemon' || args[0] === 'gui' || args[0] === 'instaweb' ? 'other' : 'quick'
     if (name === 'tail') return args.some((a) => a === null || /^(-\w*[fF]\w*|--follow.*|--retry)$/.test(a)) ? 'other' : 'quick'
     if (name === 'node' || name === 'tsx') return nodeRun(args)
     if (name === 'bash' || name === 'sh' || name === 'zsh') return shellRun(args)
-    if (name === '.' || name === 'source') return shellScript(args) ?? 'other'
+    if (name === '.' || name === 'source') return shellScript(args, true) ?? 'other' // `$0` stays the shell's own name
     // Inline code and code on stdin. A script file could be a server (`-m http.server` is one).
     if (name === 'python3' || name === 'python') return ['-c', '-'].includes(args.find((a) => a !== '-I' && a !== '-u') ?? '') ? 'quick' : scriptFile(args)
     if (name === 'perl') return args.some((a) => a !== null && /^-\w*e$/.test(a)) ? 'quick' : 'other'
@@ -448,6 +553,8 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     while (k < args.length && args[k]?.startsWith('-')) {
       // Only before the file name: in `node app.js --test` the flag belongs to app.js.
       if (args[k] === '--test') return 'quick'
+      // Can wait for a debugger. `HEAVY_TOOLS` has the same for a tool's own flags.
+      if (args[k]?.startsWith('--inspect')) return 'stays'
       k += /^(-r|--require|--import|--loader|--env-file)$/.test(args[k] ?? '') ? 2 : 1
     }
     const found = TOOL_FILE.exec(args[k] ?? '')
@@ -458,9 +565,11 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
   const shellRun = (args: Array<string | null>): Verdict => {
     let k = 0
     while (k < args.length && /^[-+][A-Za-z-]/.test(args[k] ?? '')) {
+      // Only checks the syntax.
+      if (/^-[a-z]*n[a-z]*$/.test(args[k] ?? '') || (/^-[a-z]*o$/.test(args[k] ?? '') && args[k + 1] === 'noexec')) return 'quick'
       if (/^-[a-z]*c$/.test(args[k] ?? '')) {
         const src = args[k + 1]
-        return typeof src === 'string' ? classify(src, sh.dir, sh.vars, { ...ctx, depth: depth + 1 }, args.slice(k + 3)) : 'other'
+        return typeof src === 'string' ? classify(src, sh.dir, sh.vars, { ...ctx, depth: depth + 1 }, args.slice(k + 3), sh.changes) : 'other'
       }
       k += /^[-+][a-z]*o$/.test(args[k] ?? '') ? 2 : 1
     }
@@ -469,12 +578,14 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     return read === null || read === 'other' ? scriptFile(args.slice(k)) : read
   }
   /** A shell script file, judged by its text. Null when that is not known. */
-  const shellScript = ([file, ...args]: Array<string | null>): Verdict | null => {
+  const shellScript = ([file, ...args]: Array<string | null>, sourced = false): Verdict | null => {
     const path = ctx.inFile || typeof file !== 'string' ? null : resolveDir(sh.dir, file)
     if (path === null) return null
-    const body = sh.written.has(path) ? sh.written.get(path) ?? null : deps.readScript?.(path) ?? null
+    // The hook reads before the line runs, so a file that the line may have changed by now is not known.
+    const last = sh.changes.findLast((c) => ('path' in c ? c.path === path : c.mayChange(path)))
+    const body = last ? ('path' in last ? last.text : null) : deps.readScript?.(path) ?? null
     if (body === null) return null
-    try { return classify(body, sh.dir, sh.vars, { ...ctx, depth: depth + 1, named: false, inFile: true }, args) } catch { return 'other' }
+    try { return classify(body, sh.dir, sh.vars, { ...ctx, depth: depth + 1, named: false, inFile: true }, args, sh.changes, sourced ? null : file as string) } catch { return 'other' }
   }
   /** A script file with its arguments. Its text is not read, so it counts only inside a script whose name says
    *  what it is for, and only when the file is a helper in `scripts/` or is named for a build, test or check.
@@ -505,7 +616,9 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     if (!hasSub && !t.sub.includes('')) return 'other'
     // Without `run`, a project's own configuration can make Vitest watch.
     if (ctx.background && base === 'vitest' && !hasSub) return 'other'
-    return narrowed(hasSub ? args.slice(1) : args, t, PER_FILE_PROCESS.has(base))
+    const verdict = narrowed(hasSub ? args.slice(1) : args, t, PER_FILE_PROCESS.has(base))
+    if (verdict === 'heavy') ctx.found.push(base)
+    return verdict
   }
   /** The run's own arguments: is it still the full run? A run over some files ends soon, so it neither
    *  matches nor stops the rest of the line from matching. */
@@ -563,7 +676,7 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
     if (body === null) return pkg && pm !== 'npm' ? tool([script, ...rest]) : 'stays'
     if (STAYING_NAME.test(script)) return 'stays'
     const named = ctx.named || HEAVY_SCRIPT.test(script)
-    const judge = (src: string): Verdict => { try { return classify(src, at, sh.vars, { ...ctx, depth: depth + 1, named }) } catch { return 'stays' } }
+    const judge = (src: string): Verdict => { try { return classify(src, at, sh.vars, { ...ctx, depth: depth + 1, named }, null, sh.changes) } catch { return 'stays' } }
     // `pre<name>` and `post<name>` run with it, so they have to end too. They get none of its arguments.
     let around: Verdict = 'quick'
     for (const other of [`pre${script}`, `post${script}`]) {
@@ -572,14 +685,20 @@ function judge(tokens: Token[], sh: Shell, ctx: Context): Verdict {
       if (v !== 'heavy' && v !== 'quick') return 'stays'
       if (v === 'heavy') around = 'heavy'
     }
+    const before = ctx.found.length
     let inner = judge(body)
     // Everything in it ends by itself, and its name says that it is a full run (`build: node scripts/build.mjs`).
-    if (inner === 'quick' && HEAVY_SCRIPT.test(script)) inner = 'heavy'
+    if (inner === 'quick' && HEAVY_SCRIPT.test(script)) {
+      inner = 'heavy'
+      ctx.found.push(HEAVY_SCRIPT.exec(script)![1].replace(':', '-'))
+    }
     if (inner !== 'heavy') return inner === 'quick' ? around : 'stays'
     if (rest.some((a) => a !== null && stays(a))) return 'stays'
     // Arguments passed on to it can narrow it, or turn it into a watcher.
     const own = narrowed(rest, { not: /^(--debug|--help|-h|--list|--changed)$/, filesNarrow: true }, true)
-    return own === 'quick' ? around : own
+    if (own !== 'quick') return own
+    ctx.found.length = before
+    return around
   }
 
   /** `tokens[k]` is where the body of a function should start. Returns where it ends, or -1. */

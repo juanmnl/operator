@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FILES_WITHOUT_SLOT, HEAVY_SCRIPT, HEAVY_TOOLS, isHeavyCommand, PREFILTER, type HeavyDeps, type PackageInfo } from './heavy-run'
+import { FILES_WITHOUT_SLOT, HEAVY_SCRIPT, HEAVY_TOOLS, heavyKind, isHeavyCommand, PREFILTER, type HeavyDeps, type PackageInfo } from './heavy-run'
 
 // Scripts copied from the projects the lanes work in, plus the shapes that must never match.
 const PACKAGES: Record<string, PackageInfo> = {
@@ -41,18 +41,29 @@ const SCRIPTS: Record<string, string> = {
   '/app/types.sh': 'cd /app\nnode_modules/.bin/tsc -p tsconfig.json --noEmit </dev/null; echo "app $?"\nnode_modules/.bin/eslint $(git diff --name-only | grep -E "\\.ts$") </dev/null; echo "lint $?"\n',
   // Several parts at once, through a function that passes its arguments on.
   '/app/parts.sh': `cd "$1" || exit 1
+part() { local n=$1 w=$2; shift 2; local o; o=$(nice -n 5 node node_modules/vitest/vitest.mjs run --maxWorkers=$w "$@" 2>&1); local c=$?; echo "$o" | grep -aE "FAIL|Tests " | sort -u; echo "$n exit $c"; }
+part rest 3 --exclude 'src/a/**' & part one 2 src/a/b.test.ts & wait
+`,
+  // Waits until no test runs (Review #6535, H3).
+  '/app/patient.sh': `cd "$1" || exit 1
 for _ in $(seq 1 90); do
   if pgrep -f 'vites[t]' >/dev/null; then quiet=0; else quiet=$((quiet+1)); fi
   [ $quiet -ge 2 ] && break
   sleep 10
 done
-part() { local n=$1 w=$2; shift 2; local o; o=$(nice -n 5 node node_modules/vitest/vitest.mjs run --maxWorkers=$w "$@" 2>&1); local c=$?; echo "$o" | grep -aE "FAIL|Tests " | sort -u; echo "$n exit $c"; }
-part rest 3 --exclude 'src/a/**' & part one 2 src/a/b.test.ts & wait
+npx vitest run
 `,
+  '/app/patient2.sh': 'until [ -z "$(pgrep -f vitest)" ]; do /bin/sleep 5; done\nnpm test\n',
   '/app/one.sh': 'npx vitest run "$@" 2>&1 | tail -5\n',
   '/app/serve.sh': 'npm run build && npm run dev\n',
   '/app/server-in-function.sh': 'up() { node server.js & }\nup\nnpm test\n',
   '/app/outer.sh': 'bash /app/suite.sh /app\n',
+  // In its own folder (Review #6535, H6).
+  ...Object.fromEntries(Object.entries({
+    plain: 'cd "$(dirname "$0")" && npm test', up: 'cd "$(dirname "$0")/.." && npm test', bare: 'cd $(dirname $0); npm test', source: 'cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1\nnpm test', cut: 'cd "${0%/*}" && npm test', zsh: 'cd ${0:a:h} && npm test',
+    kept: 'DIR="$(cd "$(dirname "$0")/.." && pwd)"\ncd "$DIR/electron"\nnpm run build:main && npm test', serves: 'cd "$(dirname "$0")/.." && npm run dev', then: 'cd "$(dirname "$0")/.." && npm test && npm run dev',
+  }).map(([n, body]) => [`/app/tools/one/${n}.sh`, `${body}\n`])),
+  '/app/swap.sh': 'cp start.sh suite.sh\n',
   '/app/quick.sh': 'git status --short\ncat out.log\n',
   '/app/odd.sh': 'case "$1" in a) npm test ;; esac\n',
   '/app/run-checks': 'npx tsc -b\n',
@@ -168,7 +179,7 @@ describe('a shell script file', () => {
   })
   it.each([
     ['one that starts a server', 'bash serve.sh'], ['a server in a function', 'bash server-in-function.sh'], ['one with syntax that is not read', 'bash odd.sh a && npm test'], ['one that is missing', 'bash none.sh && npm test'], ['a second level', 'bash outer.sh'],
-    ['nothing heavy in it', 'bash quick.sh'], ['a run over the files it is given', 'bash one.sh src/a.test.ts'], ['a server beside it', 'bash suite.sh /app; npm run dev'], ['a server in -c', `bash -c 'npm run dev'`], ['a script on stdin', 'cat x | bash -s && npm test'],
+    ['nothing heavy in it', 'bash quick.sh'], ['a run over the files it is given', 'bash one.sh src/a.test.ts'], ['a loop that waits for other runs', 'bash patient.sh /app'], ['the same with until', 'bash patient2.sh'], ['such a loop on the line', 'for i in 1 2 3; do pgrep -f vitest || break; sleep 5; done; npm test'], ['a server beside it', 'bash suite.sh /app; npm run dev'], ['a server in -c', `bash -c 'npm run dev'`], ['a script on stdin', 'cat x | bash -s && npm test'],
   ])('no slot: %s', (_n, cmd) => { expect(heavy(cmd)).toBe(false) })
   it('is judged by what the same line wrote into it, not by what was there before', () => {
     expect(heavy(`cat > new.sh <<'E'\ncd /app\nnpm test\nE\nbash new.sh`)).toBe(true)
@@ -178,6 +189,19 @@ describe('a shell script file', () => {
     expect(heavy(`printf 'npm run dev' > suite.sh; bash suite.sh /app`)).toBe(false)
     expect(heavy(`echo 'npm run dev' >> suite.sh; bash suite.sh /app`)).toBe(false)
   })
+  // Review #6535, H1. The hook reads the file before the line runs.
+  it.each([
+    'cp start.sh suite.sh; bash suite.sh /app', 'mv start.sh suite.sh && bash suite.sh /app', `tee suite.sh <<'E'\nnpm run dev\nE\nbash suite.sh /app`, `cat start.sh | tee suite.sh; bash suite.sh /app`, `sed -i '' 's/test/run dev/' suite.sh && bash suite.sh /app`, `sed -i '' 's/test/run dev/' *.sh && bash suite.sh /app`,
+    `python3 - <<'E'\nopen("suite.sh", "w").write("npm run dev")\nE\nbash suite.sh /app`, `python3 -c 'open("suite.sh","w")'; bash suite.sh /app`, `perl -pi -e 's/a/b/' suite.sh; bash suite.sh /app`, `node -e 'fs.writeFileSync("/app/suite.sh", x)'; bash suite.sh /app`,
+    'git checkout other && bash suite.sh /app', 'git switch other; bash suite.sh /app', 'git pull -q && bash suite.sh /app', 'git stash; bash suite.sh /app', 'git -C /app reset --hard x && bash suite.sh /app', 'git restore . && bash suite.sh /app',
+    'cp ../b/*.sh . && bash suite.sh /app', 'cp -R ../b/ /app && bash suite.sh /app', 'F=$(ls -t | head -1); cp x "$F"; bash suite.sh /app', 'for f in suite.sh; do cp start.sh $f; done; bash suite.sh /app', 'ls *.sh | xargs cp start.sh; bash suite.sh /app', 'tar xf a.tar; bash suite.sh /app', 'ln -sf start.sh suite.sh; ./suite.sh /app', 'env A=1 cp start.sh suite.sh; bash suite.sh /app',
+    'f() { cp start.sh "$1"; }; f suite.sh; bash suite.sh /app', `bash -c 'cp start.sh suite.sh'; bash suite.sh /app`, 'bash swap.sh; bash suite.sh /app',
+  ])('is not known after a command that may have changed it: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+  it.each([
+    'chmod +x suite.sh && ./suite.sh /app', 'cat suite.sh; bash suite.sh /app', `grep -n test suite.sh | head; sed -n '1,5p' suite.sh; ls -l suite.sh; bash suite.sh /app`, 'bash suite.sh /app; bash suite.sh /app', 'cp a.txt b.txt; bash suite.sh /app', 'cp suite.shx other-suite.sh; bash suite.sh /app',
+    'cp a.txt out/ && bash suite.sh /app', 'rm -rf dist; bash suite.sh /app', 'bash suite.sh /app > suite.log; cp suite.log suite.sh.log', 'git status --short; git log -3 -- suite.sh; bash suite.sh /app', 'git add suite.sh && git commit -qm "Fix suite.sh" && bash suite.sh /app', 'git stash list; bash suite.sh /app', 'tar czf a.tgz src; bash suite.sh /app',
+    `sed -i '' s/a/b/ suite.sh; cat > suite.sh <<'E'\ncd /app; npm test\nE\nbash suite.sh`, 'bash suite.sh /app; cp start.sh suite.sh', 'pgrep -f vitest; sleep 1; bash suite.sh /app', 'for i in 1 2; do sleep 1; done; bash suite.sh /app', 'npx vitest run && bash suite.sh /app',
+  ])('is still read when the line only reads it, or changes something else: %s', (cmd) => { expect(heavy(cmd)).toBe(true) })
   it('keeps the rule for a script named in package.json when its file says nothing certain', () => {
     expect(heavy('npm run build:site')).toBe(true)
     const unsure = { ...deps, readScript: () => 'unknown-program\n' }
@@ -193,6 +217,31 @@ describe('a shell function', () => {
   it.each([
     'f() { npm test; }', 'f() { npm run dev; }; npm test; f', 'run() { npx vitest run "$@"; }; run src/a.test.ts; run src/b.test.ts', 'f() { f; }; f; npm test', 'a() { b; b; }; b() { c; c; }; c() { a; a; }; a', 'f() ( npm test ); f', 'f() { npm test',
   ])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+})
+
+describe('a script that changes to its own folder', () => {
+  it.each(['bash tools/one/up.sh', 'bash /app/apps/../tools/one/up.sh', 'cd tools/one && ./plain.sh', 'cd tools && zsh one/bare.sh', 'bash /app/tools/one/source.sh', 'bash tools/one/plain.sh', 'zsh /app/tools/one/cut.sh', 'zsh /app/tools/one/zsh.sh', 'bash tools/one/kept.sh'])('takes a slot: %s', (cmd) => {
+    const at: HeavyDeps = { ...deps, readPackage: (d) => (d.startsWith('/app/tools') ? PACKAGES['/app/electron'] : deps.readPackage(d)) }
+    expect(isHeavyCommand(cmd, '/app', at)).toBe(true)
+    // The folder counts: without a package.json there, nothing is known.
+    expect(isHeavyCommand(cmd, '/app', { ...at, readPackage: () => null })).toBe(false)
+  })
+  it.each(['bash tools/one/serves.sh', 'bash tools/one/then.sh', 'source tools/one/plain.sh', 'cd "$(dirname "$0")" && npm test', `bash -c 'cd "$(dirname "$0")" && npm test'`])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+})
+
+// Review #6535, H5.
+describe('forms that kept a slot too long', () => {
+  it.each(['caffeinate -i & npm test', 'caffeinate; npm test', 'caffeinate -dims & npm test', 'caffeinate -t 3600 & npm test', 'caffeinate -w 123 & npm test', 'x=build; for x in dev; do npm run $x; done', 'x=build; for x in dev build; do npm run "$x"; done', 'x=build; echo dev | while read x; do npm run $x; done', 'x=build; read x; npm run $x'])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+  it.each(['caffeinate -i npm test', 'caffeinate -t 600 npm test', 'caffeinate -t 5 & npm test', 'x=build; for y in dev; do npm run $x; done', 'for x in 1 2; do x=build; npm run $x; done'])('still a full run: %s', (cmd) => { expect(heavy(cmd)).toBe(true) })
+})
+
+// Review #6535, H4.
+describe('small commands that start like a full run', () => {
+  it.each([
+    'bash -n suite.sh', 'zsh -n types.sh', 'bash -en suite.sh', 'bash -o noexec suite.sh', `bash -nc 'npm test'`, 'echo src/a.test.ts | xargs npx vitest run', 'ls src/*.test.ts | xargs -n 1 node node_modules/vitest/vitest.mjs run', 'echo src/a.test.ts | xargs npm test --', 'echo src/a.ts | xargs -I{} npx tsc --noEmit {}',
+    'node --inspect-brk node_modules/vitest/vitest.mjs run', 'node --inspect node_modules/vitest/vitest.mjs run', 'node --inspect-brk=9230 node_modules/vitest/vitest.mjs run src/a.test.ts; npm test', 'node --max-old-space-size=99 --inspect-wait node_modules/typescript/bin/tsc',
+  ])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+  it.each(['bash -n suite.sh && bash suite.sh /app', 'bash -e suite.sh /app', 'echo a.txt | xargs rm; npm test', 'ls | xargs tail -3; npm test', 'echo src/a.test.ts | xargs npx vitest run; npm test'])('still a full run: %s', (cmd) => { expect(heavy(cmd)).toBe(true) })
 })
 
 describe('a run over named files', () => {
@@ -216,4 +265,17 @@ it('has a prefilter word in every pattern, so the shell stage never drops a matc
   for (const n of names) expect(has(n), n).toBe(true)
   // `npm t` is the one spelling without a word of its own.
   expect(has('npm t')).toBe(false)
+})
+
+it('names what runs with its own words only', () => {
+  const kind = (cmd: string) => heavyKind(cmd, '/app', deps)
+  expect(kind('npx vitest run')).toBe('vitest')
+  expect(kind('npm run typecheck && npx vite build')).toBe('tsc+vite')
+  expect(kind('bash suite.sh /app')).toBe('vitest')
+  expect(kind('npm run test:node')).toBe('test')
+  expect(kind('npm run check:types')).toBeNull() // no such script here
+  expect(kind('npm test -- src/a.test.ts; npx tsc -b')).toBe('tsc')
+  expect(kind('ls')).toBeNull()
+  expect(kind('npm run e2e')).toBe('playwright')
+  for (const w of [...Object.keys(HEAVY_TOOLS), ...['type-check', 'check-types']]) expect(w).toMatch(/^[a-z0-9-]+$/)
 })
