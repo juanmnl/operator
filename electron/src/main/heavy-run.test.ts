@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { HEAVY_SCRIPT, HEAVY_TOOLS, isHeavyCommand, PREFILTER, type HeavyDeps, type PackageInfo } from './heavy-run'
+import { FILES_WITHOUT_SLOT, HEAVY_SCRIPT, HEAVY_TOOLS, isHeavyCommand, PREFILTER, type HeavyDeps, type PackageInfo } from './heavy-run'
 
 // Scripts copied from the projects the lanes work in, plus the shapes that must never match.
 const PACKAGES: Record<string, PackageInfo> = {
@@ -35,8 +35,31 @@ const PACKAGES: Record<string, PackageInfo> = {
   '/app/electron': { name: 'shell', scripts: { test: 'vitest run', build: 'npm run build:main && npm run build:renderer', 'build:main': 'node scripts/build-main.mjs', 'build:renderer': '../node_modules/.bin/vite build --config vite.config.ts', dev: 'node scripts/dev.mjs' } },
   '/app/apps/web': { name: '@x/web', scripts: { test: 'tsx scripts/run-tests.ts', build: 'vite build --watch' } },
 }
+/** Script files, in the shapes the lanes wrote on 2026-12-30. */
+const SCRIPTS: Record<string, string> = {
+  '/app/suite.sh': '#!/bin/bash\nset -e\ncd "$1" || exit 1\nnpm test 2>&1 | tail -20\necho "exit $?"\n',
+  '/app/types.sh': 'cd /app\nnode_modules/.bin/tsc -p tsconfig.json --noEmit </dev/null; echo "app $?"\nnode_modules/.bin/eslint $(git diff --name-only | grep -E "\\.ts$") </dev/null; echo "lint $?"\n',
+  // Several parts at once, through a function that passes its arguments on.
+  '/app/parts.sh': `cd "$1" || exit 1
+for _ in $(seq 1 90); do
+  if pgrep -f 'vites[t]' >/dev/null; then quiet=0; else quiet=$((quiet+1)); fi
+  [ $quiet -ge 2 ] && break
+  sleep 10
+done
+part() { local n=$1 w=$2; shift 2; local o; o=$(nice -n 5 node node_modules/vitest/vitest.mjs run --maxWorkers=$w "$@" 2>&1); local c=$?; echo "$o" | grep -aE "FAIL|Tests " | sort -u; echo "$n exit $c"; }
+part rest 3 --exclude 'src/a/**' & part one 2 src/a/b.test.ts & wait
+`,
+  '/app/one.sh': 'npx vitest run "$@" 2>&1 | tail -5\n',
+  '/app/serve.sh': 'npm run build && npm run dev\n',
+  '/app/server-in-function.sh': 'up() { node server.js & }\nup\nnpm test\n',
+  '/app/outer.sh': 'bash /app/suite.sh /app\n',
+  '/app/quick.sh': 'git status --short\ncat out.log\n',
+  '/app/odd.sh': 'case "$1" in a) npm test ;; esac\n',
+  '/app/run-checks': 'npx tsc -b\n',
+}
 const deps: HeavyDeps = {
   readPackage: (d) => PACKAGES[d] ?? null,
+  readScript: (p) => SCRIPTS[p] ?? null,
   listDirs: (d) => (d === '/app/apps' ? ['web', 'empty'] : []),
 }
 const heavy = (cmd: string, cwd = '/app') => isHeavyCommand(cmd, cwd, deps)
@@ -90,7 +113,7 @@ describe('never matched', () => {
   ])('text that only mentions one: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
 
   it.each([
-    ['an unclosed quote', `npm test "`], ['backticks', 'npm test `date`'], ['an unclosed subshell', '(npm test'], ['a missing heredoc end', 'npm test <<EOF\nx'], ['a function', 'f() { npm test; }; f'], ['a case', 'case x in x) npm test ;; esac'],
+    ['an unclosed quote', `npm test "`], ['backticks', 'npm test `date`'], ['an unclosed subshell', '(npm test'], ['a missing heredoc end', 'npm test <<EOF\nx'], ['a case', 'case x in x) npm test ;; esac'],
     ['its own use of descriptor 9', 'npm test 9> x'], ['an unknown directory', 'cd "$NOPE" && npm test'], ['no package.json', 'cd /none && npm test'], ['a script that calls itself', 'npm run test:loop'], ['a filter', 'pnpm --filter web test'],
   ])('text it does not read: %s', (_n, cmd) => { expect(heavy(cmd)).toBe(false) })
 
@@ -119,6 +142,69 @@ describe('never matched', () => {
   it('keeps a directory change inside its subshell', () => {
     expect(heavy('(cd /none) && npm test')).toBe(true)
     expect(heavy('cd /none; npm test')).toBe(false)
+  })
+})
+
+// Forms that took no slot on 2026-12-30 (dev/results/heavy-run-matcher-2026-12-31.md).
+describe('a program started by its file', () => {
+  it.each([
+    'node node_modules/vitest/vitest.mjs run', 'node ./node_modules/vitest/vitest.mjs run --testTimeout=200000 --maxWorkers=2', 'node --max-old-space-size=8192 ../node_modules/typescript/bin/tsc -p tsconfig.json --noEmit', 'node node_modules/.pnpm/typescript@6.0.3/node_modules/typescript/lib/tsc.js -b',
+    'node node_modules/vite/bin/vite.js build', 'node node_modules/@playwright/test/cli.js test'.replace('@playwright/test', 'playwright'), 'nice -n 10 node node_modules/vitest/vitest.mjs run --exclude "src/a/**"', '/usr/bin/time -l npx vitest run', 'nohup npx vitest run > a.log 2>&1', '/usr/bin/env CI=1 npm test',
+    'node node_modules/eslint/bin/eslint.js . && npx tsc --noEmit', "npx vitest run 2>&1 | sed $'s/\\x1b\\\\[[0-9;]*m//g' | tail -5", 'npx vitest run 2>&1 | grep -E "Tests$"',
+  ])('%s', (cmd) => { expect(heavy(cmd)).toBe(true) })
+  it.each([
+    'node node_modules/vite/bin/vite.js', 'node node_modules/vite/bin/vite.js --port 5173', 'node node_modules/vitest/vitest.mjs --watch', 'node node_modules/typescript/bin/tsc -w', 'node vite.js build', 'node tools/vitest.mjs run', 'node node_modules/vitest/vitest.mjs run src/a.test.ts',
+    'node node_modules/some-server/index.js && npm test', 'nohup npm run dev & npm test', 'command -v vitest',
+  ])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+})
+
+describe('a shell script file', () => {
+  it.each([
+    'bash suite.sh /app', '/bin/bash /app/suite.sh /app', 'zsh /app/types.sh 2>&1 | head -40', './types.sh', 'bash -e suite.sh /app', 'source ./types.sh', 'S=/app; zsh $S/types.sh; tail -3 out.log', 'bash parts.sh /app', 'bash run-checks', 'bash one.sh', `bash -c 'cd /app && npm test'`, `bash -lc "npx tsc --noEmit"`,
+  ])('is read: %s', (cmd) => { expect(heavy(cmd)).toBe(true) })
+  it('is read in the background too, with the stricter rules there', () => {
+    const bg = (cmd: string) => isHeavyCommand(cmd, '/app', deps, true)
+    expect([bg('bash suite.sh /app'), bg('bash serve.sh'), bg('bash quick.sh')]).toEqual([true, false, false])
+  })
+  it.each([
+    ['one that starts a server', 'bash serve.sh'], ['a server in a function', 'bash server-in-function.sh'], ['one with syntax that is not read', 'bash odd.sh a && npm test'], ['one that is missing', 'bash none.sh && npm test'], ['a second level', 'bash outer.sh'],
+    ['nothing heavy in it', 'bash quick.sh'], ['a run over the files it is given', 'bash one.sh src/a.test.ts'], ['a server beside it', 'bash suite.sh /app; npm run dev'], ['a server in -c', `bash -c 'npm run dev'`], ['a script on stdin', 'cat x | bash -s && npm test'],
+  ])('no slot: %s', (_n, cmd) => { expect(heavy(cmd)).toBe(false) })
+  it('is judged by what the same line wrote into it, not by what was there before', () => {
+    expect(heavy(`cat > new.sh <<'E'\ncd /app\nnpm test\nE\nbash new.sh`)).toBe(true)
+    expect(heavy(`cat > suite.sh <<'E'\nnpm run dev\nE\nbash suite.sh /app`)).toBe(false)
+    expect(heavy(`cat > quick.sh <<'E'\nnpm test\nE\nchmod +x quick.sh && ./quick.sh`)).toBe(true)
+    // Text that is not known.
+    expect(heavy(`printf 'npm run dev' > suite.sh; bash suite.sh /app`)).toBe(false)
+    expect(heavy(`echo 'npm run dev' >> suite.sh; bash suite.sh /app`)).toBe(false)
+  })
+  it('keeps the rule for a script named in package.json when its file says nothing certain', () => {
+    expect(heavy('npm run build:site')).toBe(true)
+    const unsure = { ...deps, readScript: () => 'unknown-program\n' }
+    expect(isHeavyCommand('npm run build:site', '/app', unsure)).toBe(true)
+    expect(isHeavyCommand('npm run build:site', '/app', { ...deps, readScript: () => 'npm run dev\n' })).toBe(false)
+  })
+})
+
+describe('a shell function', () => {
+  it.each([
+    'f() { npm test; }; f', 'run() { npx vitest run "$@" 2>&1 | tail -3; }\nrun', 'function t { npx tsc -p "$1" --noEmit; }; t tsconfig.json; t tsconfig.node.json', 'f() {\n  local d=$1\n  (cd "$d" && npm test)\n}\nf /app & f /app/electron & wait', 'f() { sed "s/a/b/"; }; npm test | f',
+  ])('is judged where it is called: %s', (cmd) => { expect(heavy(cmd)).toBe(true) })
+  it.each([
+    'f() { npm test; }', 'f() { npm run dev; }; npm test; f', 'run() { npx vitest run "$@"; }; run src/a.test.ts; run src/b.test.ts', 'f() { f; }; f; npm test', 'a() { b; b; }; b() { c; c; }; c() { a; a; }; a', 'f() ( npm test ); f', 'f() { npm test',
+  ])('no slot: %s', (cmd) => { expect(heavy(cmd)).toBe(false) })
+})
+
+describe('a run over named files', () => {
+  const files = (n: number) => Array.from({ length: n }, (_, i) => `src/${i}.test.ts`).join(' ')
+  it('takes a slot when it names more than a handful', () => {
+    expect(FILES_WITHOUT_SLOT).toBe(5)
+    for (const run of ['npx vitest run', 'npx jest', 'npm test --', 'node node_modules/vitest/vitest.mjs run --reporter=dot']) {
+      expect([run, heavy(`${run} ${files(5)}`), heavy(`${run} ${files(6)}`)]).toEqual([run, false, true])
+    }
+    expect(heavy(`npx vitest --watch ${files(9)}`)).toBe(false)
+    // One process, whatever it is given.
+    expect(heavy(`npx tsc --noEmit ${files(9)}`)).toBe(false)
   })
 })
 

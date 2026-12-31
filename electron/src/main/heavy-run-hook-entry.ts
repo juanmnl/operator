@@ -1,7 +1,7 @@
 // The lanes' PreToolUse hook, second stage, started as plain Node by `hook.sh` (heavy-slots.ts):
 // `ELECTRON_RUN_AS_NODE=1 <Operator binary> heavy-run-hook.cjs <slots dir>`, with the event on stdin.
 // Prints the rewritten input or nothing. Any error prints nothing, and the command runs as it was.
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PackageInfo } from './heavy-run'
 import { hookOutput } from './heavy-slots'
@@ -19,7 +19,18 @@ function listDirs(dir: string): string[] {
   try { return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) } catch { return [] }
 }
 
+/** Far above any script a lane writes. The hook has to answer before the command starts. */
+const SCRIPT_MAX_BYTES = 64 * 1024
+function readScript(path: string): string | null {
+  try {
+    const s = statSync(path) // follows links; a pipe or a device is not a file
+    if (!s.isFile() || s.size > SCRIPT_MAX_BYTES) return null
+    const text = readFileSync(path, 'utf8')
+    return text.includes('\0') ? null : text
+  } catch { return null }
+}
+
 try {
-  const out = hookOutput(JSON.parse(readFileSync(0, 'utf8')), process.argv[2], { readPackage, listDirs }, process.env)
+  const out = hookOutput(JSON.parse(readFileSync(0, 'utf8')), process.argv[2], { readPackage, listDirs, readScript }, process.env)
   if (out) process.stdout.write(out)
 } catch { /* the command runs unchanged */ }
