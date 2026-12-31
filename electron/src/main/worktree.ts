@@ -361,7 +361,9 @@ export const DIFF_MAX_FILES = 1000
  *  `node_modules` took every row, and the lane's own new files were left out (Review #6475 M1). */
 export const NEW_FOLDER_MAX_FILES = 100
 const DIFF_BUFFER = 64 * 1024 * 1024
-const DIFF_TIMEOUT_MS = 30_000
+/** How long one git command, and reading the text of all the new files, may take. Without a limit on
+ *  each step a read could never end (Review #6482 R1). An object, so a test can shorten it. */
+export const diffLimits = { timeoutMs: 30_000 }
 
 /** Git for the diff: only reads. `GIT_OPTIONAL_LOCKS=0`, because it runs while the lane works, and
  *  `git status` taking `index.lock` can make the lane's own commit fail. Output is not trimmed: a
@@ -369,17 +371,38 @@ const DIFF_TIMEOUT_MS = 30_000
 async function diffGit(cwd: string, args: string[]): Promise<string> {
   try {
     const { stdout } = await execFileAsync('git', args, {
-      cwd, maxBuffer: DIFF_BUFFER, timeout: DIFF_TIMEOUT_MS, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
+      cwd, maxBuffer: DIFF_BUFFER, timeout: diffLimits.timeoutMs, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
     })
     return stdout
   } catch (e) {
     const err = e as { stderr?: string; message?: string; killed?: boolean; code?: unknown }
     if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new DiffTooLarge()
-    if (err.killed) throw new Error(`git took longer than ${DIFF_TIMEOUT_MS / 1000} seconds`)
+    if (err.killed) throw new DiffTimedOut(`git took longer than ${diffLimits.timeoutMs / 1000} seconds`)
     throw new Error((err.stderr || err.message || String(e)).trim())
   }
 }
 class DiffTooLarge extends Error {}
+class DiffTimedOut extends Error {}
+/** For a question git may answer with a failure, given as null. Taking too long is no answer: read as
+ *  one, it said that the base branch does not exist. */
+const diffGitOk = (cwd: string, args: string[]): Promise<string | null> => diffGit(cwd, args).then((out) => out.trim(), (e) => {
+  if (e instanceof DiffTimedOut) throw e
+  return null
+})
+
+/** Checkouts with a read of a new file that is past its limit and still running, for example on a
+ *  network disk that is gone. Such a read cannot be stopped and holds one of the few threads that all
+ *  file work in main shares, so no other new file is read there until it ends. */
+const stuckReads = new Set<string>()
+/** `work`, or null when it is not done in `ms`. */
+async function doneIn<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([work, new Promise<null>((r) => { timer = setTimeout(() => r(null), ms) })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 const PAST_LIMIT = `all the changes together are over ${WHOLE_DIFF_MAX / 1024 / 1024} MB.`
 const megabytes = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`
@@ -443,6 +466,7 @@ export async function worktreeDiff(path: string, base?: string): Promise<Worktre
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e)
     if (/not a git repository/i.test(message)) return { files: [], diff: '', noRepo: true }
+    if (e instanceof DiffTimedOut) return { files: [], diff: '', error: message }
     if (!(await pathExists(path))) return { files: [], diff: '', error: 'the folder no longer exists' }
     return { files: [], diff: '', error: message }
   }
@@ -468,11 +492,11 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
   const path = (await diffGit(folder, ['rev-parse', '--show-toplevel'])).replace(/\n$/, '')
   // `-z`: paths unquoted.
   const status = (await diffGit(path, ['status', '--porcelain', '-z', '--untracked-files=normal'])).split('\0')
-  const mergeBase = base ? await gitOk(path, ['merge-base', base, 'HEAD']) : null
+  const mergeBase = base ? await diffGitOk(path, ['merge-base', base, 'HEAD']) : null
   const baseMissing = !!base && mergeBase == null
   // Without a commit yet there is no HEAD, and every file is new against git's empty tree.
-  const against = mergeBase ?? (await gitOk(path, ['rev-parse', '--verify', '--quiet', 'HEAD']) ? 'HEAD' : (await diffGit(path, ['hash-object', '-t', 'tree', '/dev/null'])).trim())
-  const branch = await gitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  const against = mergeBase ?? (await diffGitOk(path, ['rev-parse', '--verify', '--quiet', 'HEAD']) ? 'HEAD' : (await diffGit(path, ['hash-object', '-t', 'tree', '/dev/null'])).trim())
+  const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
 
   const uncommitted = new Set<string>()
   const untracked: string[] = []
@@ -557,13 +581,25 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
     return `${at < 0 ? block.slice(0, block.indexOf('\n')) : block.slice(0, at)}\nNot shown: ${why}`
   }
   blocks = blocks.map(limited)
+  const readUntil = Date.now() + diffLimits.timeoutMs
+  let tooSlow = stuckReads.has(path)
   for (const { path: file, folderFiles } of added.slice(0, Math.max(0, DIFF_MAX_FILES - files.size))) {
     if (folderFiles) {
       blocks.push(notShown(file, `a new folder with ${folderFiles.toLocaleString('en-US')} files.`))
       files.set(file, { path: listed(file), status: '??', added: 0, removed: 0, committed: false, uncommitted: true, folderFiles })
       continue
     }
-    const { text, lines } = await untrackedBlock(path, file, WHOLE_DIFF_MAX - size)
+    let read: { text: string; lines: number } | null = null
+    if (!tooSlow) {
+      const reading = untrackedBlock(path, file, WHOLE_DIFF_MAX - size)
+      read = await doneIn(reading, readUntil - Date.now())
+      if (!read) {
+        tooSlow = true
+        stuckReads.add(path)
+        void reading.finally(() => stuckReads.delete(path))
+      }
+    }
+    const { text, lines } = read ?? { text: notShown(file, 'reading the new files takes too long.'), lines: 0 }
     blocks.push(limited(text))
     // A file staged for deletion and written again is in both lists; its status stays the diff's.
     files.set(file, { path: listed(file), status: '??', added: lines, removed: 0, committed: committed.has(file), uncommitted: true })

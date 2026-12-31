@@ -1,17 +1,19 @@
-import { describe, it, expect, afterAll, vi } from 'vitest'
+import { describe, it, expect, afterAll, afterEach, beforeEach, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type * as FsPromises from 'node:fs/promises'
 import { parseDiff } from '../../../src/renderer/components/session/DiffBody'
-import { DIFF_MAX_FILES, NEW_FOLDER_MAX_FILES, commitAll, createWorktree, worktreeDiff, type WorktreeDiff } from './worktree'
+import { DIFF_MAX_FILES, NEW_FOLDER_MAX_FILES, commitAll, createWorktree, diffLimits, worktreeDiff, type WorktreeDiff } from './worktree'
 
 /** The files that were read whole, by their name. */
 const readWhole: string[] = []
+/** Reads of `hangs.txt` end only when this is called. */
+let unhang = () => {}
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof FsPromises>()
-  return { ...fs, readFile: (path: string, ...rest: []) => { readWhole.push(String(path).split('/').pop()!); return fs.readFile(path, ...rest) } }
+  return { ...fs, readFile: (path: string, ...rest: []) => { readWhole.push(String(path).split('/').pop()!); if (path.endsWith('/hangs.txt')) return new Promise((r) => { unhang = () => r('late\n') }); return fs.readFile(path, ...rest) } }
 })
 
 // What the diff of a lane says beyond its base (worktree.test.ts): which changes are committed, names
@@ -294,6 +296,48 @@ describe('a folder that is not a worktree of its own', () => {
     expect(d.files.map((f) => [f.path, f.status.trim(), f.added])).toEqual([['staged.txt', 'A', 1], ['loose.txt', '??', 1]])
     expect(d.error).toBeUndefined()
   })
+})
+
+describe('a step that hangs (Review #6482 R1)', () => {
+  // Long enough for the real git on a busy machine.
+  const limit = diffLimits.timeoutMs
+  beforeEach(() => { diffLimits.timeoutMs = 5000 })
+  afterEach(() => { diffLimits.timeoutMs = limit })
+
+  /** A `git` that never answers when its first argument is `hanging`, and is the real one otherwise. */
+  async function withHanging<T>(hanging: string, run: () => Promise<T>): Promise<T> {
+    const bin = mkdtempSync(join(SANDBOX, 'bin-'))
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in "${hanging}"*) exec sleep 60;; esac\nexec "${real}" "$@"\n`)
+    chmodSync(join(bin, 'git'), 0o755)
+    const path = process.env.PATH
+    process.env.PATH = `${bin}:${path}`
+    try { return await run() } finally { process.env.PATH = path }
+  }
+
+  it('merge-base and both questions about HEAD end at the limit, as a failed read and not as a missing base', async () => {
+    const dir = await lane()
+    for (const [hanging, base] of [['merge-base', 'main'], ['rev-parse --verify', undefined], ['rev-parse --abbrev-ref', 'main']] as const) {
+      const d = await withHanging(hanging, () => worktreeDiff(dir, base))
+      expect([hanging, d]).toEqual([hanging, { files: [], diff: '', error: 'git took longer than 5 seconds' }])
+    }
+    expect((await worktreeDiff(dir, 'main')).error).toBeUndefined()
+  }, 40_000)
+
+  it('a new file whose read hangs leaves the rest of the diff, and no other new file is read until it ends', async () => {
+    const dir = await lane()
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    for (const name of ['b.txt', 'hangs.txt', 'z.txt']) writeFileSync(join(dir, name), 'text\n')
+    const texts = async () => { const d = await worktreeDiff(dir, 'main'); return ['a.txt', 'b.txt', 'hangs.txt', 'z.txt'].map((f) => block(d, f)!.split('\n').pop()) }
+    const slow = 'Not shown: reading the new files takes too long.'
+    expect(await texts()).toEqual(['+changed', '+text', slow, slow])
+    readWhole.length = 0
+    expect(await texts()).toEqual(['+changed', slow, slow, slow])
+    expect(readWhole).toEqual([])
+    unhang()
+    rmSync(join(dir, 'hangs.txt'))
+    expect(block(await worktreeDiff(dir, 'main'), 'z.txt')).toContain('+text')
+  }, 40_000)
 })
 
 describe('a diff that cannot be read', () => {
