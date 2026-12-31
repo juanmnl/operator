@@ -107,17 +107,17 @@ describe('the Diff tab on a real worktree', () => {
     expect(host.textContent).toContain('+three')
   })
 
-  it('a new folder with many files is one row with its count, in the tab and in Review', async () => {
+  it('a new folder that does not fit is one row with its count, in the tab and in Review', async () => {
     mkdirSync(join(dir, 'node_modules'))
-    for (let i = 0; i < 150; i++) writeFileSync(join(dir, 'node_modules', `${i}.js`), 'x\n')
+    for (let i = 0; i < 1100; i++) writeFileSync(join(dir, 'node_modules', `${i}.js`), 'x\n')
     mkdirSync(join(dir, 'src'))
     writeFileSync(join(dir, 'src', 'mine.ts'), 'mine\n')
     await show()
-    expect(rows()).toEqual(['node_modules/ ?? 150 files *', 'src/mine.ts ?? +1 *'])
-    expect(one('[data-diff-uncommitted]')).toBe('151 uncommitted')
-    expect(one('[data-file="node_modules/"]')).toContain('Not shown: a new folder with 150 files.')
+    expect(rows()).toEqual(['node_modules/ ?? 1,100 files *', 'src/mine.ts ?? +1 *'])
+    expect(one('[data-diff-uncommitted]')).toBe('1101 uncommitted')
+    expect(one('[data-file="node_modules/"]')).toContain('Not shown: a new folder with 1,100 files.')
     await review()
-    expect(rows()).toEqual(['node_modules/ ?? 150 files', 'src/mine.ts ?? +1'])
+    expect(rows()).toEqual(['node_modules/ ?? 1,100 files', 'src/mine.ts ?? +1'])
   })
 
   it('says that a committed change was taken back and that this is not committed', async () => {

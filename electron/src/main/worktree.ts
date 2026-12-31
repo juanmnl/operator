@@ -357,9 +357,6 @@ export interface WorktreeDiff { branch?: string; files: FileChange[]; diff: stri
 const FILE_DIFF_MAX = 1024 * 1024
 const WHOLE_DIFF_MAX = 8 * 1024 * 1024
 export const DIFF_MAX_FILES = 1000
-/** A new folder with more files than this is one row. Listed one by one, the files of an unignored
- *  `node_modules` took every row, and the lane's own new files were left out (Review #6475 M1). */
-export const NEW_FOLDER_MAX_FILES = 100
 const DIFF_BUFFER = 64 * 1024 * 1024
 /** How long one git command, and reading the text of all the new files, may take. Without a limit on
  *  each step a read could never end (Review #6482 R1). An object, so a test can shorten it. */
@@ -472,17 +469,28 @@ export async function worktreeDiff(path: string, base?: string): Promise<Worktre
   }
 }
 
-/** What is new and not added: `git status` names a new folder once, with a slash at the end. A folder
- *  with few files is given as those files, a larger one as itself with its count. */
-async function newFiles(path: string, entries: string[]): Promise<Array<{ path: string; folderFiles?: number }>> {
+/** What is new and not added, file by file while that fits in `room` rows. Past that the largest new
+ *  folder is one row with its count, then the next, until it fits: an unignored `node_modules` took
+ *  every row and left out the lane's own new files (Review #6475 M1), and a folder made one row when
+ *  there is room hides work that cannot be read before a commit (Review #6482 M1b). `entries` is what
+ *  `git status` lists, which names a new folder once, with a slash at the end. */
+async function newFiles(path: string, entries: string[], room: number): Promise<Array<{ path: string; folderFiles?: number }>> {
   const inFolder = new Map<string, string[]>(entries.filter((e) => e.endsWith('/')).map((e) => [e, []]))
   if (!inFolder.size) return entries.map((e) => ({ path: e }))
   for (const file of (await diffGit(path, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')) {
     for (let at = file.indexOf('/'); at >= 0; at = file.indexOf('/', at + 1)) inFolder.get(file.slice(0, at + 1))?.push(file)
   }
+  let rows = entries.length - inFolder.size
+  for (const files of inFolder.values()) rows += files.length
+  const oneRow = new Set<string>()
+  for (const [folder, files] of [...inFolder].sort((a, b) => b[1].length - a[1].length)) {
+    if (rows <= room || files.length < 2) break
+    oneRow.add(folder)
+    rows -= files.length - 1
+  }
   return entries.flatMap((e) => {
     const files = inFolder.get(e) ?? [e]
-    return files.length > NEW_FOLDER_MAX_FILES ? [{ path: e, folderFiles: files.length }] : files.map((f) => ({ path: f }))
+    return oneRow.has(e) ? [{ path: e, folderFiles: files.length }] : files.map((f) => ({ path: f }))
   })
 }
 
@@ -567,8 +575,9 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
     blocks = [...files.keys()].map((f) => notShown(f, `all the changes together are over ${megabytes(DIFF_BUFFER)}.`))
   }
 
-  const added = await newFiles(path, untracked)
-  const total = files.size + added.length
+  const room = Math.max(0, DIFF_MAX_FILES - files.size)
+  const added = await newFiles(path, untracked, room)
+  const moreFiles = Math.max(0, files.size - DIFF_MAX_FILES) + added.slice(room).reduce((n, f) => n + (f.folderFiles ?? 1), 0)
   blocks.length = Math.min(blocks.length, DIFF_MAX_FILES)
   // The limits apply as the text is collected, so a new file past them is never read: 600 files of
   // 1 MB took 745 MB of memory on every read (Review #6475 L2).
@@ -583,7 +592,7 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
   blocks = blocks.map(limited)
   const readUntil = Date.now() + diffLimits.timeoutMs
   let tooSlow = stuckReads.has(path)
-  for (const { path: file, folderFiles } of added.slice(0, Math.max(0, DIFF_MAX_FILES - files.size))) {
+  for (const { path: file, folderFiles } of added.slice(0, room)) {
     if (folderFiles) {
       blocks.push(notShown(file, `a new folder with ${folderFiles.toLocaleString('en-US')} files.`))
       files.set(file, { path: listed(file), status: '??', added: 0, removed: 0, committed: false, uncommitted: true, folderFiles })
@@ -611,7 +620,7 @@ async function readDiff(folder: string, base?: string): Promise<WorktreeDiff> {
     root: path, branch: branch || undefined, files: [...files.values()].slice(0, DIFF_MAX_FILES), diff: blocks.join('\n'),
     ...(baseMissing ? { baseMissing: true } : {}),
     ...(changedBack ? { changedBack } : {}),
-    ...(total > DIFF_MAX_FILES ? { moreFiles: total - DIFF_MAX_FILES } : {}),
+    ...(moreFiles ? { moreFiles } : {}),
   }
 }
 
