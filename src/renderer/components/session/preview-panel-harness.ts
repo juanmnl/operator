@@ -2,6 +2,7 @@ import { act, createElement as h, Fragment, useLayoutEffect, useRef, useState, t
 import { createRoot, type Root } from 'react-dom/client'
 import { AppPreviewPanel } from './AppPreviewPanel'
 import type { SessionPort } from '../../../shared/types'
+import { settleFor } from '../../../test-settle'
 import { forgetHeld } from '../../lib/preview-held'
 import { forgetElectronWindows } from './PreviewElectron'
 import { endedVisit, startedVisit, type PreviewVisit } from '../../lib/preview-port'
@@ -39,7 +40,7 @@ export interface PanelHarness {
 }
 
 export const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
-export const settle = () => wait(60)
+export const settle = () => settleFor(60)
 export const click = (el: Element) => act(async () => { (el as HTMLElement).click() })
 export const press = (el: Element, key: string) => act(async () => {
   el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))

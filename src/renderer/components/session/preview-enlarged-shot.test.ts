@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { forgetHeld } from '../../lib/preview-held'
 import { AppPreviewPanel } from './AppPreviewPanel'
 import { DEFAULT_PREVIEW_VIEW } from '../../lib/session-layout'
+import { settleFor } from '../../../test-settle'
 
 // A NOTE'S SCREENSHOT AT FULL SIZE, in the real Preview panel. The dialog holds the zoomable viewer,
 // where a press on the picture starts a drag, so a click on the picture no longer closes it. This
@@ -20,7 +21,7 @@ const saved: Record<string, unknown> = {}
 let rectSaved: PropertyDescriptor | undefined
 
 const SHOT = 'data:image/png;base64,iVBORw0KGgo='
-const settle = (ms = 20) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
+const settle = (ms = 20) => settleFor(ms)
 const dialog = () => document.querySelector<HTMLElement>('[data-shot-enlarged]')
 const card = () => dialog()!.querySelector<HTMLElement>('[data-shot-enlarged-card]')!
 const viewerBox = () => dialog()!.querySelector<HTMLElement>('[data-zoom-box]')!

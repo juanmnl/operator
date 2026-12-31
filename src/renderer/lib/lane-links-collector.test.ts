@@ -1,3 +1,5 @@
+// @vitest-environment node
+// Nothing here uses a DOM, and jsdom's `URL` is JavaScript: most of the time went there.
 import { describe, it, expect, beforeEach } from 'vitest'
 import { createLaneLinksCollector, NOTIFY_MS, QUEUE_MAX_CHARS, QUIET_MS, SLICE_MS, type CollectorApi, type LaneLinksCollector } from './lane-links-collector'
 

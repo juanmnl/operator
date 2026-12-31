@@ -72,6 +72,25 @@ const rows = () => [...host.querySelectorAll('[data-file]')].map((s) => {
   return `${s.getAttribute('data-file')} ${spans.join(' ')}${s.querySelector('[data-file-uncommitted]') ? ' *' : ''}`
 }).sort()
 
+describe('Review with new files that git is set to hide', () => {
+  it('offers Commit when they are the only change, and the commit has them', async () => {
+    git(dir, 'config', 'status.showUntrackedFiles', 'no')
+    writeFileSync(join(dir, 'only-new.txt'), 'work\n')
+    ;(window as { operator?: unknown }).operator = {
+      worktreeDiff, worktreeStatus, worktreeCommit: async (p: string, m: string) => ({ ok: true, sha: await commitAll(p, m) }),
+    }
+    await review()
+    const commit = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Commit')!
+    expect(commit.disabled).toBe(false)
+    await act(async () => { commit.click() })
+    const subject = () => git(dir, 'log', '-1', '--format=%s').trim()
+    for (const end = Date.now() + 15_000; subject() === 'seed' && Date.now() < end;) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    }
+    expect(git(dir, 'show', '--name-only', '--format=', 'HEAD').trim()).toBe('only-new.txt')
+  })
+})
+
 describe('the Diff tab on a real worktree', () => {
   it('lists work that is all committed', async () => {
     writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n')

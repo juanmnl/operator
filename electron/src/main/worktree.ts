@@ -18,13 +18,32 @@ const execFileAsync = promisify(execFile)
 
 const worktreeRoot = () => join(operatorDir(), 'worktrees')
 
+/** The variables that point git at another repository, folder or index than the one it runs in. An
+ *  Operator started from a git hook has them, and `git status` then answers for that repository. */
+const GIT_ELSEWHERE = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_NAMESPACE', 'GIT_PREFIX']
+export function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...extra }
+  for (const name of GIT_ELSEWHERE) delete env[name]
+  return env
+}
+
+/** Before a git command that must see every change: a file monitor that misses one hides it from git. */
+export const SEE_EVERY_CHANGE = ['-c', 'core.fsmonitor=false']
+/** `git status` for "is there unsaved work here?". The user's and the repository's settings can leave
+ *  out new files (`status.showUntrackedFiles`), changes in submodules (`diff.ignoreSubmodules`) and
+ *  what a file monitor or the untracked cache did not notice; a worktree was removed as clean with a
+ *  new file in it. Ignored files are never listed. `normal` names a new folder once and does not walk
+ *  it; `all` lists its files. */
+export const unsavedStatus = (untracked: 'normal' | 'all' = 'normal'): string[] =>
+  [...SEE_EVERY_CHANGE, '-c', 'core.untrackedCache=false', 'status', '--porcelain=v1', `--untracked-files=${untracked}`, '--ignore-submodules=none']
+
 /** Run git in `cwd`. Resolves with trimmed stdout, rejects with trimmed stderr — the same
  *  Ok/Err split the Rust helper has, so the call sites read the same way. */
 async function git(cwd: string, args: string[]): Promise<string> {
   try {
     // 16MB: a `git diff` of a large lane can be big, and the default 1MB truncates it into
     // something that looks like a smaller diff rather than an error.
-    const { stdout } = await execFileAsync('git', args, { cwd, maxBuffer: 16 * 1024 * 1024 })
+    const { stdout } = await execFileAsync('git', args, { cwd, maxBuffer: 16 * 1024 * 1024, env: gitEnv() })
     return stdout.trim()
   } catch (e) {
     const err = e as { stderr?: string; message?: string }
@@ -105,7 +124,7 @@ export async function ignoredNodeModules(root: string): Promise<string[]> {
   let out: string
   try {
     const r = await execFileAsync('git', ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], {
-      cwd: root, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      cwd: root, maxBuffer: 16 * 1024 * 1024, env: gitEnv({ GIT_OPTIONAL_LOCKS: '0' }),
     })
     out = r.stdout
   } catch {
@@ -340,10 +359,11 @@ export async function createWorktree(sourceCwd: string, reuseBranch?: string | n
 
 export interface WorktreeStatus { branch?: string; changes: number; valid: boolean }
 
-/** Rejects when git does not answer in time (`diffLimits`). That is not "nothing to commit": closing a
- *  lane saves its unsaved work before it removes the worktree only when this counts any. */
+/** Rejects when git does not answer in time (`diffLimits`), and is not `valid` when git answers with an
+ *  error. Neither is "nothing to commit": closing a lane saves its unsaved work before it removes the
+ *  worktree only when this counts any. */
 export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
-  const porcelain = await diffGitOk(path, ['status', '--porcelain'])
+  const porcelain = await diffGitOk(path, unsavedStatus())
   if (porcelain == null) return { valid: false, changes: 0 }
   const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
   return { valid: true, branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length }
@@ -370,7 +390,7 @@ export const diffLimits = { timeoutMs: 30_000 }
 async function diffGit(cwd: string, args: string[]): Promise<string> {
   try {
     const { stdout } = await execFileAsync('git', args, {
-      cwd, maxBuffer: DIFF_BUFFER, timeout: diffLimits.timeoutMs, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C' },
+      cwd, maxBuffer: DIFF_BUFFER, timeout: diffLimits.timeoutMs, env: gitEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C' }),
     })
     return stdout
   } catch (e) {
@@ -816,17 +836,23 @@ async function nestedCheckout(root: string, budget = 4000, maxDepth = 8): Promis
  *  form refused, so the non-force attempt protected nothing; callers that must keep uncommitted
  *  work run `commitAll` first (reap, merge) or ask the user (Settings).
  *
+ *  A WORKTREE WHOSE STATUS GIT CANNOT READ IS REFUSED, whoever asks: nobody can have saved what is in
+ *  it. `unreadOk` is for a person who confirmed that loss: a removal in Settings, or Discard.
+ *
  *  THE GUARD BELOW IS UNTOUCHED. Every rule in it exists because some path shape would otherwise
  *  have taken something that was not a worktree, and the lifecycle audit named it the one piece
  *  of this system that is already solid. The reaper reuses it rather than reimplementing it.
  *
  *  The durable half of a lane close lives in `worktree-reap.ts`, not here — see
  *  `removeWorktreeDurably` below for why this function is not the one the renderer should call. */
-export async function removeWorktree(path: string, sourceRoot: string): Promise<void> {
+export async function removeWorktree(path: string, sourceRoot: string, opts: { unreadOk?: boolean } = {}): Promise<void> {
   const reason = dangerousRemovalReason(path, sourceRoot) ?? await projectPathReason(path)
   if (reason) throw new Error(`Refusing to remove worktree ${path}: ${reason}`)
   const vouched = await gitVouches(path, sourceRoot)
   if (!vouched.ok) throw new Error(`Refusing to remove worktree ${path}: ${vouched.why}`)
+  if (!opts.unreadOk && !(await worktreeStatus(path).catch(() => null))?.valid) {
+    throw new Error(`Refusing to remove worktree ${path}: git could not say whether it has unsaved work`)
+  }
   for (const scan of [await nestedRegisteredWorktree(path, sourceRoot), await nestedCheckout(path)]) {
     if (scan.kind === 'nested') throw new Error(`Refusing to remove worktree ${path}: it contains ${scan.what}`)
     if (scan.kind === 'unknown') throw new Error(`Refusing to remove worktree ${path}: cannot rule out a nested checkout — ${scan.why}`)
@@ -957,8 +983,9 @@ export async function removePlainDirectory(path: string): Promise<void> {
 /** Commit everything. A clean tree is NOT an error — it returns the existing HEAD, so a caller
  *  that commits before merging works whether or not there was anything to commit. */
 export async function commitAll(path: string, message: string): Promise<string> {
-  await git(path, ['add', '-A'])
-  const status = (await gitOk(path, ['status', '--porcelain'])) ?? ''
+  await git(path, [...SEE_EVERY_CHANGE, 'add', '-A'])
+  // Throws when git cannot say: a caller that removes the folder next must not take that for clean.
+  const status = await git(path, unsavedStatus())
   if (!status) return git(path, ['rev-parse', 'HEAD'])
   await git(path, ['commit', '-m', message])
   return git(path, ['rev-parse', 'HEAD'])
@@ -1005,7 +1032,7 @@ async function liveLaneBlocking(worktreePath: string, sourceRoot: string, branch
 
 /** `git` without trimming: `-z` status output starts with a status column that may be a space. */
 const gitRawOk = async (cwd: string, args: string[]): Promise<string | null> =>
-  execFileAsync('git', args, { cwd, maxBuffer: 16 * 1024 * 1024 }).then((r) => r.stdout, () => null)
+  execFileAsync('git', args, { cwd, maxBuffer: 16 * 1024 * 1024, env: gitEnv() }).then((r) => r.stdout, () => null)
 
 /** `status --porcelain=v1 -z`: each entry's XY and path; a rename's source path is skipped. */
 function statusEntries(out: string): Array<{ xy: string; path: string }> {
@@ -1100,7 +1127,7 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
   // was committed; removing the directory now would send anything written since into the trash. A
   // status git cannot read counts as uncommitted.
   if (worktreePath && existsSync(worktreePath)) {
-    const left = await gitOk(worktreePath, ['status', '--porcelain'])
+    const left = await gitOk(worktreePath, unsavedStatus())
     if (left == null || left) {
       const n = left ? left.split('\n').filter(Boolean).length : undefined
       return {
@@ -1120,7 +1147,7 @@ export async function discardBranch(worktreePath: string, sourceRoot: string, br
   const blocking = await liveLaneBlocking(worktreePath, sourceRoot, branch, guard)
   if (blocking) throw new Error(liveLaneRefusal('discard', blocking, branch))
   if (lane.stopLane) await lane.stopLane()
-  await removeWorktree(worktreePath, sourceRoot).catch(() => {})
+  await removeWorktree(worktreePath, sourceRoot, { unreadOk: true }).catch(() => {})
   await gitOk(sourceRoot, ['branch', '-D', branch])
 }
 

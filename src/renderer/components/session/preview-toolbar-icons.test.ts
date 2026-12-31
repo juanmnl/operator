@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { AppPreviewPanel } from './AppPreviewPanel'
 import { ToolbarIcon, TOOLBAR_ICON_NAMES } from '../ToolbarIcon'
 import { DEFAULT_GRID_SPEC } from '../../../shared/layout-grid'
+import { settleFor } from '../../../test-settle'
 
 // EVERY TOOLBAR CONTROL THAT IS NOT A WORD IS AN SVG. The bar used to draw ◀ ▶ ⟳ ↩ ↗ ▾ ● as text,
 // and each glyph fell back to a different font with its own size. This renders the real panel with
@@ -40,7 +41,7 @@ beforeAll(async () => {
     }))
   })
   // Let the reachability ping resolve and the tools row render.
-  await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  await settleFor(20)
 })
 
 afterAll(() => {

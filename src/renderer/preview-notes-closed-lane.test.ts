@@ -1,9 +1,14 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { installMockBridge } from '../../dev/mock-bridge'
 import { forgetHeld, heldDrafts } from './lib/preview-held'
 import App from './App'
+import { settleFor } from '../test-settle'
+
+// Read once per Preview and passed to an Electron app's page, which no test here has. In jsdom the read matches
+// every rule of every terminal's stylesheet, a second or more each time.
+vi.mock('./lib/overlay-tokens', () => { const tokens = {}; return { useOverlayTokens: () => tokens } })
 
 // F2 of Review #6427: a note left open in the Preview outlived its lane. The whole app is mounted,
 // because lanes are closed in several places in DashboardView. The mock's lanes: s-code and s-res in one
@@ -16,7 +21,7 @@ let killed: string[]
 let everyHalfMinute: Array<() => void>
 const saved: Record<string, unknown> = {}
 const realSetInterval = window.setInterval
-const settle = (ms = 100) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
+const settle = (ms = 100) => settleFor(ms)
 const held = () => ['main-s-code', 'main-s-res', 'main-s-enc', 'main-local-t2'].filter((l) => heldDrafts.get(l))
 const hold = (lane: string) => act(() => heldDrafts.set(lane, { id: `note-${lane}`, xPct: 1, yPct: 1, note: 'text', route: '/', shotProject: 'p', isNew: true, shot: { path: '/s.png', w: 1, h: 1 } }))
 const phase = (id: string, patch: object) => act(async () => { (window as unknown as { __mockPhase: (id: string, patch: object) => void }).__mockPhase(id, patch) })

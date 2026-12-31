@@ -426,11 +426,11 @@ describe('a step that hangs (Review #6482 R1)', () => {
   beforeEach(() => { diffLimits.timeoutMs = 5000 })
   afterEach(() => { diffLimits.timeoutMs = limit })
 
-  /** A `git` that never answers when its first argument is `hanging`, and is the real one otherwise. */
+  /** A `git` that never answers a command with `hanging` in it, and is the real one otherwise. */
   async function withHanging<T>(hanging: string, run: () => Promise<T>): Promise<T> {
     const bin = mkdtempSync(join(SANDBOX, 'bin-'))
     const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
-    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in "${hanging}"*) exec sleep 60;; esac\nexec "${real}" "$@"\n`)
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *"${hanging}"*) exec sleep 60;; esac\nexec "${real}" "$@"\n`)
     chmodSync(join(bin, 'git'), 0o755)
     const path = process.env.PATH
     process.env.PATH = `${bin}:${path}`

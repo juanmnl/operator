@@ -1,8 +1,13 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { installMockBridge } from '../../dev/mock-bridge'
 import App from './App'
+import { settleFor } from '../test-settle'
+
+// Read once per Preview and passed to an Electron app's page, which no test here has. In jsdom the read matches
+// every rule of every terminal's stylesheet, a second or more each time.
+vi.mock('./lib/overlay-tokens', () => { const tokens = {}; return { useOverlayTokens: () => tokens } })
 
 // L4 of Review #6419: ⌘E, which the palette shows for the Preview's Annotate, did nothing. The whole
 // app is mounted, because the key goes through a real terminal to DashboardView's window handler.
@@ -11,7 +16,7 @@ let host: HTMLDivElement
 let root: Root
 let written: string[]
 const saved: Record<string, unknown> = {}
-const settle = (ms = 100) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
+const settle = (ms = 100) => settleFor(ms)
 /** The mode of the lane on screen, as the Preview panel is given it. */
 const mode = () => Object.values(JSON.parse(localStorage.getItem('operator.sessionLayouts') ?? '{}') as Record<string, { preview?: { mode: string } }>).map((l) => l.preview?.mode)
 const terminal = () => host.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea')!

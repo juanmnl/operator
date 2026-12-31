@@ -4309,21 +4309,21 @@ export function DashboardView() {
         // 2026-08-05, message and all; the branch survives the close, so the commit is how the
         // work survives with it. A failed commit CANCELS the removal — leaving a stray directory
         // is recoverable, deleting unsaved work is not.
-        // Git that does not answer cancels it too: whether there is unsaved work is not known.
-        const status = await window.operator.worktreeStatus(tab.cwd).catch((e: unknown) => {
-          console.warn('No git status; keeping the worktree', e)
-          pushToast({ about: { terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId },
-            text: `Kept the worktree folder for ${tab.worktreeBranch}`,
-            detail: 'Git did not say whether it has unsaved work. Remove it from Settings → Worktrees if you no longer need\u00a0it.',
-            kind: 'error',
-          })
-          return null
-        })
-        if (status === null) return
+        const kept = (detail: string) => pushToast({ about: { terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId },
+          text: `Kept the worktree folder for ${tab.worktreeBranch}`, detail, kind: 'error' })
+        // Git that does not answer, or answers with an error, cancels it too: whether there is unsaved
+        // work is not known. Not for a folder that is already gone, which the removal only clears up.
+        const status = await window.operator.worktreeStatus(tab.cwd).catch((e: unknown) => { console.warn('No git status', e); return null })
+        if (!status?.valid && (await window.operator.pathExists?.(tab.cwd).catch(() => true)) !== false) {
+          console.warn('Git gave no status; keeping the worktree', tab.cwd)
+          kept('Git did not say whether it has unsaved work. Remove it from Settings → Worktrees if you no longer need\u00a0it.')
+          return
+        }
         if (status?.valid && status.changes > 0) {
           const saved = await window.operator.worktreeCommit(tab.cwd, 'WIP preserved before reaping this worktree')
           if (!saved?.ok) {
             console.warn('WIP snapshot failed; keeping the worktree', saved?.error)
+            kept('Its unsaved work could not be committed and is still in the\u00a0folder.')
             return
           }
         }
@@ -4334,11 +4334,7 @@ export function DashboardView() {
           console.warn('Worktree removal failed:', result?.error ?? 'no result')
           // Shown, not only logged: a refusal now means git did not vouch for the folder (broken
           // .git, not a worktree of this repo, locked), and it stays on disk for Settings to handle.
-          pushToast({ about: { terminalId: tab.id, projectId: tab.projectId, roleId: tab.roleId },
-            text: `Kept the worktree folder for ${tab.worktreeBranch}`,
-            detail: `${result?.error ?? 'No answer from the removal.'} Remove it from Settings → Worktrees if you no longer need it.`,
-            kind: 'error',
-          })
+          kept(`${result?.error ?? 'No answer from the removal.'} Remove it from Settings → Worktrees if you no longer need\u00a0it.`)
         }
       })
       // Recorded for the close of a suspended lane, which holds the lane's gate until it settles

@@ -29,8 +29,8 @@ import { promisify } from 'node:util'
 import { loadProjects, operatorDir } from './store'
 import type { WorktreeQuickEntry } from '../../../src/shared/types'
 import {
-  appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, provePairing, regularFile,
-  removePlainDirectory, removeWorktree, type FileReader, type Provenance,
+  appendProvenance, containsPath, dangerousRemovalReason, gitdirFromGitFile, gitEnv, provePairing, regularFile,
+  removePlainDirectory, removeWorktree, SEE_EVERY_CHANGE, unsavedStatus, type FileReader, type Provenance,
 } from './worktree'
 
 // Moved to worktree.ts (removal needs them, and worktree.ts cannot import this module); re-exported
@@ -282,7 +282,9 @@ export function classify(f: WorktreeFacts): ReapClass {
 function describe(cls: ReapClass, f: WorktreeFacts): string {
   switch (cls) {
     case 'live-claimed': return `A lane is open here (${f.liveTerminalId}).`
-    case 'merged-clean': return 'Merged and clean — safe to remove; the branch is kept.'
+    case 'merged-clean': return f.uncommittedCount === undefined
+      ? 'Merged, but git could not say whether it has uncommitted files — select it to remove it, with confirmation.'
+      : 'Merged and clean — safe to remove; the branch is kept.'
     case 'merged-dirty': return f.dirtIsNonWork
       ? 'Merged; its only uncommitted files are copies of files that exist elsewhere, or a node_modules link — select it to remove it.'
       : 'Merged, with uncommitted changes — not removed automatically; select it to remove it, with confirmation.'
@@ -459,7 +461,7 @@ const entryNeedsConfirm = (f: WorktreeFacts): boolean => needsUnsavedConfirm(uns
 const git = async (cwd: string, args: string[]): Promise<string | null> => {
   try {
     const { stdout } = await execFileAsync('git', args, {
-      cwd, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      cwd, maxBuffer: 8 * 1024 * 1024, env: gitEnv({ GIT_OPTIONAL_LOCKS: '0' }),
     })
     return stdout.trim()
   } catch {
@@ -472,7 +474,7 @@ const git = async (cwd: string, args: string[]): Promise<string | null> => {
 const gitRaw = async (cwd: string, args: string[]): Promise<string | null> => {
   try {
     const { stdout } = await execFileAsync('git', args, {
-      cwd, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      cwd, maxBuffer: 32 * 1024 * 1024, env: gitEnv({ GIT_OPTIONAL_LOCKS: '0' }),
     })
     return stdout
   } catch {
@@ -541,7 +543,7 @@ async function sameBytes(a: string, b: string): Promise<boolean> {
 /** Is every uncommitted entry in `path` provably not work? `false` on any doubt. Never throws. */
 export async function dirtIsNonWork(path: string, sourceRepo: string | undefined): Promise<boolean> {
   if (!sourceRepo || !existsSync(sourceRepo)) return false
-  const out = await gitRaw(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+  const out = await gitRaw(path, [...unsavedStatus('all'), '-z'])
   if (out == null) return false
   const entries = parseStatusZ(out)
   if (!entries.length || entries.length > NON_WORK_MAX_FILES) return false
@@ -864,7 +866,7 @@ export async function gatherFacts(opts: { withSizes?: boolean; refreshSizes?: bo
     const head = await git(path, ['rev-parse', 'HEAD'])
     const gitValid = head != null
     const branch = gitValid ? (await git(path, ['rev-parse', '--abbrev-ref', 'HEAD'])) ?? undefined : undefined
-    const status = gitValid ? await git(path, ['status', '--porcelain']) : null
+    const status = gitValid ? await git(path, unsavedStatus()) : null
     let unsavedCommits: number | undefined
     let headAt: number | undefined
     if (gitValid) {
@@ -874,7 +876,8 @@ export async function gatherFacts(opts: { withSizes?: boolean; refreshSizes?: bo
       // prefixed form silently excludes nothing, which reads every commit as saved (checked
       // against git 2.54, 2026-09-16).
       const exclude = branch && branch !== 'HEAD' ? [`--exclude=${branch}`] : []
-      const count = await git(path, ['rev-list', '--count', 'HEAD', '--not', ...exclude, '--branches', '--remotes'])
+      // Without the branch's name nothing is excluded and every commit reads as saved: unknown instead.
+      const count = branch === undefined ? null : await git(path, ['rev-list', '--count', 'HEAD', '--not', ...exclude, '--branches', '--remotes'])
       unsavedCommits = count != null && /^\d+$/.test(count) ? Number(count) : undefined
       const ct = await git(path, ['log', '-1', '--format=%ct', 'HEAD'])
       headAt = ct && /^\d+$/.test(ct) ? Number(ct) * 1000 : undefined
@@ -1129,7 +1132,7 @@ export async function removeSelected(paths: readonly string[], confirmedUnsaved:
       const claim = await liveClaimNow(path)
       if (claim) throw new Error(`Refused: ${claim}.`)
       if (decision.kind === 'git') {
-        await removeWorktreeDurably(path, decision.sourceRepo, { branch: f.branch, reason: 'removed from Settings' })
+        await removeWorktreeDurably(path, decision.sourceRepo, { branch: f.branch, reason: 'removed from Settings', unreadOk: confirmed.has(path) })
       } else {
         await removePlainDirectory(path)
       }
@@ -1166,13 +1169,16 @@ async function loadRescues(): Promise<Map<string, RescueRecord>> {
   return out
 }
 
+/** The tracked changes, whatever the user's settings would leave out or hand to another program. */
+const WORK_DIFF = [...SEE_EVERY_CHANGE, 'diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', 'HEAD', '--binary']
+
 /** One hash over everything a rescue copies: HEAD, the status, the tracked diff, the contents of
  *  every untracked file, and the commits no other branch or remote holds. `null` when git cannot
  *  answer any part, which never matches a record. */
 export async function workFingerprint(path: string, branch: string | undefined): Promise<string | null> {
   const head = await git(path, ['rev-parse', 'HEAD'])
-  const status = await gitRaw(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
-  const diff = await gitRaw(path, ['diff', 'HEAD', '--binary'])
+  const status = await gitRaw(path, [...unsavedStatus('all'), '-z'])
+  const diff = await gitRaw(path, WORK_DIFF)
   const exclude = branch && branch !== 'HEAD' ? [`--exclude=${branch}`] : []
   const commits = await git(path, ['rev-list', 'HEAD', '--not', ...exclude, '--branches', '--remotes'])
   if (head == null || status == null || diff == null || commits == null) return null
@@ -1218,9 +1224,11 @@ export async function rescueWorktree(path: string, now = new Date()): Promise<Re
   if (!f) throw new Error(`${path} is not a directory under the worktree root.`)
   if (!f.gitValid) throw new Error('git cannot read it, so there is no status or diff to rescue from.')
   const before = await workFingerprint(path, f.branch)
-  const status = await gitRaw(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
-  const diff = await gitRaw(path, ['diff', 'HEAD', '--binary'])
-  if (before == null || status == null || diff == null) throw new Error('git could not report what is unsaved in it.')
+  const status = await gitRaw(path, [...unsavedStatus('all'), '-z'])
+  const diff = await gitRaw(path, WORK_DIFF)
+  const exclude = f.branch && f.branch !== 'HEAD' ? [`--exclude=${f.branch}`] : []
+  const unsaved = f.branch === undefined ? null : await git(path, ['rev-list', 'HEAD', '--not', ...exclude, '--branches', '--remotes'])
+  if (before == null || status == null || diff == null || unsaved == null) throw new Error('git could not report what is unsaved in it.')
 
   const dir = rescueDirFor(path, now)
   await mkdir(join(dir, 'files'), { recursive: true })
@@ -1239,8 +1247,6 @@ export async function rescueWorktree(path: string, now = new Date()): Promise<Re
   }
   await writeFile(join(dir, 'changes.patch'), diff)
 
-  const exclude = f.branch && f.branch !== 'HEAD' ? [`--exclude=${f.branch}`] : []
-  const unsaved = (await git(path, ['rev-list', 'HEAD', '--not', ...exclude, '--branches', '--remotes'])) ?? ''
   const commits = unsaved.split('\n').filter(Boolean).length
   if (commits) {
     const out = await git(path, ['bundle', 'create', join(dir, 'commits.bundle'), 'HEAD', '--not', ...exclude, '--branches', '--remotes'])
@@ -1428,7 +1434,7 @@ export async function reap(opts: { dryRun?: boolean; withSizes?: boolean; confir
       }
       // Everything else in the auto tier is attributable by construction.
       if (!entry.sourceRepo) throw new Error('no source repo recorded')
-      const status = await git(entry.path, ['status', '--porcelain'])
+      const status = await git(entry.path, unsavedStatus())
       if (status == null) throw new Error('git could not read it any more')
       if (status) throw new Error('it has uncommitted changes since the plan was made')
       await removeWorktree(entry.path, entry.sourceRepo)
@@ -1548,7 +1554,7 @@ export async function reapOnQuit(armed = AUTO_REAP_ON_TRIGGERS): Promise<void> {
 export async function removeWorktreeDurably(
   path: string,
   sourceRepo: string,
-  opts: { branch?: string; reason?: string } = {},
+  opts: { branch?: string; reason?: string; unreadOk?: boolean } = {},
 ): Promise<void> {
   await queueRemoval({
     path,
@@ -1558,7 +1564,7 @@ export async function removeWorktreeDurably(
     reason: opts.reason ?? 'lane close',
   })
   try {
-    await removeWorktree(path, sourceRepo)
+    await removeWorktree(path, sourceRepo, { unreadOk: opts.unreadOk })
   } catch (e) {
     // ALREADY GONE IS DONE. A lane released with `worktree_done` is removed by main when its pty
     // exits, and the renderer's close path asks for the same removal moments later; whichever
@@ -1641,7 +1647,7 @@ export function releaseBlocker(f: WorktreeFacts): string | null {
 }
 
 async function unsavedDetails(path: string): Promise<UnsavedDetails> {
-  const status = await git(path, ['status', '--porcelain'])
+  const status = await git(path, unsavedStatus())
   return { files: (status ?? '').split('\n').filter(Boolean) }
 }
 
