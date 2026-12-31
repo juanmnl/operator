@@ -1,5 +1,5 @@
 import type { AgentSession, ArtifactReport, DispatchRecord, GateRefusal } from '../../shared/types'
-import { chipForOutcome, type OutcomeChip } from './dispatch-outcome'
+import { chipForRecord, type OutcomeChip } from './dispatch-outcome'
 import { COORDINATOR_ROLE_IDS } from './dispatch'
 
 // THE COMMS RECORD — what was sent, what came back, and what was blocked by which brake. Pure,
@@ -87,7 +87,7 @@ export interface DispatchRow {
   to: string
   task: string
   title: string
-  /** The RAW outcome, carried alongside its chip. Every LABEL comes from `chipForOutcome`, but a
+  /** The RAW outcome, carried alongside its chip. Every LABEL comes from `chipForRecord`, but a
    *  surface deciding whether to offer Approve must branch on the enum — string-matching the
    *  label is exactly how a second, disagreeing vocabulary gets born (see this file's header). */
   outcome: DispatchRecord['outcome']
@@ -181,7 +181,7 @@ export function projectComms(args: {
       task: d.task ?? '',
       title: headline(d.task ?? ''),
       outcome: d.outcome,
-      chip: chipForOutcome(d.outcome),
+      chip: chipForRecord(d),
       note: d.note,
       ...(d.replyId ? { replyId: d.replyId } : {}),
     })),

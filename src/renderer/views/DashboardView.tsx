@@ -40,7 +40,7 @@ import { reducePressure, NORMAL_BANNER, bannerVisible, autoSuspendAllowed, banne
 import { MemoryBanner, MEMORY_BANNER_H } from '../components/MemoryBanner'
 import { isWorkPrompt, replyPrefix } from '../../shared/prompt-kind'
 import { findTask } from '../../shared/task-ref'
-import { canDismissDispatch, findDispatch, flipHeld, logDispatched, replyRecorded, settleUnreturnedHeld, skipLogged, skippedDirectiveRecord, splitOwed, wakeOrEnded, wasTypedAs, withOutcome, withWholeText } from '../lib/dispatch-outcome'
+import { canDismissDispatch, findDispatch, flipHeld, logDispatched, withDelivery, replyRecorded, settleUnreturnedHeld, skipLogged, skippedDirectiveRecord, splitOwed, wakeOrEnded, wasTypedAs, withOutcome, withWholeText } from '../lib/dispatch-outcome'
 import { endedByBackend } from '../lib/terminal-liveness'
 import { joinReattach } from '../lib/session-reattach'
 import { sidebarSessions, type SidebarEntry } from '../lib/sidebar-sessions'
@@ -2367,6 +2367,8 @@ export function DashboardView() {
       const report = readDeliveryResult(d.result)
       if (report.outcome === 'delivered') {
         console.info(`[dispatch] delivered → ${d.to} (${report.detail ?? 'no id'})`)
+        const { projectId, recordId } = pending
+        if (recordId) setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, dispatches: withDelivery(p.dispatches, recordId, new Date().toISOString()) } : p)))
         return
       }
       // NOT DELIVERED. `abandoned` rather than `done` or a silent removal: its own type says it

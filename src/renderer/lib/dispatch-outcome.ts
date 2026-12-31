@@ -128,6 +128,11 @@ export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip 
   }
 }
 
+/** The chip of a record. One sent over the bus is only routed until its delivery was seen. */
+export function chipForRecord(d: Pick<DispatchRecord, 'outcome' | 'overBus' | 'deliveredAt'>): OutcomeChip {
+  return d.outcome === 'sent' && d.overBus && !d.deliveredAt ? { label: 'routed · delivery not seen', tone: 'muted' } : chipForOutcome(d.outcome)
+}
+
 /** The note on a `held` record that no message came back for after a reload or relaunch. */
 export const HELD_LOST_NOTE = 'Held, not typed into the lane, when Operator quit or reloaded; it was never typed.'
 
@@ -269,6 +274,11 @@ export function replyRecorded(records: readonly DispatchRecord[] | undefined, re
 /** `records` with the outcome of the record `id` changed, and its task when one is given. */
 export function withOutcome(records: readonly DispatchRecord[], id: string, outcome: DispatchRecord['outcome'], toRoleId?: string, taskId?: string): DispatchRecord[] {
   return records.map((d) => (d.id === id && d.outcome !== 'stale' ? { ...d, outcome, toRoleId: toRoleId ?? d.toRoleId, ...(taskId ? { taskId } : {}) } : d))
+}
+
+/** `records` with the delivery of the bus record `id` seen at `at`. */
+export function withDelivery(records: readonly DispatchRecord[] | undefined, id: string, at: string): DispatchRecord[] {
+  return (records ?? []).map((d) => (d.id === id && d.overBus ? { ...d, deliveredAt: at } : d))
 }
 
 /** Is this skipped directive already in the log? */

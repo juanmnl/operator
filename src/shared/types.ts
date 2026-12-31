@@ -736,6 +736,9 @@ export interface DispatchRecord {
    *  the whole text is on the task `taskId`. Operator typed nothing, so a typed message is never matched
    *  to this record by its text. Absent once a retry has Operator type it. */
   overBus?: true
+  /** When the sender's own `SendMessage` was seen to succeed. Only on a record sent over the bus: until
+   *  then Operator knows the address it gave out, and not that anything was sent (Review #6540 G5). */
+  deliveredAt?: string
   /** Set when this record is the DELIVERY of a lane's `OPERATOR-REPLY` rather than a dispatch of
    *  its own: the reply's content-hash id. The reply itself already lives in chat.db; this record
    *  exists only to say what happened when we tried to hand it to the addressee, and the channel

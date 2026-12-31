@@ -179,6 +179,17 @@ describe('a bus dispatch whose send failed', () => {
     expect(record('bus-11')!.overBus).toBeUndefined()
   })
 
+  it('reads routed until the lane\'s send is seen to succeed (Review #6540 G5)', async () => {
+    await ask(14, 'operator', 't0', 'code', 'Bus work that arrives')
+    await until(() => record('bus-14'), 'logged')
+    const label = async () => (await rowControl<HTMLElement>('row', 'bus-14')).querySelector('[data-dispatch-outcome]')!.textContent
+    expect(await label()).toBe('routed · delivery not seen')
+    await act(async () => { deliver({ terminalId: 't0', to: 'uds:/tmp/cc-socks/1.sock', result: '{"success":true,"msg_id":"m1"}' }) })
+    await until(() => record('bus-14')!.deliveredAt, 'delivered')
+    expect(await label()).toBe('delivered')
+    expect(record('bus-14')!.outcome).toBe('sent')
+  })
+
   it('no longer waits for the person when the lane dispatches the same task again (Review #6540 G4)', async () => {
     await lose(12)
     await ask(13, 'operator', 't0', 'code', long)
