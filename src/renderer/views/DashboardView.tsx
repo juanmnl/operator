@@ -4322,7 +4322,8 @@ export function DashboardView() {
           console.warn('Worktree removal failed:', result?.error ?? 'no result')
           // Shown, not only logged: a refusal now means git did not vouch for the folder (broken
           // .git, not a worktree of this repo, locked), and it stays on disk for Settings to handle.
-          kept(`${result?.error ?? 'No answer from the removal.'} Remove it from Settings → Worktrees if you no longer need\u00a0it.`)
+          // `left`: work the commit above could not take, or that was written after it.
+          kept(`${result?.left ? `Not removed, because ${result.left}.` : result?.error ?? 'No answer from the removal.'} Remove it from Settings → Worktrees if you no longer need\u00a0it.`)
         }
       })
       // Recorded for the close of a suspended lane, which holds the lane's gate until it settles
@@ -6170,12 +6171,12 @@ export function DashboardView() {
         // Verify changes exist before notifying; key by terminal+timestamp so each idle arrival fires once.
         const key = `${tab.id}-${session.lastActivityAt}`
         if (notifiedRef.current.has(key)) continue
-        window.operator.worktreeStatus(tab.cwd).then((status) => {
-          if (!status.valid || status.changes === 0) return
+        window.operator.projectIdentity?.(tab.cwd).then((folder) => {
+          if (!folder.dirty) return
           notifiedRef.current.add(key)
           pushToast({ about: { terminalId: tab.id },
             text: 'Ready for review',
-            detail: `${status.changes} change${status.changes === 1 ? '' : 's'} on ${tab.worktreeBranch}`,
+            detail: `${folder.dirty} change${folder.dirty === 1 ? '' : 's'} on ${tab.worktreeBranch}`,
             kind: 'info',
             // Clicking it opens the lane, in its own project (the default click for a lane's toast).
           })

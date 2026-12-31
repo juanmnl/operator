@@ -564,11 +564,12 @@ describe('removal through the trash', () => {
     expect(existsSync(trash)).toBe(true)
   })
 
-  it('removes a dirty worktree too — the same outcome the old --force fallback had', async () => {
+  it('removes a dirty worktree only when the loss was confirmed', async () => {
     const repo = scratchRepo()
     const lane = await wt.createWorktree(repo)
     writeFileSync(join(lane.path, 'uncommitted.txt'), 'x')
-    await wt.removeWorktree(lane.path, repo)
+    await expect(wt.removeWorktree(lane.path, repo)).rejects.toThrow(/1 uncommitted change \(uncommitted\.txt\)/)
+    await wt.removeWorktree(lane.path, repo, { lossConfirmed: true })
     expect(existsSync(lane.path)).toBe(false)
   })
 

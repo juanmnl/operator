@@ -141,4 +141,11 @@ describe('Review when the diff cannot be read (Review #6475 M2)', () => {
     await render('main')
     expect(says().match(/1 of 29002 files/g)).toHaveLength(2)
   })
+
+  it('the Discard confirmation counts the uncommitted files again when it opens (Review #6517 U5)', async () => {
+    await render('main')
+    Object.assign((window as unknown as { operator: object }).operator, { worktreeStatus: async () => ({ valid: true, changes: 2 }) })
+    await act(async () => { [...host.querySelectorAll('button')].find((b) => b.textContent === 'Discard')!.click() })
+    expect(says()).toContain('Also lost: 2 uncommitted files.')
+  })
 })

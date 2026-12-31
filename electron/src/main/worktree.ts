@@ -11,6 +11,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { submoduleCommitsText, type SubmoduleCommits } from '../../../src/shared/submodule-commits'
 import { loadProjects, operatorDir } from './store'
 import { moveToTrash, scheduleSweep } from './worktree-trash'
 
@@ -33,9 +34,10 @@ export const SEE_EVERY_CHANGE = ['-c', 'core.fsmonitor=false']
  *  out new files (`status.showUntrackedFiles`), changes in submodules (`diff.ignoreSubmodules`) and
  *  what a file monitor or the untracked cache did not notice; a worktree was removed as clean with a
  *  new file in it. Ignored files are never listed. `normal` names a new folder once and does not walk
- *  it; `all` lists its files. */
+ *  it; `all` lists its files. The setting for new files is given with `-c` as well: only that reaches
+ *  the status git runs inside each submodule. */
 export const unsavedStatus = (untracked: 'normal' | 'all' = 'normal'): string[] =>
-  [...SEE_EVERY_CHANGE, '-c', 'core.untrackedCache=false', 'status', '--porcelain=v1', `--untracked-files=${untracked}`, '--ignore-submodules=none']
+  [...SEE_EVERY_CHANGE, '-c', 'core.untrackedCache=false', '-c', 'status.showUntrackedFiles=normal', 'status', '--porcelain=v1', `--untracked-files=${untracked}`, '--ignore-submodules=none']
 
 /** Run git in `cwd`. Resolves with trimmed stdout, rejects with trimmed stderr — the same
  *  Ok/Err split the Rust helper has, so the call sites read the same way. */
@@ -357,7 +359,8 @@ export async function createWorktree(sourceCwd: string, reuseBranch?: string | n
   return withDependencies(root, { path, branch, baseBranch: baseRef })
 }
 
-export interface WorktreeStatus { branch?: string; changes: number; valid: boolean }
+/** `submoduleCommits`: see `unpushedInSubmodules`; null when git could not say. */
+export interface WorktreeStatus { branch?: string; changes: number; valid: boolean; submoduleCommits?: SubmoduleCommits[] | null }
 
 /** Rejects when git does not answer in time (`diffLimits`), and is not `valid` when git answers with an
  *  error. Neither is "nothing to commit": closing a lane saves its unsaved work before it removes the
@@ -366,7 +369,23 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
   const porcelain = await diffGitOk(path, unsavedStatus())
   if (porcelain == null) return { valid: false, changes: 0 }
   const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
-  return { valid: true, branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length }
+  const admin = await diffGitOk(path, ['rev-parse', '--absolute-git-dir'])
+  const subs = admin ? await unpushedInSubmodules(admin).catch(() => null) : null
+  return {
+    valid: true, branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length,
+    ...(subs?.length === 0 ? {} : { submoduleCommits: subs }),
+  }
+}
+
+/** What the project page and the "Ready for review" notice show about a folder. It only informs, so it
+ *  follows the user's settings for `git status`, and it reads nothing outside the folder: a project
+ *  below a home folder that is kept in git would otherwise have all of it read, and macOS asks for
+ *  access to Documents (Review #6517 U3). Rejects when git does not answer in time. */
+export async function folderStatus(path: string): Promise<{ branch?: string; changes: number }> {
+  const porcelain = await diffGitOk(path, ['status', '--porcelain=v1', '--', '.'])
+  if (porcelain == null) return { changes: 0 }
+  const branch = await diffGitOk(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  return { branch: branch || undefined, changes: porcelain.split('\n').filter(Boolean).length }
 }
 
 /** `committed` and `uncommitted` say where a file's change is, and a file can have both. */
@@ -826,6 +845,63 @@ async function nestedCheckout(root: string, budget = 4000, maxDepth = 8): Promis
   return walk(root, 0)
 }
 
+/** A removal refused because of what it would lose. `left` says what, as the end of a sentence;
+ *  `unread` is set when git could not say. */
+export class UnsavedWorkError extends Error {
+  constructor(path: string, readonly left: string, readonly unread: boolean) {
+    super(`Refusing to remove worktree ${path}: ${left}`)
+  }
+}
+
+/** What removing the worktree would lose, or null. `admin` is git's record of it. */
+async function unsavedLeft(path: string, admin: string, savedElsewhere?: () => Promise<boolean>): Promise<{ what: string; unread?: true } | null> {
+  const subs = await unpushedInSubmodules(admin).catch(() => null)
+  const changed = await diffGit(path, [...unsavedStatus(), '-z']).then(statusEntries, () => null)
+  if (!changed) return { what: 'git could not say whether it has unsaved work', unread: true }
+  if (changed.length && !await savedElsewhere?.()) {
+    const names = changed.slice(0, 3).map((e) => listed(e.path)).join(', ')
+    return { what: `it still has ${changed.length} uncommitted change${changed.length === 1 ? '' : 's'} (${names}${changed.length > 3 ? ', …' : ''})` }
+  }
+  if (!subs) return { what: 'git could not say whether its submodules have commits that are on no remote', unread: true }
+  return subs.length ? { what: `it has ${submoduleCommitsText(subs)}` } : null
+}
+
+/** Every submodule repository below `<admin>/modules`. A submodule's name can have slashes, and its
+ *  own submodules are in a `modules` folder inside its repository. One the worktree no longer checks
+ *  out is still there. */
+async function submoduleRepos(modules: string): Promise<string[]> {
+  let entries
+  try { entries = await readdir(modules, { withFileTypes: true }) } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw e
+  }
+  const found: string[] = []
+  for (const e of entries) {
+    if (!e.isDirectory()) continue
+    const dir = join(modules, e.name)
+    if (existsSync(join(dir, 'HEAD'))) found.push(dir, ...await submoduleRepos(join(dir, 'modules')))
+    else found.push(...await submoduleRepos(dir))
+  }
+  return found
+}
+
+/** The submodules of a worktree with commits that none of their remotes has. Removing the worktree
+ *  deletes git's record of it, `admin`, and the submodules' repositories are in there: the branch
+ *  would then name a submodule commit that no longer exists (Review #6517 U2). Decided from the
+ *  remote-tracking refs, without the network, so a commit that a remote has but no ref here shows
+ *  (a shallow submodule's) counts too. Rejects when git cannot say for one of them. */
+export async function unpushedInSubmodules(admin: string): Promise<SubmoduleCommits[]> {
+  const modules = join(admin, 'modules')
+  const found: SubmoduleCommits[] = []
+  for (const repo of await submoduleRepos(modules)) {
+    // `--all` includes the stash; HEAD is named because it is usually detached.
+    const count = (await diffGit(repo, ['--git-dir=.', 'rev-list', '--count', 'HEAD', '--all', '--not', '--remotes'])).trim()
+    if (!/^\d+$/.test(count)) throw new Error(`git gave no number of commits for ${repo}`)
+    if (count !== '0') found.push({ name: relative(modules, repo), commits: Number(count) })
+  }
+  return found
+}
+
 /** Remove the DIRECTORY. The branch always survives — that is what lets a suspended lane's
  *  reattach path put a directory back on it later.
  *
@@ -836,8 +912,12 @@ async function nestedCheckout(root: string, budget = 4000, maxDepth = 8): Promis
  *  form refused, so the non-force attempt protected nothing; callers that must keep uncommitted
  *  work run `commitAll` first (reap, merge) or ask the user (Settings).
  *
- *  A WORKTREE WHOSE STATUS GIT CANNOT READ IS REFUSED, whoever asks: nobody can have saved what is in
- *  it. `unreadOk` is for a person who confirmed that loss: a removal in Settings, or Discard.
+ *  A WORKTREE WITH UNSAVED WORK IS REFUSED (`UnsavedWorkError`), whoever asks, and so is one whose
+ *  status git cannot read. The caller saved what it could before; a commit leaves out what changed
+ *  inside a submodule, and a file can be written after it (Review #6517 U1). Commits in a submodule
+ *  that no remote has are unsaved work too (`unpushedInSubmodules`). `lossConfirmed` is for a
+ *  person who confirmed that loss: a removal in Settings, or Discard. `savedElsewhere` is asked only
+ *  about a worktree that has changes, and says whether all of them exist somewhere else.
  *
  *  THE GUARD BELOW IS UNTOUCHED. Every rule in it exists because some path shape would otherwise
  *  have taken something that was not a worktree, and the lifecycle audit named it the one piece
@@ -845,17 +925,19 @@ async function nestedCheckout(root: string, budget = 4000, maxDepth = 8): Promis
  *
  *  The durable half of a lane close lives in `worktree-reap.ts`, not here — see
  *  `removeWorktreeDurably` below for why this function is not the one the renderer should call. */
-export async function removeWorktree(path: string, sourceRoot: string, opts: { unreadOk?: boolean } = {}): Promise<void> {
+export async function removeWorktree(path: string, sourceRoot: string, opts: { lossConfirmed?: boolean; savedElsewhere?: () => Promise<boolean> } = {}): Promise<void> {
   const reason = dangerousRemovalReason(path, sourceRoot) ?? await projectPathReason(path)
   if (reason) throw new Error(`Refusing to remove worktree ${path}: ${reason}`)
   const vouched = await gitVouches(path, sourceRoot)
   if (!vouched.ok) throw new Error(`Refusing to remove worktree ${path}: ${vouched.why}`)
-  if (!opts.unreadOk && !(await worktreeStatus(path).catch(() => null))?.valid) {
-    throw new Error(`Refusing to remove worktree ${path}: git could not say whether it has unsaved work`)
-  }
   for (const scan of [await nestedRegisteredWorktree(path, sourceRoot), await nestedCheckout(path)]) {
     if (scan.kind === 'nested') throw new Error(`Refusing to remove worktree ${path}: it contains ${scan.what}`)
     if (scan.kind === 'unknown') throw new Error(`Refusing to remove worktree ${path}: cannot rule out a nested checkout — ${scan.why}`)
+  }
+  // Last, so nothing slow runs between this answer and the move.
+  if (!opts.lossConfirmed) {
+    const left = await unsavedLeft(path, vouched.admin, opts.savedElsewhere)
+    if (left) throw new UnsavedWorkError(path, left.what, !!left.unread)
   }
   await moveToTrash(path)
   // Only THIS worktree's record. A bare `git worktree prune` expires every record whose directory
@@ -1137,9 +1219,11 @@ export async function mergeBranch(worktreePath: string, sourceRoot: string, bran
     }
   }
   // Best-effort: the merge is what the caller asked for and it succeeded; a worktree that
-  // refuses to be removed (the guard above) must not turn that into a failure.
-  await removeWorktree(worktreePath, sourceRoot).catch(() => {})
-  return { ok: true }
+  // refuses to be removed (the guard above) must not turn that into a failure. Work left in it is said.
+  const left = await removeWorktree(worktreePath, sourceRoot).then(() => null, (e) => (e instanceof UnsavedWorkError ? e.left : null))
+  return left
+    ? { ok: true, message: `Merged ${branch} into ${baseBranch}. The worktree was kept, because ${left}: ${worktreePath}` }
+    : { ok: true }
 }
 
 export async function discardBranch(worktreePath: string, sourceRoot: string, branch: string, guard: LiveGuard, lane: LaneStop = {}): Promise<void> {
@@ -1147,7 +1231,7 @@ export async function discardBranch(worktreePath: string, sourceRoot: string, br
   const blocking = await liveLaneBlocking(worktreePath, sourceRoot, branch, guard)
   if (blocking) throw new Error(liveLaneRefusal('discard', blocking, branch))
   if (lane.stopLane) await lane.stopLane()
-  await removeWorktree(worktreePath, sourceRoot, { unreadOk: true }).catch(() => {})
+  await removeWorktree(worktreePath, sourceRoot, { lossConfirmed: true }).catch(() => {})
   await gitOk(sourceRoot, ['branch', '-D', branch])
 }
 

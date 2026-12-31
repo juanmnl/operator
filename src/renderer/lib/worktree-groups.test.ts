@@ -65,6 +65,19 @@ describe('unsavedLabel', () => {
   })
 })
 
+describe('commits in a submodule that no remote has', () => {
+  const one = entry({ submoduleCommits: [{ name: 'vendor/lib', commits: 1 }] })
+  it('are named in the row and in the loss sentence', () => {
+    expect(unsavedLabel(one)).toBe('1 commit in the submodule vendor/lib that is on no remote')
+    expect(unsavedLabel(entry({ submoduleCommits: [{ name: 'a', commits: 1 }, { name: 'b', commits: 2 }] })))
+      .toBe('3 commits in the submodules a, b that are on no remote')
+    expect(unsavedConsequence([one])).toBe('Commits in a submodule that are on no remote will be lost.')
+  })
+  it('are not offered a rescue, which does not copy them', () => {
+    expect(canRescue(one)).toBe(false)
+  })
+})
+
 describe('unsavedConsequence — the sentence above the second confirmation', () => {
   it('says commits stay on their branches only for named branches', () => {
     expect(unsavedConsequence([entry({ uncommitted: 2, unsavedCommits: 1 })]))
@@ -111,6 +124,11 @@ describe('classLabel', () => {
     expect(classLabel(entry({ cls: 'debris', auto: true }))).toBe('Creation debris')
     expect(classLabel(entry({ cls: 'debris', auto: false }))).toBe('Small folder, not a worktree')
     expect(classLabel(entry({ cls: 'live-claimed' }))).toBe('A lane is open here')
+  })
+  it('says clean only when git answered and nothing is unsaved (Review #6517 U6)', () => {
+    expect(classLabel(entry())).toBe('Merged and clean')
+    expect(classLabel(entry({ unsavedKnown: false }))).toBe('Merged')
+    expect(classLabel(entry({ submoduleCommits: [{ name: 'vendor/lib', commits: 1 }] }))).toBe('Merged')
   })
   it('adds "merged by squash or rebase" to the class, and replaces only "Not merged" (Review finding 8)', () => {
     expect(classLabel(entry({ cls: 'unmerged', mergedByPatch: true }))).toBe('Merged by squash or rebase')

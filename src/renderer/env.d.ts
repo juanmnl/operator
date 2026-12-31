@@ -233,7 +233,7 @@ declare global {
       crashResumeDone?: () => Promise<void>
       /** Remove directories the user picked and confirmed. `confirmedUnsaved` names the paths whose
        *  unsaved work was confirmed separately; main re-checks everything before acting. */
-      worktreeRemoveSelected: (paths: string[], confirmedUnsaved: string[]) => Promise<{ removed: string[]; failed: Array<{ path: string; error: string }> }>
+      worktreeRemoveSelected: (paths: string[], confirmedUnsaved: string[]) => Promise<{ removed: string[]; failed: Array<{ path: string; error: string; unread?: boolean }> }>
       /** Copy a worktree's unsaved work (uncommitted and untracked files, a diff patch, a bundle of
        *  commits held nowhere else) to ~/.operator/rescued/<dir>-<date>/. Removes nothing. */
       worktreeRescue: (path: string) => Promise<{ dir: string; files: number; commits: number; preserved: boolean; skipped: string[] }>
@@ -257,7 +257,8 @@ declare global {
       /** Does this path still exist as a directory? See `path_exists` in lib.rs for why this
        *  is not `worktreeStatus` — that conflates "deleted" with "not a git repo". */
       pathExists?: (path: string) => Promise<boolean>
-      worktreeRemove: (path: string, sourceRoot: string) => Promise<{ ok: boolean; error?: string }>
+      /** `left`: refused because of this unsaved work, as the end of a sentence. */
+      worktreeRemove: (path: string, sourceRoot: string) => Promise<{ ok: boolean; error?: string; left?: string }>
       worktreeDiff: (path: string, base?: string) => Promise<WorktreeDiff>
       worktreeCommit: (path: string, message: string) => Promise<{ ok: boolean; sha?: string; error?: string }>
       /** Refused while a lane other than `ownTerminalId` runs in the worktree that has `branch`

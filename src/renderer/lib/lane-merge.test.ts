@@ -12,6 +12,7 @@ function calls(ok = true) {
   }
   return { c, log }
 }
+const clean = { valid: true, changes: 0 }
 const lane = { worktreePath: '/wt', sourceRoot: '/repo', branch: 'operator/abc', terminalId: 't2', laneRunning: true }
 
 describe('mergeLane', () => {
@@ -41,7 +42,19 @@ describe('discardLane', () => {
     expect(log).toEqual(['discard:t2'])
   })
   it('the confirmation names the branch and says the lane is still running', () => {
-    expect(discardConfirmText('operator/abc', true)).toMatch(/operator\/abc.*still running/)
-    expect(discardConfirmText('operator/abc', false)).not.toMatch(/running/)
+    expect(discardConfirmText('operator/abc', true, clean)).toMatch(/operator\/abc.*still running/)
+    expect(discardConfirmText('operator/abc', false, clean)).not.toMatch(/running/)
+  })
+  // Review #6517 U5.
+  it('the confirmation says what the worktree holds that no branch has', () => {
+    const text = (status: Parameters<typeof discardConfirmText>[2]) =>
+      discardConfirmText('b', false, status).replace(/\u00a0/g, ' ').replace('Delete branch b and its worktree? Commits only on that branch are lost.', '').trim()
+    expect(text(clean)).toBe('')
+    expect(text({ valid: true, changes: 1 })).toBe('Also lost: 1 uncommitted file.')
+    expect(text({ valid: true, changes: 3, submoduleCommits: [{ name: 'vendor/lib', commits: 1 }] }))
+      .toBe('Also lost: 3 uncommitted files, and 1 commit in the submodule vendor/lib that is on no remote.')
+    expect(text({ valid: true, changes: 0, submoduleCommits: null })).toBe('Git could not say whether its submodules have commits that are on no remote.')
+    expect(text(null)).toBe('Uncommitted files in it are lost too.')
+    expect(text('unknown')).toBe('Uncommitted files in it are lost too; git could not say whether there are any.')
   })
 })
