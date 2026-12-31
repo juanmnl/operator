@@ -38,9 +38,9 @@ The brief says "Diff tab back with Merge". The Diff tab has no Merge button. It 
 
 **Present, and harmless in my judgement:**
 
-- Temporary folder paths (`/private/tmp/claude-501/…`) are in 5 Artifacts screenshots, 7 terminal recordings (`.bin`) and 2 test fixtures. They hold a user number and a session number, no name. Six files that are already public have such paths.
+- Temporary folder paths (`/private/tmp/claude-501/…`) are in 5 Artifacts screenshots, 7 terminal recordings (`.bin`), 2 test fixtures and 1 test file. They hold a user number and a session number, no name. Six files that are already public have such paths.
 - The 7 recordings show Claude Code's start screen, with a model name and "API Usage Billing". They come from an isolated setup with the dummy key.
-- Names of other projects of the user are in 5 files of the diff. One of the names is already in 19 public files; I did not count the others.
+- Names of three other projects of the user are in 5 files of the diff. All three names are already in public files.
 - 61 commit messages have a claude.ai session link. 305 public ones have one already.
 - The commits carry the author's name and email address, like the public ones.
 
