@@ -19,9 +19,16 @@
 //
 // THE TEXT ARRIVES IN PIECES AND IS REDRAWN. The scanner is fed chunk by chunk and keeps the
 // unfinished line and any unfinished escape sequence between chunks, so an address cut by a chunk
-// boundary is read whole. A row that fills the terminal's width and ends inside an address is
-// joined to the next row before it is read, and so is a row that a TUI wrapped at a space inside
-// an image path. A repaint prints the same address again, and the store keys items by what they
+// boundary is read whole. A row that a TUI wrapped at a space inside an image path is joined to
+// the next row before it is read.
+//
+// AN ADDRESS AT THE RIGHT EDGE MAY CONTINUE ON THE NEXT ROW, OR MAY NOT (Review #6449 K2). Word
+// wrap and a hard wrap look the same from here: `…/pull/123` at the edge, then `in` on the next
+// row. So the address as it stands on its row is ALWAYS listed, and the joined one is listed as
+// well only when there is evidence for it: the row ended at exactly the last column, or it ended
+// within WRAP_SLACK columns of it and the next row's first word looks like more of an address
+// (CONTINUES_ADDRESS_RE). A hard-wrapped address therefore gives two items, the cut one and the
+// whole one; an address is never replaced by a guess. Measured in lane-links-wrap.test.ts. A repaint prints the same address again, and the store keys items by what they
 // point at, so that is the same item seen again.
 //
 // TEXT THAT IS STREAMED IS DRAWN HALF-WRITTEN. Claude Code draws a reply as it arrives: one frame
@@ -61,6 +68,9 @@ const LINK_ROWS_MAX = 8
 /** How far short of the terminal's width a row may end and still count as filled by a wrap. A
  *  TUI wraps inside its own margins, so the last columns can be empty. */
 const WRAP_SLACK = 4
+/** A first word of the next row that prose seldom starts a row with and an address often
+ *  continues with: it holds a path or query character, or a dot before a letter or digit. */
+const CONTINUES_ADDRESS_RE = /[/?&=%#_~]|\.[A-Za-z0-9]/
 /** How much of the text before an address is kept to tell its place. */
 const BEFORE_MAX = 160
 
@@ -151,9 +161,9 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
   /** The tail of the rows before this one, when the last of them filled the width and ended
    *  inside an address: from the start of that address. The next row is joined to it. */
   let pending: string | null = null
-  /** The address at the end of `pending` that was found but not returned yet, because the next
-   *  row may continue it. */
-  let withheld: FoundLink | null = null
+  /** The address `pending` starts with, already returned as it stood on its row. The joined
+   *  text is not returned again when it reads the same. */
+  let listed: string | null = null
   /** The row before was wrapped at a space: the join puts the space back. */
   let pendingSpace = false
   /** The columns the row before left empty. A row wrapped at a space left less room than the
@@ -161,6 +171,8 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
   let pendingRoom = 0
   /** The text before `pending` on the row where it starts. */
   let pendingBefore = ''
+  /** The row that `listed` ended filled the width to the last column. */
+  let pendingExact = false
   /** Addresses returned by `flush` for the line still being read, by where they start. */
   let provisional = new Map<number, string>()
   let out: FoundLink[] = []
@@ -173,8 +185,13 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
 
   /** The links of `text`, where `text` is `pending` joined to a row. */
   const scan = (row: string, final: boolean, mayContinue = true): void => {
-    if (pending !== null && pendingSpace && cellWidth(/^\s*(\S*)/.exec(row)![1]) + 1 <= pendingRoom) pending = null
+    const firstWord = /^\s*(\S*)/.exec(row)![1]
+    if (pending !== null && pendingSpace && cellWidth(firstWord) + 1 <= pendingRoom) pending = null
+    // An address at the end of the row before is read again joined to this row only with evidence
+    // that it continues here.
+    if (pending !== null && listed !== null && !pendingExact && !CONTINUES_ADDRESS_RE.test(firstWord)) pending = null
     const joined = pending !== null
+    const already = joined ? listed : null
     const text = joined ? pending + (pendingSpace ? ' ' : '') + row.replace(/^\s+/, '') : row
     const lead = joined ? pendingBefore : ''
     const links = findLaneLinksInText(text).map((l) => ({ ...l, found: { ...l.found, frame, before: (lead + text.slice(0, l.start)).slice(-BEFORE_MAX) } }))
@@ -189,38 +206,33 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
     // Only in what follows the last complete address: a path that already ended is not open.
     const open = cut && !dangling ? OPEN_PATH_RE.exec(last ? text.slice(last.end) : text) : null
     for (const l of links) {
-      if (final && l === dangling) continue
       const was = provisional.get(l.start)
       const found: FoundLink = final ? l.found : { ...l.found, provisional: true, before: undefined }
       if (final && was !== undefined && was !== l.found.uri && l.found.uri.startsWith(was)) found.replaces = was
-      // The address withheld from the row before, grown by this row or not, is returned once.
-      if (final && joined && withheld && l.start === 0 && l.found.uri !== withheld.uri && l.found.uri.startsWith(withheld.uri) && withheld.provisional) {
-        found.replaces = withheld.uri
-      }
+      // The joined text begins with the address already listed above: not listed twice.
+      if (joined && already !== null && l.start === 0 && l.found.uri === already) continue
       out.push(found)
     }
     if (!final) {
       for (const l of links) provisional.set(l.start, l.found.uri)
       return
     }
-    // The withheld address did not grow and is not at the start of the joined text any more:
-    // return it as it was.
-    if (joined && withheld && !links.some((l) => l.start === 0)) out.push(withheld)
     provisional = new Map()
     if (dangling) {
       pendingBefore = (lead + text.slice(0, dangling.start)).slice(-BEFORE_MAX)
       pending = text.slice(dangling.start, dangling.start + LINE_MAX)
       pendingSpace = false
-      withheld = dangling.found
+      pendingExact = width === cols
+      listed = dangling.found.uri
     } else if (open) {
       pendingBefore = (lead + text.slice(0, text.length - open[1].length)).slice(-BEFORE_MAX)
       pending = open[1].slice(0, LINE_MAX)
       pendingSpace = !filled
       pendingRoom = cols - width
-      withheld = null
+      listed = null
     } else {
       pending = null
-      withheld = null
+      listed = null
     }
   }
 
@@ -236,7 +248,7 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
     if (line || pending !== null) scan(line, true, false)
     line = ''
     pending = null
-    withheld = null
+    listed = null
     if (up) frame++
   }
   const put = (s: string) => {
@@ -360,10 +372,6 @@ export function createOutputScanner(initialCols = 0): OutputScanner {
     flush() {
       out = []
       if (line) scan(line, false)
-      else if (withheld && !withheld.provisional) {
-        withheld = { ...withheld, provisional: true }
-        out.push(withheld)
-      }
       return out
     },
   }

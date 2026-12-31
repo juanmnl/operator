@@ -106,10 +106,28 @@ describe('output that arrives in pieces', () => {
 })
 
 describe('rows wrapped at the terminal width', () => {
-  it('joins a URL that fills the row to its continuation', () => {
+  // Review #6449 K2: the address as it stands on its row is always listed. The joined one is
+  // added only with evidence that the address continues on the next row.
+  it('lists a URL that fills the row to the last column as it stands, and joined to its continuation', () => {
     const row1 = 'x https://example.com/aaaaaaaaaaaaaaaaaa'
     expect(row1.length).toBe(40)
-    expect(scanAll([`${row1}\r\n  bbbb/cccc done\r\n`], 40)).toEqual(['url:https://example.com/aaaaaaaaaaaaaaaaaabbbb/cccc'])
+    expect(scanAll([`${row1}\r\n  bbbb/cccc done\r\n`], 40)).toEqual(['url:https://example.com/aaaaaaaaaaaaaaaaaa', 'url:https://example.com/aaaaaaaaaaaaaaaaaabbbb/cccc'])
+  })
+
+  it('an address near the right edge followed by a word of prose is listed alone, and right', () => {
+    const row1 = 'Fixed, see https://github.com/acme/app/pull/123'
+    for (const cols of [row1.length + 1, row1.length + 4]) {
+      expect(scanAll([`${row1}\r\nin the next release.\r\n`], cols)).toEqual(['url:https://github.com/acme/app/pull/123'])
+      expect(scanAll([`${row1}\r\n  in the next release.\r\n`], cols)).toEqual(['url:https://github.com/acme/app/pull/123'])
+    }
+    // At exactly the last column the row may be a hard wrap: both readings are listed, and the
+    // printed address is one of them.
+    expect(scanAll([`${row1}\r\nin the next release.\r\n`], row1.length)).toEqual(['url:https://github.com/acme/app/pull/123', 'url:https://github.com/acme/app/pull/123in'])
+  })
+
+  it('short of the last column, a next row that looks like more of an address adds the joined one', () => {
+    const row1 = 'x https://example.com/aaaaaaaaaaaaaaaaaa'
+    expect(scanAll([`${row1}\r\n/bbbb?c=1 done\r\n`], 42)).toEqual(['url:https://example.com/aaaaaaaaaaaaaaaaaa', 'url:https://example.com/aaaaaaaaaaaaaaaaaa/bbbb?c=1'])
   })
 
   it('joins an image path over three rows', () => {
