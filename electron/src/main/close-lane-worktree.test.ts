@@ -89,16 +89,18 @@ async function closeLane(done: () => boolean) {
 }
 const toasts = () => (host.querySelector('[data-toast-stack]')?.textContent ?? '').replace(/\u00a0/g, ' ')
 
-it('"Ready for review" counts what the user\'s git setting shows', async () => {
+it('"Ready for review" counts a new file that git is set to hide, and nothing in a clean folder', async () => {
   const turnEnds = async () => {
     for (const phase of ['running', 'waiting']) {
       await act(async () => { (window as unknown as { __mockPhase: (id: string, p: object) => void }).__mockPhase('s-code', { phase, lastActivityAt: new Date().toISOString() }) })
       await settle(700)
     }
   }
+  const file = join(lane, 'only-new.txt')
+  rmSync(file)
   await turnEnds()
   expect(toasts()).not.toContain('Ready for review')
-  writeFileSync(join(lane, 'a.txt'), 'edited\n')
+  writeFileSync(file, 'unsaved work\n')
   await turnEnds()
   expect(toasts()).toContain(`1 change on ${branch}`)
 }, 60_000)

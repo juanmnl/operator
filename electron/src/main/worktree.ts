@@ -377,7 +377,7 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
   }
 }
 
-/** What the project page and the "Ready for review" notice show about a folder. It only informs, so it
+/** What the project page shows about a folder. It only informs, so it
  *  follows the user's settings for `git status`, and it reads nothing outside the folder: a project
  *  below a home folder that is kept in git would otherwise have all of it read, and macOS asks for
  *  access to Documents (Review #6517 U3). Rejects when git does not answer in time. */

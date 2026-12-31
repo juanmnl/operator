@@ -6171,12 +6171,13 @@ export function DashboardView() {
         // Verify changes exist before notifying; key by terminal+timestamp so each idle arrival fires once.
         const key = `${tab.id}-${session.lastActivityAt}`
         if (notifiedRef.current.has(key)) continue
-        window.operator.projectIdentity?.(tab.cwd).then((folder) => {
-          if (!folder.dirty) return
+        // With new files also when the user hides them in git: this is about what the lane left.
+        window.operator.worktreeStatus(tab.cwd).then(({ changes }) => {
+          if (!changes) return
           notifiedRef.current.add(key)
           pushToast({ about: { terminalId: tab.id },
             text: 'Ready for review',
-            detail: `${folder.dirty} change${folder.dirty === 1 ? '' : 's'} on ${tab.worktreeBranch}`,
+            detail: `${changes} change${changes === 1 ? '' : 's'} on ${tab.worktreeBranch}`,
             kind: 'info',
             // Clicking it opens the lane, in its own project (the default click for a lane's toast).
           })
