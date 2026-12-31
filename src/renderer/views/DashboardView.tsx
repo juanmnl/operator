@@ -40,7 +40,7 @@ import { reducePressure, NORMAL_BANNER, bannerVisible, autoSuspendAllowed, banne
 import { MemoryBanner, MEMORY_BANNER_H } from '../components/MemoryBanner'
 import { isWorkPrompt, replyPrefix } from '../../shared/prompt-kind'
 import { findTask } from '../../shared/task-ref'
-import { canDismissDispatch, findDispatch, flipHeld, logRecord, replyRecorded, settleUnreturnedHeld, skipLogged, skippedDirectiveRecord, splitOwed, wakeOrEnded, wasTypedAs, withOutcome, withWholeText } from '../lib/dispatch-outcome'
+import { canDismissDispatch, findDispatch, flipHeld, logDispatched, replyRecorded, settleUnreturnedHeld, skipLogged, skippedDirectiveRecord, splitOwed, wakeOrEnded, wasTypedAs, withOutcome, withWholeText } from '../lib/dispatch-outcome'
 import { endedByBackend } from '../lib/terminal-liveness'
 import { joinReattach } from '../lib/session-reattach'
 import { sidebarSessions, type SidebarEntry } from '../lib/sidebar-sessions'
@@ -2137,7 +2137,7 @@ export function DashboardView() {
 
   const logDispatch = useCallback((projectId: string, rec: DispatchRecord) => {
     setProjects((prev) => prev.map((p) => (p.id === projectId
-      ? { ...p, dispatches: logRecord(p.dispatches, rec) }
+      ? { ...p, dispatches: logDispatched(p.dispatches, rec, p.tasks) }
       : p)))
   }, [])
 

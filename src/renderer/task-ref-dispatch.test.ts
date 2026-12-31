@@ -178,6 +178,13 @@ describe('a bus dispatch whose send failed', () => {
     expect(record('bus-11')).toMatchObject({ outcome: 'sent', taskId, task: long })
     expect(record('bus-11')!.overBus).toBeUndefined()
   })
+
+  it('no longer waits for the person when the lane dispatches the same task again (Review #6540 G4)', async () => {
+    await lose(12)
+    await ask(13, 'operator', 't0', 'code', long)
+    await until(() => record('bus-13'), 'logged')
+    expect([record('bus-12')!.outcome, record('bus-13')!.outcome]).toEqual(['resent', 'sent'])
+  })
 })
 
 describe('a status by ref', () => {

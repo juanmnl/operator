@@ -120,6 +120,8 @@ export function chipForOutcome(outcome: DispatchRecord['outcome']): OutcomeChip 
     // Found unsent at a resume and too old to send: nothing was typed and nothing retries.
     case 'stale':
       return { label: 'not sent · too old when found', tone: 'warn' }
+    case 'resent':
+      return { label: 'not delivered · sent again since', tone: 'muted' }
     default:
       // An outcome from a future version: show it verbatim rather than mislabelling it.
       return { label: String(outcome), tone: 'muted' }
@@ -144,6 +146,21 @@ export function logRecord(records: readonly DispatchRecord[] | undefined, rec: D
   const next = [...(records ?? []), rec]
   let extra = next.filter((d) => !d.overBus === !rec.overBus).length - LOG_CAP
   return extra > 0 ? next.filter((d) => !d.overBus !== !rec.overBus || extra-- <= 0) : next
+}
+
+/** The outcomes of a dispatch that is on its way, or waits for a lane or for the person. */
+const GOING = new Set<DispatchRecord['outcome']>(['sent', 'launched', 'queued', 'pending-approval', 'finishing', 'retiring', 'held'])
+
+/** `records` with the new dispatch `rec`. A failed bus send of the same task, from the same lane to the
+ *  same lane, no longer waits for the person: Retry on it would do the work twice (Review #6540 G4).
+ *  Not a typed one, whose text can still be in that lane's composer. */
+export function logDispatched(records: readonly DispatchRecord[] | undefined, rec: DispatchRecord, tasks: readonly ProjectTask[] | undefined): DispatchRecord[] {
+  // Undefined for a bus record whose task was removed: its first line is not enough to compare.
+  const whole = (d: DispatchRecord) => withWholeText(d, tasks)?.task.trim()
+  const text = GOING.has(rec.outcome) && !rec.replyId ? whole(rec) : undefined
+  const next = text === undefined ? records : records?.map((d) => (d.overBus && d.outcome === 'undelivered'
+    && d.fromRoleId === rec.fromRoleId && d.toRoleId === rec.toRoleId && whole(d) === text ? { ...d, outcome: 'resent' as const } : d))
+  return logRecord(next, rec)
 }
 
 /** A record ready to be delivered again by Operator: with its whole text, which for one sent over the
