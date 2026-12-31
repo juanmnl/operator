@@ -3,8 +3,9 @@ import type { WorkKind, WorkState } from '../../../lib/work-graph'
 // THE WORK TAB'S MARKS. Each state has its own outline, so none is told apart by colour alone:
 // ring with a dot (running), empty ring (waiting), disc (turn ended), disc with a dot beside it
 // (ended, not seen), triangle (needs you), cross (blocked), hollow square (report), hollow square
-// with a dot (report, not seen), solid square (merged), dashed ring (held), upright bar (not
-// delivered). A solid diamond is kept for a merge with a recorded time; nothing draws it yet.
+// with a dot (report, not seen), dashed ring (held), upright bar (not delivered). A merged check
+// has no mark: it is not a fact about the work (lib/work-graph `WorkNode.inBase`), so it is words
+// on the card only.
 //
 // Colours are the `--work-*` tokens, which clear 3:1 on the panel and on the card in every theme
 // (themes/index.test.ts). `faint` draws the same outline in `--fg-muted`: a node outside the
@@ -26,7 +27,6 @@ export function WorkMarkShape({ kind, state, faint = false, ground = 'var(--bg-t
     case 'blocked': return <path d="M-4 -4 4 4M4 -4 -4 4" stroke={c('var(--work-error)')} strokeWidth={2.2} strokeLinecap="round" fill="none" />
     case 'filed': return <rect x={-4} y={-4} width={8} height={8} rx={2} fill={ground} stroke={muted} strokeWidth={1.5} />
     case 'report-unseen': return <><rect x={-4} y={-4} width={8} height={8} rx={2} fill={ground} stroke={fg} strokeWidth={1.5} />{dot}</>
-    case 'merged': return <rect x={-4.5} y={-4.5} width={9} height={9} rx={2} fill={c('var(--work-chain)')} />
     case 'held': return <circle r={4.6} fill={ground} stroke={c('var(--work-warn)')} strokeWidth={1.5} strokeDasharray="2.4 2.2" />
     case 'stopped': return <rect x={-1.25} y={-6} width={2.5} height={12} rx={1} fill={muted} />
   }

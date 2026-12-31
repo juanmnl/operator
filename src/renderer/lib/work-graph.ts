@@ -9,12 +9,12 @@
 // TWO LINKS:
 //   - a report and a task that cites it: `#N` in the task's text, where N is a report of this
 //     project filed before the task. Read from the text when the graph is built.
-//   - a task and its own report: only when the report names its task (`WorkReport.taskId`), or the
-//     task names its report (`WorkTask.reportId`). Nothing records that today, so in version 1 no
-//     such link exists. The fields are optional so that the day they are recorded the links appear
-//     with no change here or in the layout.
+//   - a task and its own report: when the report names its task (`WorkReport.taskId`, recorded
+//     through the task's ref since 2026-12-31), or the task names its report
+//     (`WorkTask.reportId`). Older reports name no task and have the first link only.
 //
-// The same holds for a report's branch, head and merged check: optional, carried to the node.
+// A report's branch, commit, verdict and merged check are optional and carried to the node. The
+// merged check is never the node's state (`WorkNode.inBase`).
 
 /** The tab's name. One place, so it is cheap to change. */
 export const WORK_TAB_LABEL = 'Work'
@@ -54,12 +54,14 @@ export interface WorkReport {
   at: string
   roleId?: string | null
   headline: string
-  /** Later: the task this report answers. */
+  /** The task this report answers, when the lane named one. */
   taskId?: string | null
-  /** Later: the branch the report's work is on, its head, and whether that head is in main. */
+  /** The branch and commit of the lane's own folder when it reported, and whether the project's
+   *  main branch contains that commit (`workMergedHeads`; absent when not asked or not known). */
   branch?: string | null
   head?: string | null
   merged?: boolean | null
+  verdict?: 'pass' | 'changes' | null
 }
 
 /** Why an open lane waits on the user, as the Work tab counts it (lib/work-lanes `laneAsks`). */
@@ -116,7 +118,7 @@ export function laneNotOpen(task: Pick<WorkTask, 'claudeSessionId'>, open: reado
 export type WorkKind = 'task' | 'report' | 'held' | 'stopped'
 export type WorkState =
   | 'running' | 'waiting' | 'ended' | 'unseen' | 'needs-you' | 'blocked'
-  | 'filed' | 'report-unseen' | 'merged'
+  | 'filed' | 'report-unseen'
   | 'held' | 'stopped'
 
 export interface WorkNode {
@@ -145,7 +147,15 @@ export interface WorkNode {
   cites: number[]
   branch?: string
   head?: string
-  merged?: boolean
+  /** A report: is its commit in the project's main branch (`base`)? `'in'` only when the report
+   *  has a branch that is not the base: a lane in the main checkout, and one that has committed
+   *  nothing, are contained from the start, and that says nothing. `'out'` also for work merged
+   *  by squash or rebase. Never the node's state: "not seen" is not replaced by it. */
+  inBase?: 'in' | 'out'
+  base?: string
+  verdict?: 'pass' | 'changes'
+  /** A report: the key of the task it answers, when that task is in the graph. */
+  taskKey?: string
   /** An open task: the open lane that holds it, for its state and for Open lane. Absent when its
    *  lane is not open (`laneClosed`: suspended, or closed), or when several lanes of the role are
    *  open and nothing says which has it (`laneUnknown`). */
@@ -242,6 +252,8 @@ export interface WorkInput {
   coordinator: string
   /** What ended or was filed after this time is "not seen". Null: nothing is. */
   seenThrough: number | null
+  /** The project's main branch, as `workMergedHeads` names it, when the reports carry `merged`. */
+  base?: string
 }
 
 export function buildWorkGraph(i: WorkInput): WorkGraph {
@@ -253,8 +265,17 @@ export function buildWorkGraph(i: WorkInput): WorkGraph {
   const unseen = (ms: number | null) => i.seenThrough !== null && ms !== null && ms > i.seenThrough
 
   // A report names its task, or a task names its report: either way the task knows its report.
-  const ownReport = new Map<string, number>()
-  for (const r of reports.values()) if (r.taskId) ownReport.set(r.taskId, r.id)
+  // A task with several reports (a follow-up round reuses the ref) has the newest, and one from
+  // the task's own role before one from another role: any lane can file under any task's ref.
+  const answers = new Map<string, WorkReport[]>()
+  for (const r of reports.values()) if (r.taskId) answers.set(r.taskId, [...(answers.get(r.taskId) ?? []), r])
+  const ownReport = (t: WorkTask): number | undefined => {
+    const all = answers.get(t.id)
+    if (!all) return undefined
+    const mine = all.filter((r) => r.roleId === t.roleId)
+    return (mine.length ? mine : all).reduce((a, b) => (b.id > a.id ? b : a)).id
+  }
+  const taskIds = new Set(i.tasks.filter((t) => !!t.roleId && lanes.has(t.roleId)).map((t) => t.id))
 
   // Each open task and the open lane that holds it. A lane with several open tasks: which one it
   // is on is not recorded, so the one started last is taken as the one it works on and the others
@@ -288,7 +309,7 @@ export function buildWorkGraph(i: WorkInput): WorkGraph {
     else if (t.status === 'running' && h?.lane && current.get(h.group) === t.id) state = h.lane.asks ? 'needs-you' : BUSY.has(h.lane.phase ?? '') ? 'running' : 'waiting'
     else state = 'waiting'
     if (h?.lane) withTask.add(h.lane.terminalId)
-    const own = t.reportId ?? ownReport.get(t.id)
+    const own = t.reportId ?? ownReport(t)
     nodes.push({
       key: `t:${t.id}`, kind: 'task', state, lane: t.roleId, from: t.fromRoleId && lanes.has(t.fromRoleId) ? t.fromRoleId : null,
       at: new Date(ms).toISOString(), ms, day: dayKey(ms), open: t.status === 'running', title: firstLine(t.text),
@@ -305,9 +326,12 @@ export function buildWorkGraph(i: WorkInput): WorkGraph {
     const ms = at(r.at)
     if (ms === null) continue
     nodes.push({
-      key: `r:${r.id}`, kind: 'report', state: r.merged ? 'merged' : unseen(ms) ? 'report-unseen' : 'filed',
+      key: `r:${r.id}`, kind: 'report', state: unseen(ms) ? 'report-unseen' : 'filed',
       lane: r.roleId!, from: null, at: r.at, ms, day: dayKey(ms), open: false, title: r.headline, reportId: r.id, cites: [],
-      branch: r.branch || undefined, head: r.head || undefined, merged: r.merged ?? undefined,
+      branch: r.branch || undefined, head: r.head || undefined,
+      inBase: r.merged === false ? 'out' : r.merged === true && r.branch && r.branch !== i.base ? 'in' : undefined,
+      base: i.base || undefined, verdict: r.verdict ?? undefined,
+      taskKey: r.taskId && taskIds.has(r.taskId) ? `t:${r.taskId}` : undefined,
     })
   }
   for (const d of i.dispatches) {
@@ -341,7 +365,7 @@ export type WorkLink =
 /** What a node came from, nearest in time first: the reports a task cites; a report's own task. */
 export function cameFrom(g: WorkGraph, node: WorkNode): WorkNode[] {
   if (node.kind === 'task') return node.cites.map((n) => g.byKey.get(reportKey(n))).filter((x): x is WorkNode => !!x).sort((a, b) => b.ms - a.ms)
-  if (node.kind === 'report') return g.nodes.filter((n) => n.kind === 'task' && n.reportId === node.reportId).sort((a, b) => b.ms - a.ms)
+  if (node.kind === 'report') return g.nodes.filter((n) => n.kind === 'task' && (n.reportId === node.reportId || n.key === node.taskKey)).sort((a, b) => b.ms - a.ms)
   return []
 }
 /** What came of a node, nearest in time first: the tasks that cite a report; a task's own report. */
@@ -450,7 +474,7 @@ export function shownWork(nodes: readonly WorkNode[], o: { extra: number; select
 /** The state in words, for the card, the list and a node's name. */
 export const STATE_WORD: Record<WorkState, string> = {
   running: 'Running', waiting: 'Waiting', ended: 'Turn ended', unseen: 'Ended, not seen', 'needs-you': 'Needs you', blocked: 'Blocked',
-  filed: 'Report', 'report-unseen': 'Report, not seen', merged: 'Merged', held: 'Held for approval', stopped: 'Not delivered',
+  filed: 'Report', 'report-unseen': 'Report, not seen', held: 'Held for approval', stopped: 'Not delivered',
 }
 
 /** A node's state in words. A task whose lane was closed before it finished says that, because

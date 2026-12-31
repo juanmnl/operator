@@ -26,6 +26,10 @@ export const WorkCard = forwardRef<HTMLDivElement, {
   const laneName = (id: string | null) => laneOf(id)?.name ?? id ?? ''
   const cited = node.cites.map((n) => graph.byKey.get(reportKey(n))).filter((x): x is WorkNode => !!x)
   const citedBy = node.kind === 'report' ? cameOf(graph, node) : []
+  // The task a report answers, when the lane named one. Reports from before that was recorded
+  // name none and keep the "Cited by" row alone.
+  const forTask = node.taskKey ? graph.byKey.get(node.taskKey) : undefined
+  const base = node.base ? (node.base.startsWith('origin/') ? node.base : `local ${node.base}`) : 'local main'
   const reportId = node.reportId
   // The lane the node names, when it names one; else an open lane of the role.
   const terminalId = node.terminalId ?? (node.laneClosed ? null : lane?.terminalId) ?? null
@@ -63,6 +67,12 @@ export const WorkCard = forwardRef<HTMLDivElement, {
           ) : <span style={{ fontSize: 'var(--text-sm)', color: 'var(--fg-muted)', paddingTop: 'var(--sp-1)' }}>{node.from ? `the ${laneName(node.from)} lane` : 'sender not recorded'}; no report cited as&nbsp;#N</span>}
         </div>
       )}
+      {forTask && (
+        <div style={row}>
+          <span style={labelStyle}>Report for</span>
+          <button className="work-chip" data-work-chip={forTask.key} data-work-card-for title={forTask.title} onClick={() => onSelect(forTask.key)} style={chipStyle}>{clock(forTask.ms)} <span style={{ color: laneTextColor(laneOf(forTask.lane)?.accent) }}>{laneName(forTask.lane)}</span></button>
+        </div>
+      )}
       {node.kind === 'report' && (
         <div style={{ ...row, alignItems: 'flex-start' }}>
           <span style={{ ...labelStyle, paddingTop: 'var(--sp-2)' }}>Cited by</span>
@@ -92,8 +102,18 @@ export const WorkCard = forwardRef<HTMLDivElement, {
         <div style={row}>
           <span style={labelStyle}>Report</span>
           <span style={{ ...MONO, fontSize: 'var(--text-xs)', color: 'var(--fg)' }}>#{reportId}</span>
-          {node.branch && <span data-work-card-branch title={node.branch} style={{ ...MONO, fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node.branch}{node.head ? ` · ${node.head.slice(0, 7)}` : ''}</span>}
-          {node.merged !== undefined && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', whiteSpace: 'nowrap' }}>{node.merged ? 'merged' : 'not merged'}</span>}
+          {node.verdict && <span data-work-card-verdict style={{ fontSize: 'var(--text-xs)', color: 'var(--fg)', whiteSpace: 'nowrap' }}>{node.verdict === 'pass' ? 'Verdict: pass' : 'Verdict: changes'}</span>}
+        </div>
+      )}
+      {/* The branch is the one of the lane's own folder when it reported: a lane that worked in
+          another folder is stamped with its own, so it is not worded as the work's branch. The
+          commit check says where the commit is, never "merged": see lib/work-graph `inBase`. */}
+      {node.kind === 'report' && (node.branch || node.head) && (
+        <div style={row}>
+          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', whiteSpace: 'nowrap' }}>{node.branch ? <>lane folder&rsquo;s&nbsp;branch</> : <>lane folder&rsquo;s&nbsp;commit</>}</span>
+          <span data-work-card-branch title={node.branch ?? node.head} style={{ ...MONO, fontSize: 'var(--text-xs)', color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{[node.branch, node.head?.slice(0, 7)].filter(Boolean).join(' · ')}</span>
+          {node.inBase === 'in' && <span data-work-card-base style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', whiteSpace: 'nowrap' }}>commit in {base}</span>}
+          {node.inBase === 'out' && <span data-work-card-base title="A squash or rebase merge also reads this way" style={{ fontSize: 'var(--text-xs)', color: 'var(--fg-muted)', whiteSpace: 'nowrap' }}>commit not in {base}</span>}
         </div>
       )}
       {note && <div data-work-card-note style={{ fontSize: 'var(--text-sm)', lineHeight: 1.4, color: 'var(--fg-muted)' }}>{note}</div>}

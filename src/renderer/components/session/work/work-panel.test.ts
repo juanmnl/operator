@@ -59,6 +59,10 @@ let heads: Record<string, ReportHeadline[]>
 let full: Record<string, Record<number, ArtifactReport>>
 let reads: Array<[string, number | undefined]>
 let failing: boolean
+let asked: Array<[string, string[]]>
+let inMain: { base?: string; merged: Record<string, boolean>; error?: string }
+let answer: ((ids: string[]) => { base?: string; merged: Record<string, boolean>; error?: string }) | null
+const HEAD_A = `4c1d0aa${'9'.repeat(33)}`, HEAD_B = `91be7f3${'0'.repeat(33)}`
 let opened: string[]
 let clock: number
 let api: WorkApi
@@ -142,10 +146,11 @@ beforeEach(() => {
   root = createRoot(host)
   heads = { p1: HEADS, p2: [] }
   full = { p1: { 415: { id: 415, at: at(10, 47), terminalId: 't9', projectId: 'p1', roleId: 'code', summary: 'The list is keyed by lane\nIt keeps its place across a restart.', artifacts: JSON.stringify([{ name: 'result.md', content: 'Checked in both themes.' }]) } } }
-  reads = []; failing = false; opened = []; clock = Date.parse(at(12))
+  reads = []; failing = false; opened = []; asked = []; inMain = { merged: {} }; answer = null; clock = Date.parse(at(12))
   api = {
     workReportHeadlines: async (projectId, limit) => { reads.push([projectId, limit]); if (failing) throw new Error('store closed'); return heads[projectId] ?? [] },
     workReport: async (projectId, id) => full[projectId]?.[id] ?? null,
+    workMergedHeads: async (projectId, ids) => { asked.push([projectId, ids]); return answer ? answer(ids) : inMain },
   }
   fakeLayout()
 })
@@ -418,6 +423,44 @@ describe('a lane that waits on the user', () => {
     await click(viewTab('list'))
     await click(filterTab('needs'))
     expect([$$('[data-work-row]').length, $('[data-work-none]'), $('[data-work-asking]') !== null]).toEqual([0, null, true])
+  })
+})
+
+describe('which commits are in main', () => {
+  it('asks after the reports are read, 1,000 commits a call; false reads "commit not in local main" with the squash note; an error, a rejection and a missing commit say nothing', async () => {
+    const id = (n: number) => n.toString(16).padStart(40, '0')
+    heads.p1 = Array.from({ length: 2300 }, (_, k) => head(5000 - k, { at: at(10, 0, 29), roleId: 'code', branch: `operator/b${k}`, head: id(k) }))
+    heads.p1[0] = { ...heads.p1[0], at: at(11, 0) }; heads.p1[1] = { ...heads.p1[1], at: at(11, 1) }; heads.p1[2] = { ...heads.p1[2], at: at(11, 2) }
+    heads.p1.push(head(100, { at: at(11, 3) }), head(101, { at: at(11, 4), branch: 'operator/old', head: id(2) }))
+    // First 1,000: #5000 not in main, #4999 missing from the repository. Second 1,000: git did not answer. Third: thrown.
+    answer = (ids) => { const k = asked.length; if (k === 3) throw new Error('closed'); return k === 2 ? { merged: { [ids[0]]: true }, error: 'git: timed out' } : { base: 'main', merged: Object.fromEntries(ids.filter((h) => h !== id(1)).map((h) => [h, h !== id(0)])) } }
+    await mount()
+    await settle(); await settle()
+    expect(asked.map(([p, ids]) => [p, ids.length])).toEqual([['p1', 1000], ['p1', 1000], ['p1', 300]])
+    expect(new Set(asked.flatMap(([, ids]) => ids)).size).toBe(2300)
+    const says = async (n: number) => { await click(node(`r:${n}`)); const el = $('[data-work-card-base]'); return el ? [el.textContent, el.getAttribute('title')] : null }
+    expect(await says(5000)).toEqual(['commit not in local main', 'A squash or rebase merge also reads this way'])
+    expect(await says(4999)).toBeNull()
+    expect(await says(4998)).toEqual(['commit in local main', null])
+    expect(await says(101)).toEqual(['commit in local main', null])
+    expect(await says(100)).toBeNull()
+    expect($('[data-work-card-branch]')).toBeNull()
+  })
+
+  it('is not asked while the window is hidden, and is asked when it is shown; old reports with no commit ask nothing', async () => {
+    let hidden = true
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    saved.push(() => { delete (document as unknown as Record<string, unknown>).hidden })
+    heads.p1 = [head(415, { at: at(10, 47), branch: 'operator/x', head: HEAD_A })]
+    await mount()
+    expect([reads.length, asked.length]).toEqual([0, 0])
+    hidden = false
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) }); await settle()
+    expect(asked).toEqual([['p1', [HEAD_A]]])
+    // A new report is read: asked again. Reports without a commit: nothing to ask.
+    heads.p1 = HEADS
+    await change((s) => ({ ...s, rev: { ...s.rev, p1: 416 } }))
+    expect(asked).toHaveLength(1)
   })
 })
 
@@ -934,12 +977,14 @@ describe('the keyboard', () => {
 })
 
 describe('the data that is not recorded yet', () => {
-  it('a report that names its task: the run down the column, the whole chain, the report on the card, the branch and merged', async () => {
-    heads.p1 = [head(415, { at: at(10, 47), headline: 'The list is keyed by lane', taskId: 't2', branch: 'operator/list-key', head: '4c1d0aa9f', merged: true }), head(412, { at: at(9, 31), roleId: 'research', headline: 'The collector drops the key on restart', taskId: 't1', merged: false })]
+  it('a report that names its task: the run down the column, the whole chain, the report on the card, the branch and the commit check', async () => {
+    heads.p1 = [head(415, { at: at(10, 47), headline: 'The list is keyed by lane', taskId: 't2', branch: 'operator/list-key', head: HEAD_A, verdict: 'pass' }), head(412, { at: at(9, 31), roleId: 'research', headline: 'The collector drops the key on restart', taskId: 't1', branch: 'main', head: HEAD_B })]
+    inMain = { base: 'main', merged: { [HEAD_A]: true, [HEAD_B]: true } }
     await mount({ width: 603 })
     const before = tops()
     expect($$('[data-work-run]').map((el) => el.dataset.workRun)).toEqual(['t:t1', 't:t2'])
-    expect([node('r:415').dataset.workState, node('r:412').dataset.workState]).toEqual(['merged', 'filed'])
+    // In main is not a state: both are reports, and one filed after the last look would stay "not seen".
+    expect([node('r:415').dataset.workState, node('r:412').dataset.workState]).toEqual(['filed', 'filed'])
     await click(node('t:t2'))
     // t1 → #412 → t2 → #415 → t3 and t4.
     expect($$('[data-work-node]').filter((el) => !el.dataset.workFaint)).toHaveLength(6)
@@ -950,8 +995,15 @@ describe('the data that is not recorded yet', () => {
     await click($('[data-work-report-back]'))
     await click(node('r:415'))
     expect($('[data-work-card-branch]')!.textContent).toBe('operator/list-key · 4c1d0aa')
-    expect(card()!.textContent).toContain('merged')
-    expect($('[data-work-card-state]')!.textContent).toBe('Merged')
+    expect($('[data-work-card-branch]')!.parentElement!.textContent).toBe('lane folder\u2019s\u00a0branchoperator/list-key · 4c1d0aacommit in local main')
+    expect([$('[data-work-card-state]')!.textContent, $('[data-work-card-verdict]')!.textContent, card()!.textContent!.toLowerCase().includes('merged')]).toEqual(['Report', 'Verdict: pass', false])
+    // "Report for" is the task the report names; the #N citations stay in "Cited by".
+    expect($('[data-work-card-for]')!.dataset.workChip).toBe('t:t2')
+    // A report from the main checkout is in main from the start: nothing is said.
+    await click(node('r:412'))
+    expect([$('[data-work-card-branch]')!.textContent, $('[data-work-card-base]')]).toEqual(['main · 91be7f3', null])
+    await click($('[data-work-card-for]'))
+    expect(card()!.dataset.workCard).toBe('t:t1')
     // The rows are where they were without those fields.
     heads.p1 = HEADS
     await change((s) => ({ ...s, rev: { ...s.rev, p1: 416 } }))

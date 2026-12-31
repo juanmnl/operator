@@ -32,11 +32,14 @@ import { MONO, btnStyle } from './styles'
 export interface WorkApi {
   workReportHeadlines?: (projectId: string, limit?: number) => Promise<ReportHeadline[]>
   workReport?: (projectId: string, id: number) => Promise<ArtifactReport | null>
+  workMergedHeads?: (projectId: string, heads: string[]) => Promise<{ base?: string; merged: Record<string, boolean>; error?: string }>
 }
 
 type View = 'graph' | 'list'
 interface Prefs { view: View; filter: WorkFilter }
 const PREFS_KEY = (projectId: string) => `operator.work.${projectId}`
+/** Commits per `workMergedHeads` call: main's own limit (worktree.ts `MERGED_MAX_HEADS`). */
+export const MERGED_STEP = 1000
 const SEEN_KEY = (projectId: string) => `operator.work.seen.${projectId}`
 const DEFAULT_PREFS: Prefs = { view: 'graph', filter: 'all' }
 function loadPrefs(projectId: string): Prefs {
@@ -143,8 +146,41 @@ export function WorkPanel({ projectId, laneKey, coordinator, lanes, tasks, dispa
     return () => { alive = false }
   }, [projectId, reportsRev, ui.limit, again, bridge])
 
+  // WHICH REPORTS' COMMITS ARE IN THE PROJECT'S MAIN BRANCH. Asked of main (one git call there
+  // per 1,000 commits) after each read of the reports, so only while the tab is shown, and not
+  // while the window is hidden. Main drops ids past 1,000 without a sign, so they are sent 1,000
+  // at a time. A commit the repository does not have is left out of the answer, and a call that
+  // fails or answers `error` adds nothing: those reports say nothing about main.
+  const [inMain, setInMain] = useState<{ projectId: string; base?: string; of: Record<string, boolean> }>({ projectId, of: {} })
+  useEffect(() => {
+    const ask = bridge.workMergedHeads
+    const ids = [...new Set(reports.rows.map((r) => r.head).filter((h): h is string => !!h))]
+    if (!ask || reports.status !== 'ok' || !ids.length) return
+    let alive = true
+    const run = async () => {
+      const of: Record<string, boolean> = {}
+      let base: string | undefined
+      for (let k = 0; k < ids.length && alive; k += MERGED_STEP) {
+        const r = await ask(projectId, ids.slice(k, k + MERGED_STEP)).catch(() => null)
+        if (!r || r.error) continue
+        base = base ?? r.base
+        for (const [id, v] of Object.entries(r.merged ?? {})) if (typeof v === 'boolean') of[id] = v
+      }
+      if (alive) setInMain({ projectId, base, of })
+    }
+    if (typeof document !== 'undefined' && document.hidden) {
+      const onShow = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', onShow); void run() } }
+      document.addEventListener('visibilitychange', onShow)
+      return () => { alive = false; document.removeEventListener('visibilitychange', onShow) }
+    }
+    void run()
+    return () => { alive = false }
+  }, [projectId, reports.rows, reports.status, bridge])
+  const checked = inMain.projectId === projectId ? inMain : null
+  const reportRows = useMemo(() => (checked ? reports.rows.map((r) => (r.head && r.head in checked.of ? { ...r, merged: checked.of[r.head] } : r)) : reports.rows), [reports.rows, checked])
+
   // --- the graph --------------------------------------------------------------------------------
-  const graph = useMemo(() => buildWorkGraph({ tasks, dispatches, reports: reports.rows, lanes, coordinator, seenThrough }), [tasks, dispatches, reports.rows, lanes, coordinator, seenThrough])
+  const graph = useMemo(() => buildWorkGraph({ tasks, dispatches, reports: reportRows, lanes, coordinator, seenThrough, base: checked?.base }), [tasks, dispatches, reportRows, lanes, coordinator, seenThrough, checked])
   const days = useMemo(() => shownWork(graph.nodes, { extra: ui.extra, selected: ui.selected, allOpen: ui.allOpen }), [graph, ui.extra, ui.selected, ui.allOpen])
   const nodes = days.nodes
   // An earlier day was asked for and the reports fetched do not reach it: fetch more.

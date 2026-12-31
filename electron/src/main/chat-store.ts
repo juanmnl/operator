@@ -654,17 +654,21 @@ export class ArtifactStore {
 
   /** The newest `limit` reports of ONE project, newest first, without their text: the Work tab's
    *  read. The summary is cut in SQL, so a long report costs what a short one does, and the
-   *  artifacts column is not read at all. No project, no rows: the store holds every project's. */
+   *  artifacts column is not read at all. The task is read through its ref (`REPORT_TASK`);
+   *  branch, head and verdict are present only when recorded. No project, no rows: the store holds every project's. */
   listReportHeadlines(projectId: string, limit: number): ReportHeadline[] {
     if (!projectId) return []
     const rows = this.db.prepare(
-      `SELECT id, at, role_id, task_id, substr(summary, 1, 600) AS head
+      `SELECT id, at, role_id, ${REPORT_TASK}, branch, head, verdict, substr(summary, 1, 600) AS lead
          FROM reports WHERE project_id = ? ORDER BY id DESC LIMIT ?`,
     ).all(projectId, Math.max(1, Math.min(5000, Math.floor(limit) || 600))) as Array<Record<string, unknown>>
     return rows.map((r) => ({
       id: Number(r.id), at: String(r.at),
       roleId: (r.role_id as string) ?? undefined, taskId: (r.task_id as string) ?? undefined,
-      headline: headlineOf(String(r.head ?? '')),
+      headline: headlineOf(String(r.lead ?? '')),
+      ...(typeof r.branch === 'string' && r.branch ? { branch: r.branch } : {}),
+      ...(typeof r.head === 'string' && r.head ? { head: r.head } : {}),
+      ...(r.verdict === 'pass' || r.verdict === 'changes' ? { verdict: r.verdict } : {}),
     }))
   }
 

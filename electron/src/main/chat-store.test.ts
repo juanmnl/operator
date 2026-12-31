@@ -674,7 +674,12 @@ describe('ArtifactStore — report headlines for the Work tab', () => {
     expect(rows[0].headline).toHaveLength(200)
     expect(JSON.stringify(rows)).not.toContain('ARTIFACT-TEXT')
     expect(Object.keys(rows[0]).sort()).toEqual(['at', 'headline', 'id', 'roleId', 'taskId'])
-    expect(s.listReportHeadlines('p1', 1).map((r) => r.id)).toEqual([3])
+    // Branch, commit and verdict are there when recorded, and the headline is still the summary's first line.
+    s.insertReport('2026-12-30T09:40:00.000Z', 't5', 'p1', 'review', null, 'HOLD\nrest', '[]', null, { branch: 'operator/x', head: 'c'.repeat(40) }, 'changes')
+    const stamped = s.listReportHeadlines('p1', 1)[0]
+    expect(Object.keys(stamped).sort()).toEqual(['at', 'branch', 'head', 'headline', 'id', 'roleId', 'taskId', 'verdict'])
+    expect([stamped.headline, stamped.branch, stamped.head, stamped.verdict]).toEqual(['HOLD', 'operator/x', 'c'.repeat(40), 'changes'])
+    expect(s.listReportHeadlines('p1', 2).map((r) => r.id)).toEqual([5, 3])
     expect(s.listReportHeadlines('', 10)).toEqual([])
     expect(s.listReportHeadlines('p9', 10)).toEqual([])
     s.close()

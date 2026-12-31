@@ -139,7 +139,7 @@ describe('citations', () => {
 })
 
 describe('needsYou and isLive, the two rules', () => {
-  const all: WorkState[] = ['running', 'waiting', 'ended', 'unseen', 'needs-you', 'blocked', 'filed', 'report-unseen', 'merged', 'held', 'stopped']
+  const all: WorkState[] = ['running', 'waiting', 'ended', 'unseen', 'needs-you', 'blocked', 'filed', 'report-unseen', 'held', 'stopped']
   it('Needs you counts a lane that asks, a blocked task and a dispatch held for approval', () => {
     expect(all.filter((state) => needsYou({ state }))).toEqual(['needs-you', 'blocked', 'held'])
   })
@@ -212,11 +212,25 @@ describe('the chain of a node', () => {
 })
 
 describe('a report\'s later fields', () => {
-  it('branch, head and merged are carried when present, and a merged report says so', () => {
-    const g = graph({ reports: [report(1, { branch: 'operator/x', head: '4c1d0aa', merged: true }), report(2, { branch: 'operator/y', head: '91be7f3', merged: false }), report(3)], seenThrough: 0 })
-    expect(g.nodes.map((n) => [n.state, n.branch, n.head, n.merged])).toEqual([
-      ['merged', 'operator/x', '4c1d0aa', true], ['report-unseen', 'operator/y', '91be7f3', false], ['report-unseen', undefined, undefined, undefined],
+  it('branch, head and verdict are carried; the commit check is words beside the branch and never the state', () => {
+    const g = graph({ base: 'main', seenThrough: 0, reports: [
+      report(1, { branch: 'operator/x', head: '4c1d0aa', merged: true, verdict: 'pass' }), report(2, { branch: 'operator/y', head: '91be7f3', merged: false }), report(3),
+      report(4, { branch: 'main', head: '77aa001', merged: true }), report(5, { head: '77aa002', merged: true }), report(6, { head: '77aa003', merged: false }), report(7, { branch: 'operator/z', head: '77aa004' }),
+    ] })
+    expect(g.nodes.map((n) => [n.state, n.branch, n.inBase, n.verdict])).toEqual([
+      ['report-unseen', 'operator/x', 'in', 'pass'], ['report-unseen', 'operator/y', 'out', undefined], ['report-unseen', undefined, undefined, undefined],
+      // True for the base branch itself, and with no branch: a lane in the main checkout, a lane with no commits.
+      ['report-unseen', 'main', undefined, undefined], ['report-unseen', undefined, undefined, undefined], ['report-unseen', undefined, 'out', undefined],
+      // Not asked, missing, or an error.
+      ['report-unseen', 'operator/z', undefined, undefined],
     ])
+  })
+
+  it('a task with several reports has the newest of its own role; each report names its task', () => {
+    const g = graph({ tasks: [task('a', {})], reports: [report(12, { roleId: 'review', taskId: 'a' }), report(11, { taskId: 'a' }), report(10, { taskId: 'a' }), report(9, { taskId: 'gone' })] })
+    expect(g.byKey.get('t:a')!.reportId).toBe(11)
+    expect([12, 11, 10, 9].map((n) => g.byKey.get(`r:${n}`)!.taskKey)).toEqual(['t:a', 't:a', 't:a', undefined])
+    expect(cameFrom(g, g.byKey.get('r:10')!).map((n) => n.key)).toEqual(['t:a'])
   })
 })
 

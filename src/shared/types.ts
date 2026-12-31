@@ -1431,8 +1431,9 @@ export interface ArtifactReport {
 }
 
 /** A report without its text, for the Work tab (lib/work-graph). `headline` is the first line of
- *  the summary that has text, cut at 200 characters. No artifact text. `branch`, `head` and
- *  `merged` are not recorded yet; they are here so that recording them changes no caller. */
+ *  the summary that has text, cut at 200 characters. No artifact text. `branch`, `head` (the
+ *  full commit id) and `verdict` are present when recorded (reports since 2026-12-31). `merged`
+ *  is not stored: the Work tab fills it from `workMergedHeads`. */
 export interface ReportHeadline {
   id: number
   at: string
@@ -1441,6 +1442,7 @@ export interface ReportHeadline {
   headline: string
   branch?: string | null
   head?: string | null
+  verdict?: 'pass' | 'changes' | null
   merged?: boolean | null
 }
 
