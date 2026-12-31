@@ -275,6 +275,39 @@ describe('a submodule whose remote has a release tag on no branch', () => {
   })
 })
 
+describe('a commit that only the log of HEAD names (Review #6544 W6)', () => {
+  const counted = async () => (await facts()).submoduleCommits
+  const mine = [{ name: 'vendor/lib', commits: 1 }]
+  beforeEach(() => {
+    writeFileSync(join(sub, 's.txt'), 'mine\n')
+    git(sub, 'commit', '-qam', 'mine')
+    git(lane, 'commit', '-qam', 'point at it')
+  })
+
+  it('counts after the lane moved to another commit, and to a new branch with and without a commit', async () => {
+    git(sub, 'checkout', '-q', '--orphan', 'new')
+    expect(await counted()).toEqual(mine)
+    git(sub, 'commit', '-qm', 'new')
+    expect(await counted()).toEqual([{ name: 'vendor/lib', commits: 2 }])
+    git(sub, 'checkout', '-q', '--detach', 'origin/main')
+    git(sub, 'branch', '-qD', 'new')
+    expect(await counted()).toEqual(mine)
+  })
+
+  it('does not count once it was pushed, when an amend replaced it, or when git deleted it', async () => {
+    const first = git(sub, 'rev-parse', 'HEAD')
+    git(sub, 'commit', '-q', '--amend', '-m', 'better')
+    git(sub, 'push', '-q', 'origin', 'HEAD:main')
+    git(sub, 'checkout', '-q', '--detach', 'origin/main~1')
+    expect(await counted()).toEqual([])
+    git(sub, 'checkout', '-q', first)
+    git(sub, 'checkout', '-q', 'origin/main')
+    expect(await counted()).toEqual(mine)
+    rmSync(join(git(sub, 'rev-parse', '--absolute-git-dir'), 'objects', first.slice(0, 2), first.slice(2)))
+    expect(await counted()).toEqual([])
+  })
+})
+
 // `git submodule add` writes no checkout line, so the first one in the log is the lane's own (Review #6544 W1).
 describe('a submodule that the lane added itself', () => {
   let url: string

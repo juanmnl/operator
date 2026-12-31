@@ -968,10 +968,31 @@ async function collectUnpushed(holder: string, top: string, at: string | undefin
   }
 }
 
+/** The commits HEAD was at when it was moved away without a branch: `git checkout <other>` on a detached
+ *  HEAD, or a switch to a new branch without a commit (`unborn` when it still has none). Only HEAD's log
+ *  names them, and the lane may have committed a pointer to one (Review #6544 W6). Commits that an amend,
+ *  a rebase or a reset replaced are not listed: the lane replaced those on purpose. */
+async function leftWithoutBranch(repo: string, unborn: boolean): Promise<string[]> {
+  const log = await readFile(join(repo, 'logs', 'HEAD'), 'utf8').catch(() => '')
+  const left = new Set<string>()
+  let at: string | undefined
+  for (const line of log.split('\n')) {
+    const m = /^([0-9a-f]+) ([0-9a-f]+) .*?\t(.*)$/.exec(line)
+    if (!m) continue
+    if (at && (/^0+$/.test(m[1]) || m[3].startsWith(`checkout: moving from ${m[1]} to `))) left.add(at)
+    at = m[2]
+  }
+  if (at && unborn) left.add(at)
+  if (!left.size) return []
+  // Git deletes such a commit after some time, and refuses a question that names one it does not have.
+  return (await diffGit(repo, ['--git-dir=.', 'rev-list', '--ignore-missing', '--no-walk', ...left, '--'])).split('\n').filter(Boolean)
+}
+
 /** How many commits a repository has that no remote branch and none of `fromRemote` contains. */
 async function ownCommits(repo: string, fromRemote: readonly string[]): Promise<number> {
+  const unborn = await noCommitYet(repo)
   // `--all` includes the stash; HEAD is named because it is usually detached.
-  const from = await noCommitYet(repo) ? ['--all'] : ['HEAD', '--all']
+  const from = [...(unborn ? [] : ['HEAD']), '--all', ...await leftWithoutBranch(repo, unborn)]
   const count = (await diffGit(repo, ['--git-dir=.', 'rev-list', '--count', ...from, '--not', '--remotes', ...new Set(fromRemote)])).trim()
   if (!/^\d+$/.test(count)) throw new Error(`git gave no number of commits for ${repo}`)
   return Number(count)
