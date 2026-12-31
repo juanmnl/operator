@@ -87,6 +87,9 @@ export interface WorkNode {
   ms: number
   /** Local day, `YYYY-MM-DD`. */
   day: string
+  /** A task handed to a lane and not finished, or a dispatch waiting for approval. It does not
+   *  change while the lane goes from one turn to the next, which is why the titles rule reads it. */
+  open: boolean
   /** The first line of the task, or the report's headline. */
   title: string
   /** A report's own number; a task's own report, when that is recorded. */
@@ -158,9 +161,11 @@ export function needsYou(node: Pick<WorkNode, 'state'>): boolean {
 }
 
 /** IS THIS NODE LIVE? Live rows are the ones titled in the graph when there is no room for a
- *  title beside every row (lib/work-graph-layout). One rule, in one place. */
-export function isLive(node: Pick<WorkNode, 'state'>): boolean {
-  return node.state === 'running' || node.state === 'needs-you' || node.state === 'blocked' || node.state === 'held'
+ *  title beside every row (lib/work-graph-layout). One rule, in one place: work that is open.
+ *  That is a task in the states running, needs you and blocked, a task its lane holds between two
+ *  turns (drawn waiting), and a dispatch held for approval. Not a queued task. */
+export function isLive(node: Pick<WorkNode, 'open'>): boolean {
+  return node.open
 }
 
 const BUSY = new Set(['running', 'compacting'])
@@ -212,7 +217,7 @@ export function buildWorkGraph(i: WorkInput): WorkGraph {
     const own = t.reportId ?? ownReport.get(t.id)
     nodes.push({
       key: `t:${t.id}`, kind: 'task', state, lane: t.roleId, from: t.fromRoleId && lanes.has(t.fromRoleId) ? t.fromRoleId : null,
-      at: new Date(ms).toISOString(), ms, day: dayKey(ms), title: firstLine(t.text),
+      at: new Date(ms).toISOString(), ms, day: dayKey(ms), open: t.status === 'running', title: firstLine(t.text),
       reportId: own !== undefined && reports.has(own) ? own : undefined,
       cites: citedIn(t.text).filter((n) => { const r = reports.get(n); return !!r && (at(r.at) ?? Infinity) <= ms && n !== own }).sort((a, b) => a - b),
     })
@@ -222,7 +227,7 @@ export function buildWorkGraph(i: WorkInput): WorkGraph {
     if (ms === null) continue
     nodes.push({
       key: `r:${r.id}`, kind: 'report', state: r.merged ? 'merged' : unseen(ms) ? 'report-unseen' : 'filed',
-      lane: r.roleId!, from: null, at: r.at, ms, day: dayKey(ms), title: r.headline, reportId: r.id, cites: [],
+      lane: r.roleId!, from: null, at: r.at, ms, day: dayKey(ms), open: false, title: r.headline, reportId: r.id, cites: [],
       branch: r.branch || undefined, head: r.head || undefined, merged: r.merged ?? undefined,
     })
   }
@@ -235,7 +240,7 @@ export function buildWorkGraph(i: WorkInput): WorkGraph {
     const from = d.fromRoleId && lanes.has(d.fromRoleId) ? d.fromRoleId : null
     // A dispatch to a role the project does not have is drawn in its sender's column.
     const lane = d.toRoleId && lanes.has(d.toRoleId) ? d.toRoleId : from ?? i.coordinator
-    nodes.push({ key: `d:${d.id}`, kind: held ? 'held' : 'stopped', state: held ? 'held' : 'stopped', lane, from, at: d.at, ms, day: dayKey(ms), title: firstLine(d.task), cites: [] })
+    nodes.push({ key: `d:${d.id}`, kind: held ? 'held' : 'stopped', state: held ? 'held' : 'stopped', lane, from, at: d.at, ms, day: dayKey(ms), open: held, title: firstLine(d.task), cites: [] })
   }
   // By time; at the same instant a report before the task that may cite it, then by key, so the
   // order never depends on the order of the inputs.

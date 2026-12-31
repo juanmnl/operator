@@ -141,8 +141,16 @@ describe('needsYou and isLive, the two rules', () => {
   it('Needs you counts a lane that asks, a blocked task and a dispatch held for approval', () => {
     expect(all.filter((state) => needsYou({ state }))).toEqual(['needs-you', 'blocked', 'held'])
   })
-  it('live rows are running, needs you, blocked and held', () => {
-    expect(all.filter((state) => isLive({ state }))).toEqual(['running', 'needs-you', 'blocked', 'held'])
+  it('live rows are open work: a task handed to a lane and not finished, and a held dispatch', () => {
+    const lanes = LANES.map((l) => (l.roleId === 'research' ? { ...l, phase: 'asking', needsYou: true } : l))
+    const g = graph({ lanes, tasks: [
+      task('run', { status: 'running' }), task('ask', { status: 'running', roleId: 'research' }), task('blocked', { status: 'running', roleId: 'review', blockedAt: iso(30, 9) }),
+      task('between', { status: 'running', roleId: 'operator' }), task('queued', { status: 'queued' }), task('done', {}),
+    ], reports: [report(1)], dispatches: [
+      { id: 'h', at: iso(30, 11), fromRoleId: 'review', toRoleId: 'code', task: 'x', outcome: 'pending-approval' },
+      { id: 'u', at: iso(30, 11), fromRoleId: 'review', toRoleId: 'code', task: 'x', outcome: 'undelivered' },
+    ] })
+    expect(g.nodes.filter(isLive).map((n) => `${n.key} ${n.state}`).sort()).toEqual(['d:h held', 't:ask needs-you', 't:between waiting', 't:blocked blocked', 't:run running'])
   })
 })
 
