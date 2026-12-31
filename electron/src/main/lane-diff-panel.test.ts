@@ -120,6 +120,17 @@ describe('the Diff tab on a real worktree', () => {
     expect(rows()).toEqual(['node_modules/ ?? 1,100 files', 'src/mine.ts ?? +1'])
   })
 
+  it('Review says that a commit adds the new files git is set to hide, and it does (Review #6495 D3)', async () => {
+    execFileSync('git', ['config', 'status.showUntrackedFiles', 'no'], { cwd: dir })
+    writeFileSync(join(dir, 'a.txt'), 'changed\n')
+    writeFileSync(join(dir, 'hidden.txt'), 'new\n')
+    await review({ baseBranch: undefined })
+    expect(rows()).toEqual(['a.txt M +1 −1'])
+    expect(one('[data-new-hidden]')).toBe('New files are not listed, because git is set to hide them\u00a0here. A commit adds them\u00a0too.')
+    await commitAll(dir, 'work')
+    expect(execFileSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim().split('\n')).toEqual(['a.txt', 'hidden.txt'])
+  })
+
   it('says that a committed change was taken back and that this is not committed', async () => {
     writeFileSync(join(dir, 'a.txt'), 'changed\n')
     await commitAll(dir, 'work')

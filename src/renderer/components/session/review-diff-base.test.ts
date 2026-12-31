@@ -108,6 +108,20 @@ describe('Review when the diff cannot be read (Review #6475 M2)', () => {
     }
   })
 
+  it('shows the failure of the diff while the status has not answered, and does not say "Nothing to commit" (Review #6495 D2)', async () => {
+    let fail = (_e: Error) => {}
+    answerWith(async () => ({ files: [], diff: '', error: 'git took longer than 30 seconds' }))
+    Object.assign((window as unknown as { operator: object }).operator, { worktreeStatus: () => new Promise((_, reject) => { fail = reject }) })
+    await render('main')
+    const field = () => host.querySelector('input')!.placeholder
+    expect(host.querySelector('[data-read-error]')?.textContent).toBe('The changes could not be read: git took longer than 30 seconds')
+    expect(says()).not.toMatch(/oading/)
+    expect(field()).toBe('Reading what is not committed…')
+    await act(async () => { fail(new Error('git took longer than 30 seconds')) })
+    expect(field()).toBe('Git did not say what is not committed')
+    expect([...host.querySelectorAll('button')].find((b) => b.textContent === 'Commit')!.disabled).toBe(true)
+  })
+
   it('names a missing repository, and offers nothing to do with it', async () => {
     answerWith(async () => ({ files: [], diff: '', noRepo: true }))
     await render('main')
@@ -119,7 +133,7 @@ describe('Review when the diff cannot be read (Review #6475 M2)', () => {
     answerWith(async () => ({ files: [], diff: '', changedBack: 2, newHidden: 'setting' }))
     await render('main')
     expect(host.querySelector('[data-changed-back]')?.textContent).toBe('Committed changes to 2 files were taken back, and that is not committed\u00a0yet.')
-    expect(host.querySelector('[data-new-hidden]')?.textContent).toBe('New files are not listed, because git is set to hide them\u00a0here.')
+    expect(host.querySelector('[data-new-hidden]')?.textContent).toBe('New files are not listed, because git is set to hide them\u00a0here. A commit adds them\u00a0too.')
   })
 
   it('the header counts the same files as the bar', async () => {
