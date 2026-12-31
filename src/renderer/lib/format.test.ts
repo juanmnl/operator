@@ -100,18 +100,54 @@ describe('isInjectedTurn', () => {
 })
 
 describe('tildePath', () => {
-  it('collapses the macOS and Linux home dirs', () => {
-    expect(tildePath('/Users/jane/Developer/operator')).toBe('~/Developer/operator')
-    expect(tildePath('/home/jane/src/app')).toBe('~/src/app')
+  const HOME = '/Users/jane'
+
+  it('shows the home folder and what is under it with ~', () => {
+    expect(tildePath('/Users/jane', HOME)).toBe('~')
+    expect(tildePath('/Users/jane/', HOME)).toBe('~/')
+    expect(tildePath('/Users/jane/Developer/operator', HOME)).toBe('~/Developer/operator')
   })
 
-  it('collapses the home dir itself, with no trailing slash left behind', () => {
-    expect(tildePath('/Users/jane')).toBe('~')
+  it('leaves every other path as it is', () => {
+    for (const path of [
+      '/Users/Shared/artifacts-test', '/Users/Shared', '/Users/john/app', '/Users',
+      '/Users/janet/app', '/Users/janet', '/Users/jane.old/app', '/Users/Jane2',
+      '/private/tmp/x', '/opt/tools/repo', '/Volumes/disk/Users/jane/app', 'Users/jane/app', '',
+    ]) expect(tildePath(path, HOME)).toBe(path)
   })
 
-  it('leaves paths outside a home dir alone', () => {
-    expect(tildePath('/opt/tools/repo')).toBe('/opt/tools/repo')
-    expect(tildePath('/Usersland/jane/app')).toBe('/Usersland/jane/app')
-    expect(tildePath('')).toBe('')
+  it('takes a home with a trailing slash, and one that is not in /Users', () => {
+    expect(tildePath('/Users/jane/app', '/Users/jane/')).toBe('~/app')
+    expect(tildePath('/Users/jane', '/Users/jane//')).toBe('~')
+    expect(tildePath('/Volumes/work/jane/app', '/Volumes/work/jane')).toBe('~/app')
+    expect(tildePath('/home/jane/src', '/home/jane')).toBe('~/src')
+    expect(tildePath('/Users/jane/app', '/home/jane')).toBe('/Users/jane/app')
+  })
+
+  it('shows the full path when the home is empty, missing or no folder of its own', () => {
+    for (const home of ['', '/', 'jane', undefined]) expect(tildePath('/Users/jane/app', home)).toBe('/Users/jane/app')
+  })
+
+  it('takes the home from the bridge, and works without one', () => {
+    const w = window as { operator?: unknown }
+    const before = w.operator
+    try {
+      w.operator = { homeDir: () => HOME }
+      expect([tildePath('/Users/jane/app'), tildePath('/Users/Shared/app')]).toEqual(['~/app', '/Users/Shared/app'])
+      w.operator = {}
+      expect(tildePath('/Users/jane/app')).toBe('/Users/jane/app')
+      delete w.operator
+      expect(tildePath('/Users/jane/app')).toBe('/Users/jane/app')
+    } finally {
+      if (before === undefined) delete w.operator
+      else w.operator = before
+    }
+  })
+
+  it('is the only place that shortens a home folder: no component has a pattern of its own', () => {
+    const sources = import.meta.glob('../**/*.{ts,tsx}', { query: '?raw', import: 'default', eager: true }) as Record<string, string>
+    const own = Object.entries(sources).filter(([path, text]) => !/\.test\.tsx?$/.test(path) && /\\\/(Users|home)\b|\(\?:Users\|/.test(text)).map(([path]) => path)
+    expect(Object.keys(sources).length).toBeGreaterThan(100)
+    expect(own).toEqual([])
   })
 })

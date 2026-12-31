@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import type { LaneInstructions } from '../../../shared/types'
+import { tildePath } from '../../lib/format'
 
 // WHAT A LANE WAS GIVEN.
 //
@@ -15,9 +16,6 @@ const quiet: CSSProperties = {
 }
 
 export const formatBytes = (n: number): string => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`)
-
-/** The home folder as `~`, so a row fits and does not print the account name. */
-export const shortPath = (p: string): string => p.replace(/^\/Users\/[^/]+/, '~')
 
 export function LaneInstructionsDialog({ name, claudeSessionId, cwd, onClose }: {
   name: string; claudeSessionId?: string; cwd: string; onClose: () => void
@@ -75,7 +73,7 @@ export function LaneInstructionsDialog({ name, claudeSessionId, cwd, onClose }: 
                       <span style={{ marginLeft: 8, fontSize: 11, color: 'var(--fg-muted)' }}>{f.source === 'operator' ? 'from Operator' : 'loaded by Claude Code'}{f.inContext ? '' : ', settings'}</span>
                     </div>
                     <div title={f.path} style={{ marginTop: 3, fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--fg-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', direction: 'rtl', textAlign: 'left' }}>
-                      <bdi>{shortPath(f.path)}</bdi>
+                      <bdi>{tildePath(f.path)}</bdi>
                     </div>
                   </div>
                   <div style={{ textAlign: 'right' }}>

@@ -8,7 +8,7 @@
 // Each method is generated FROM the contract rather than written out, so "the preload forgot
 // to forward one" is not a failure mode that exists here.
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { channel, eventChannel, SPEC, NATIVE_METHODS, type ApiMethod } from '../shared/operator-api'
+import { channel, eventChannel, HOME_ARG, SPEC, NATIVE_METHODS, type ApiMethod } from '../shared/operator-api'
 import { blockBadging } from './badge-block'
 
 type AnyFn = (...args: unknown[]) => unknown
@@ -70,6 +70,9 @@ api.onFileDrop = ((cb: (paths: string[]) => void) => {
   dropCallbacks.add(cb)
   return () => { dropCallbacks.delete(cb) }
 }) as AnyFn
+
+const home = process.argv.find((a) => a.startsWith(HOME_ARG))?.slice(HOME_ARG.length) ?? ''
+api.homeDir = () => home
 
 /** Which methods are real, so the renderer can layer precisely these over the mock and a
  *  console can answer "is this lane's terminal actually a pty?" without reading source. */

@@ -6,6 +6,7 @@
 // (2026-08-14: a stray Finder drop navigated the WKWebView to `file:///…/image.png`, and
 // closing the resulting window killed every lane's pty).
 import { app, BrowserWindow, Menu, Notification, session, shell } from 'electron'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { TerminalManager, activePortRanges } from './terminals'
 import { Transcript, type DispatchEvent, type ReplyEvent, type DeliveryEvent, type PromptEvent, type SkippedEvent } from './transcript'
@@ -14,6 +15,7 @@ import { ChatStore, ArtifactStore } from './chat-store'
 import { QuitGuard, isBusy } from './quit'
 import { readBusDescriptors } from './session-bus'
 import { registerIpc, broadcast } from './ipc'
+import { HOME_ARG } from '../shared/operator-api'
 import { startBench } from './bench'
 import { serve as serveMcp } from './mcp-serve'
 import { isAllowedNavigation } from './navigation'
@@ -198,6 +200,7 @@ function createWindow(): BrowserWindow {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      additionalArguments: [`${HOME_ARG}${homedir()}`],
       // Runs the preload in the Preview <iframe> so a lane's dev server cannot badge Operator's
       // Dock tile. Sandboxed, so no node there either, and the preload exposes nothing to a
       // subframe; see preload/index.ts.
