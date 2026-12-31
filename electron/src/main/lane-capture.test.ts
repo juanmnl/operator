@@ -51,7 +51,9 @@ describe('the capture folder', () => {
     const { dir } = await writeLaneCapture(request(), kept(Buffer.from('out'), true), '0.33.0', at)
     expect(dir).toBe(join(home, 'captures', 'Code-2026-12-30T18-00-01-234Z'))
     expect([mode(join(home, 'captures')), mode(dir)]).toEqual(['700', '700'])
-    expect(readdirSync(dir).sort()).toEqual(['buffer-alternate.txt', 'buffer-normal.txt', 'capture.json', 'history.bin'])
+    expect(readdirSync(dir).sort()).toEqual(['README.txt', 'buffer-alternate.txt', 'buffer-normal.txt', 'capture.json', 'history.bin'])
+    const readme = readFileSync(join(dir, 'README.txt'), 'utf8')
+    for (const part of ['PRIVATE', 'agents in your other\nlanes', ...Object.keys(JSON.parse(readFileSync(join(dir, 'capture.json'), 'utf8')).files).filter((f) => f !== 'README.txt')]) expect(readme).toContain(part)
     for (const f of readdirSync(dir)) expect(mode(join(dir, f)), f).toBe('600')
     const info = JSON.parse(readFileSync(join(dir, 'capture.json'), 'utf8'))
     expect(info).toMatchObject({
@@ -79,10 +81,10 @@ describe('the capture folder', () => {
 
   it('writes what there is when only one side has something', async () => {
     const { dir: noPane } = await writeLaneCapture(request({ pane: null }), kept(Buffer.from('x')), '0')
-    expect(readdirSync(noPane).sort()).toEqual(['capture.json', 'history.bin'])
+    expect(readdirSync(noPane).sort()).toEqual(['README.txt', 'capture.json', 'history.bin'])
     const gone = await writeLaneCapture(request(), kept(null), '0')
     const noBytes = gone.dir
-    expect(readdirSync(noBytes).sort()).toEqual(['buffer-alternate.txt', 'buffer-normal.txt', 'capture.json'])
+    expect(readdirSync(noBytes).sort()).toEqual(['README.txt', 'buffer-alternate.txt', 'buffer-normal.txt', 'capture.json'])
     // A reader of the folder must not take the missing history.bin for a lane that printed nothing.
     expect(gone.rawOutputGone).toBe(true)
     const info = JSON.parse(readFileSync(join(noBytes, 'capture.json'), 'utf8'))

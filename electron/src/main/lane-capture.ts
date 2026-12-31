@@ -16,6 +16,22 @@ export const capturesDir = (): string => join(operatorDir(), 'captures')
 
 const NAME_MAX = 60
 
+/** README.txt in every capture. The message in the app is gone after a few seconds. */
+const README = `This folder was written by Operator's "Capture lane output" command.
+
+PRIVATE. It holds what the lane printed: your prompts, the agent's answers, file contents, command
+output, and any password or key that was shown. Nothing was sent anywhere. Other users of this Mac
+cannot open the folder. Every program that runs as you can, and that includes the agents in your other
+lanes. Read the files before you share them, and delete the folder when you no longer need it. Operator
+never deletes it.
+
+capture.json         When and how the lane was captured, its sizes, and what is missing.
+history.bin          The bytes the lane printed, as Operator still had them. Not there when they were gone.
+buffer-normal.txt    The terminal's rows, one per line. A line that starts with "~ " continues the one above.
+buffer-alternate.txt The same for a full-screen app's own screen. Often empty.
+held-output.txt      Output that a hidden lane had not shown yet. Not there when there was none.
+`
+
 /** A lane's name as part of a folder name: letters, digits, `.`, `_` and `-` only, and never a leading
  *  dot, so no name can leave the captures folder, hide the capture, or need quoting in a shell. */
 export function safeLaneName(name: string): string {
@@ -72,6 +88,7 @@ export async function writeLaneCapture(req: LaneCaptureRequest, kept: KeptOutput
       ? { bytes: kept.bytes.length, olderOutputDropped: kept.trimmed, lastOutputAt: kept.lastOutputAt, sizes: kept.sizes }
       : { gone: 'Operator had already dropped this lane\'s raw output, as it does when a lane is suspended or closed. Only what its pane held was written.' },
     files: {
+      'README.txt': 'What the files are, and who can read them.',
       ...(kept.bytes ? { 'history.bin': 'The bytes main keeps for this lane, oldest first, undecoded.' } : {}),
       ...(req.pane ? {
         'buffer-normal.txt': 'xterm\'s normal buffer: line n is row n - 1. The first two columns are "~ " when the row continues the one above it, else spaces.',
@@ -83,6 +100,7 @@ export async function writeLaneCapture(req: LaneCaptureRequest, kept: KeptOutput
   const write = (name: string, data: string | Buffer) => writeFile(join(dir, name), data, { mode: 0o600, flag: 'wx' })
   try {
     await Promise.all([
+      write('README.txt', README),
       write('capture.json', JSON.stringify(info, null, 2) + '\n'),
       ...(kept.bytes ? [write('history.bin', kept.bytes)] : []),
       ...(req.pane ? [write('buffer-normal.txt', buffers!.normal.text), write('buffer-alternate.txt', buffers!.alternate.text)] : []),
